@@ -101,13 +101,26 @@ def job_eod_scan_in(db):
         db=db,
     )
 
+    if plan.signals:
+        try:
+            from app.ai.orchestrator import run_shortlisted_research_batch
+            run_shortlisted_research_batch([s.symbol for s in plan.signals], market="IN", db=db, limit=2)
+        except Exception as ai_err:
+            logger.warning(f"AI shortlisted research skipped for IN EOD scan: {ai_err}")
+
 
 def job_eod_scan_us(db):
     logger.info("Executing EOD scan for US Market (US)...")
-    planner.run_scan(market="US", db=db)
+    plan = planner.run_scan(market="US", db=db)
     shared_cache.invalidate_prefix("plan:US")
     shared_cache.invalidate_prefix("pulse:US")
     shared_cache.invalidate_prefix("regime:US")
+    if plan and getattr(plan, "signals", None):
+        try:
+            from app.ai.orchestrator import run_shortlisted_research_batch
+            run_shortlisted_research_batch([s.symbol for s in plan.signals], market="US", db=db, limit=2)
+        except Exception as ai_err:
+            logger.warning(f"AI shortlisted research skipped for US EOD scan: {ai_err}")
 
 
 def job_live_monitor_in(db):
@@ -144,6 +157,12 @@ def job_poll_news_p0(db):
             for item in res.items:
                 news_engine.ingest_raw_item(item, db=db)
 
+    try:
+        from app.ai.orchestrator import run_material_news_batch
+        run_material_news_batch(db=db, limit=3)
+    except Exception as ai_err:
+        logger.warning(f"AI material news batch skipped: {ai_err}")
+
 
 def job_poll_news_p1(db):
     """Priority 1 news polling (every 30 min): Board Meetings & Corporate Actions."""
@@ -153,6 +172,12 @@ def job_poll_news_p1(db):
         if res.success:
             for item in res.items:
                 news_engine.ingest_raw_item(item, db=db)
+
+    try:
+        from app.ai.orchestrator import run_material_news_batch
+        run_material_news_batch(db=db, limit=3)
+    except Exception as ai_err:
+        logger.warning(f"AI material news batch skipped: {ai_err}")
 
 
 def job_poll_macro_calendar(db):

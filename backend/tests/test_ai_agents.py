@@ -778,12 +778,13 @@ def test_32_migration_011_upgrade_and_downgrade(tmp_path):
 
 def test_33_api_routes_auth_and_cached_retrieval():
     """Verify /api/ai/* routes enforce production auth and return cached assessments without consuming quota."""
+    import os
     from fastapi.testclient import TestClient
     from app.main import app
     from app.settings import settings
 
     client = TestClient(app)
-    with patch.object(settings, "env", "production"), patch.object(settings, "app_token", "prod-secret-token"):
+    with patch.object(settings, "env", "production"), patch.object(settings, "app_token", "prod-secret-token"), patch.dict(os.environ, {"AI_AGENTS_ENABLED": "false"}):
         unauth = client.get("/api/ai/status")
         assert unauth.status_code == 401
 

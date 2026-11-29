@@ -47,16 +47,16 @@ RULES:
 _OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
-        "company_name": {"type": ["string", "null"]},
-        "sector": {"type": ["string", "null"]},
-        "industry": {"type": ["string", "null"]},
+        "company_name": {"type": "string", "nullable": True},
+        "sector": {"type": "string", "nullable": True},
+        "industry": {"type": "string", "nullable": True},
         "fundamental_checks": {
             "type": "array",
             "items": {
                 "type": "object",
                 "properties": {
                     "metric": {"type": "string"},
-                    "value": {"type": ["string", "null"]},
+                    "value": {"type": "string", "nullable": True},
                     "status": {"type": "string", "enum": ["GREEN", "AMBER", "RED", "UNKNOWN"]},
                     "note": {"type": "string"},
                 },

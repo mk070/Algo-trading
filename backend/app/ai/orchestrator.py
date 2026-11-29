@@ -626,3 +626,104 @@ def _persist_assessment(
     except Exception as exc:
         logger.warning(f"[Orchestrator] Could not persist assessment for {symbol}: {exc}")
         return None
+
+
+# ---------------------------------------------------------------------------
+# Scheduled / Batch Live Research Helpers (Quota-Safe & Non-Blocking)
+# ---------------------------------------------------------------------------
+
+def run_material_news_batch(db: Session, limit: int = 3) -> int:
+    """
+    Analyze recent material news events (HIGH/MEDIUM materiality or RED/AMBER severity)
+    that do not yet have a cached news_intelligence execution.
+    Stops immediately if quota is exhausted or AI is disabled.
+    """
+    if not quota_guard.is_agent_enabled("news_intelligence"):
+        return 0
+
+    from app.models import NewsEvent
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
+    events = (
+        db.query(NewsEvent)
+        .filter(
+            NewsEvent.published_at >= cutoff,
+            NewsEvent.severity.in_(["RED", "AMBER"]) | NewsEvent.materiality.in_(["HIGH", "MEDIUM"]),
+        )
+        .order_by(NewsEvent.published_at.desc())
+        .limit(limit * 3)
+        .all()
+    )
+
+    analyzed = 0
+    for ev in events:
+        if analyzed >= limit:
+            break
+        input_hash = _make_news_hash(ev.symbol, ev.title, str(ev.published_at), ev.url or "")
+        if _load_cached_execution(db, "news_intelligence", ev.symbol, input_hash):
+            continue
+        res = run_news_intelligence(ev.id, db)
+        if res is None:
+            break  # Quota exhausted or disabled
+        if res.error_code != "SKIPPED":
+            analyzed += 1
+    return analyzed
+
+
+def run_shortlisted_research_batch(
+    symbols: List[str],
+    market: str,
+    db: Session,
+    limit: int = 2,
+) -> int:
+    """
+    Run full 6-agent research for shortlisted scanner symbols that lack a fresh
+    (<12h) assessment. Stops immediately if quota is exhausted.
+    """
+    if not quota_guard.is_agent_enabled("final_decision"):
+        return 0
+
+    from app.ai.models import AiResearchAssessment
+    from app.models import NewsEvent
+
+    fresh_cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=12)
+    processed = 0
+    seen = set()
+
+    for raw_sym in symbols:
+        if processed >= limit:
+            break
+        sym = raw_sym.strip().upper()
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+
+        existing = (
+            db.query(AiResearchAssessment)
+            .filter(
+                AiResearchAssessment.symbol == sym,
+                AiResearchAssessment.market == market,
+                AiResearchAssessment.superseded_by.is_(None),
+                AiResearchAssessment.generated_at >= fresh_cutoff,
+            )
+            .first()
+        )
+        if existing:
+            continue
+
+        latest_ev = (
+            db.query(NewsEvent)
+            .filter(NewsEvent.symbol == sym)
+            .order_by(NewsEvent.published_at.desc())
+            .first()
+        )
+        res = run_full_research(
+            symbol=sym,
+            db=db,
+            news_event_id=latest_ev.id if latest_ev else None,
+            market=market,
+        )
+        if res.get("final_decision") is None:
+            break  # Quota exhausted
+        processed += 1
+    return processed
+

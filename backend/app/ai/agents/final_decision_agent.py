@@ -65,7 +65,7 @@ _OUTPUT_SCHEMA = {
         "confidence_basis": {"type": "string"},
         "what_would_change_assessment": {"type": "array", "items": {"type": "string"}},
         "requires_human_review": {"type": "boolean"},
-        "human_review_reason": {"type": ["string", "null"]},
+        "human_review_reason": {"type": "string", "nullable": True},
     },
     "required": [
         "final_status", "confidence_basis",
@@ -154,7 +154,7 @@ def run_final_decision(
         prompt=prompt,
         system=_SYSTEM_PROMPT,
         schema=_OUTPUT_SCHEMA,
-        timeout=45.0,
+        timeout=60.0,
         max_tokens=640,
     )
     latency = time.perf_counter() - t_start

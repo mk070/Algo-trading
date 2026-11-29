@@ -58,7 +58,7 @@ _OUTPUT_SCHEMA = {
         },
         "contradictions_found": {"type": "array", "items": {"type": "string"}},
         "missing_information": {"type": "array", "items": {"type": "string"}},
-        "downgraded_from": {"type": ["string", "null"]},
+        "downgraded_from": {"type": "string", "nullable": True},
         "overall_risk_level": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW"]},
     },
     "required": ["risk_flags", "contradictions_found", "missing_information", "overall_risk_level"],

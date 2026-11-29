@@ -41,10 +41,10 @@ RULES:
 _OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
-        "setup_pattern": {"type": ["string", "null"]},
+        "setup_pattern": {"type": "string", "nullable": True},
         "plain_english_explanation": {"type": "string"},
         "key_levels_explained": {"type": "array", "items": {"type": "string"}},
-        "signal_state": {"type": ["string", "null"]},
+        "signal_state": {"type": "string", "nullable": True},
     },
     "required": ["plain_english_explanation", "key_levels_explained"],
 }

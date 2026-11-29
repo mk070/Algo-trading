@@ -39,11 +39,11 @@ RULES:
 _OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
-        "index_regime": {"type": ["string", "null"]},
-        "regime_detail": {"type": ["string", "null"]},
-        "sector_trend": {"type": ["string", "null"]},
+        "index_regime": {"type": "string", "nullable": True},
+        "regime_detail": {"type": "string", "nullable": True},
+        "sector_trend": {"type": "string", "nullable": True},
         "macro_flags": {"type": "array", "items": {"type": "string"}},
-        "data_staleness_warning": {"type": ["string", "null"]},
+        "data_staleness_warning": {"type": "string", "nullable": True},
     },
     "required": ["index_regime", "macro_flags"],
 }
