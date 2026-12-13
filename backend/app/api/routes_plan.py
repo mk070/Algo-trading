@@ -2,11 +2,13 @@ import collections
 import datetime
 import json
 import logging
+import threading
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.db import get_db
+from app.db import SessionLocal, get_db
 from app.engine.ai_research_assistant import ai_research_assistant
 from app.engine.planner import TradePlan, planner, compute_factor_score_breakdown
 from app.engine.fundamentals_engine import fundamentals_engine
@@ -19,6 +21,60 @@ from app.telemetry import current_tag_ctx
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+_scan_lock = threading.Lock()
+_scan_jobs: Dict[str, Dict[str, Any]] = {}
+
+
+def _start_background_scan(market: str) -> Dict[str, Any]:
+    """Start a market scan in a background daemon thread so HTTP requests never time out."""
+    with _scan_lock:
+        existing = _scan_jobs.get(market)
+        if existing and existing.get("status") == "RUNNING":
+            return {**existing, "message": "Scan already in progress"}
+
+        job = {
+            "status": "RUNNING",
+            "market": market,
+            "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "finished_at": None,
+            "error": None,
+            "message": "Scan started in background",
+        }
+        _scan_jobs[market] = job
+
+    def _worker():
+        bg_db = SessionLocal()
+        try:
+            planner.run_scan(market=market, db=bg_db)
+            shared_cache.invalidate_prefix(f"plan:{market}")
+            shared_cache.invalidate_prefix(f"pulse:{market}")
+            shared_cache.invalidate_prefix(f"regime:{market}")
+            with _scan_lock:
+                _scan_jobs[market] = {
+                    **_scan_jobs.get(market, {}),
+                    "status": "COMPLETED",
+                    "market": market,
+                    "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "error": None,
+                    "message": "Scan completed",
+                }
+        except Exception as exc:
+            logger.exception(f"Background scan failed for market={market}: {exc}")
+            with _scan_lock:
+                _scan_jobs[market] = {
+                    **_scan_jobs.get(market, {}),
+                    "status": "FAILED",
+                    "market": market,
+                    "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "error": str(exc),
+                    "message": "Scan failed",
+                }
+        finally:
+            bg_db.close()
+
+    threading.Thread(target=_worker, daemon=True, name=f"scan_{market}").start()
+    return dict(job)
 
 
 def _format_audit_stages(rows: list) -> tuple[list, Optional[dict]]:
@@ -95,9 +151,43 @@ def get_trade_plan(
         )
 
         if not scan_row:
-            # Run scan on demand
-            plan = planner.run_scan(market=market, target_date=target_date, db=db)
-            return plan.model_dump()
+            # Fall back to the most recent scan for this market instead of blocking GET /api/plan
+            scan_row = (
+                db.query(Scan)
+                .filter(Scan.market == market, Scan.session_date <= target_date)
+                .order_by(Scan.session_date.desc(), Scan.run_at.desc())
+                .first()
+            )
+
+        if not scan_row:
+            # Brand-new market with no historical scan yet: kick off background scan and return pending plan
+            _start_background_scan(market)
+            return {
+                "market": market,
+                "session_date": target_date.isoformat(),
+                "regime": {
+                    "market": market,
+                    "status": "UNKNOWN",
+                    "allows_entries": False,
+                    "index_symbol": "^NSEI" if market == "IN" else "^GSPC",
+                    "last_close": 0.0,
+                    "sma200": 0.0,
+                    "ema20": 0.0,
+                    "breadth_pct": 0.0,
+                    "detail": "Initial scan is running in the background.",
+                },
+                "signals": [],
+                "shadow_signals": [],
+                "candidate_opportunities": [],
+                "pre_breakout_watchlist": [],
+                "funnel": [],
+                "coverage_summary": None,
+                "universe_size": 0,
+                "passed_filters": 0,
+                "data_warnings": ["Initial market scan is running in the background. Results will appear shortly."],
+                "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "scan_status": "RUNNING",
+            }
 
         # Retrieve signals for this scan
         signals = db.query(Signal).filter(Signal.scan_id == scan_row.id).all()
@@ -326,14 +416,22 @@ def get_trade_plan(
 @router.post("/scan/run")
 def run_scan_now(
     market: str = Query("IN", pattern="^(IN|US)$"),
-    db: Session = Depends(get_db),
 ):
-    """Triggers an on-demand screening scan. Invalidates plan/pulse/regime caches."""
-    plan = planner.run_scan(market=market, db=db)
-    shared_cache.invalidate_prefix(f"plan:{market}")
-    shared_cache.invalidate_prefix(f"pulse:{market}")
-    shared_cache.invalidate_prefix(f"regime:{market}")
-    return plan.model_dump()
+    """Triggers an on-demand screening scan asynchronously in the background."""
+    job = _start_background_scan(market=market)
+    return JSONResponse(status_code=202, content=job)
+
+
+@router.get("/scan/status")
+def get_scan_status(
+    market: str = Query("IN", pattern="^(IN|US)$"),
+):
+    """Returns the current background scan status for a market."""
+    with _scan_lock:
+        job = _scan_jobs.get(market)
+        if not job:
+            return {"status": "IDLE", "market": market}
+        return dict(job)
 
 
 @router.get("/signals/{signal_id}")

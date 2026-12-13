@@ -74,10 +74,27 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   const handleRunScan = async () => {
     try {
       setScanning(true);
-      const data = await apiClient.runScan(currentMarket);
-      setPlan(data);
-      setLastUpdated(new Date());
-      apiClient.getValueRadar(currentMarket).then(updateValueRadar).catch(() => setValueIdeas([]));
+      const res = await apiClient.runScan(currentMarket);
+      if (res && typeof res === 'object' && 'signals' in res) {
+        setPlan(res as TradePlan);
+        setLastUpdated(new Date());
+        apiClient.getValueRadar(currentMarket).then(updateValueRadar).catch(() => setValueIdeas([]));
+        return;
+      }
+
+      // Poll /scan/status until background scan finishes (max ~3 minutes)
+      const maxAttempts = 60;
+      for (let i = 0; i < maxAttempts; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const statusRes = await apiClient.getScanStatus(currentMarket);
+        if (statusRes.status === 'COMPLETED') {
+          await fetchPlan(true);
+          break;
+        }
+        if (statusRes.status === 'FAILED') {
+          throw new Error(statusRes.error || 'Background scan failed');
+        }
+      }
     } catch (e) {
       console.error('Error running scan:', e);
     } finally {

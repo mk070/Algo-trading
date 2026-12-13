@@ -25,6 +25,11 @@ import { isTabVisible, isMarketOpenClient } from './utils/polling';
 export const AppContent: React.FC = () => {
   const [apiToken, setApiToken] = useState(() => sessionStorage.getItem('algo_trading_api_token') || '');
   const [tokenDraft, setTokenDraft] = useState('');
+  useEffect(() => {
+    const onAuthRequired = () => setApiToken('');
+    window.addEventListener('algo_auth_required', onAuthRequired);
+    return () => window.removeEventListener('algo_auth_required', onAuthRequired);
+  }, []);
   const saveApiToken = (event: React.FormEvent) => {
     event.preventDefault();
     const token = tokenDraft.trim();

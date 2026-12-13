@@ -13,6 +13,10 @@ export async function fetchJson<T = any>(url: string, init?: RequestInit): Promi
   if (token) headers.set('Authorization', `Bearer ${token}`);
   const res = await fetch(url, { ...init, headers });
   if (!res.ok) {
+    if (res.status === 401) {
+      sessionStorage.removeItem('algo_trading_api_token');
+      window.dispatchEvent(new Event('algo_auth_required'));
+    }
     const text = await res.text();
     let detail = '';
     try {
@@ -114,8 +118,12 @@ export const apiClient = {
     return fetchJson<TradePlan>(url);
   },
 
-  async runScan(market: string = 'IN'): Promise<TradePlan> {
-    return fetchJson<TradePlan>(`${API_BASE}/scan/run?market=${market}`, { method: 'POST' });
+  async runScan(market: string = 'IN'): Promise<any> {
+    return fetchJson<any>(`${API_BASE}/scan/run?market=${market}`, { method: 'POST' });
+  },
+
+  async getScanStatus(market: string = 'IN'): Promise<{ status: string; market: string; error?: string | null }> {
+    return fetchJson(`${API_BASE}/scan/status?market=${market}`);
   },
 
   async getSignalDetail(id: number): Promise<Signal> {
