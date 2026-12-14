@@ -226,6 +226,12 @@ class AppSettings(BaseSettings):
     angelone_pin: Optional[str] = Field(default=None, alias="ANGELONE_PIN")
     angelone_totp_secret: Optional[str] = Field(default=None, alias="ANGELONE_TOTP_SECRET")
 
+    # Upstox Market Data Fallback (Analytics Token preferred — no daily re-auth)
+    upstox_analytics_token: Optional[str] = Field(default=None, alias="UPSTOX_ANALYTICS_TOKEN")
+    upstox_access_token: Optional[str] = Field(default=None, alias="UPSTOX_ACCESS_TOKEN")
+    upstox_api_key: Optional[str] = Field(default=None, alias="UPSTOX_API_KEY")
+    upstox_api_secret: Optional[str] = Field(default=None, alias="UPSTOX_API_SECRET")
+
     # Zerodha Kite Connect Personal (Core Read-only Portfolio)
     kite_api_key: Optional[str] = Field(default=None, alias="KITE_API_KEY")
     kite_api_secret: Optional[str] = Field(default=None, alias="KITE_API_SECRET")

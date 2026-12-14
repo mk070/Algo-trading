@@ -18,6 +18,7 @@ from app.providers.base import (
 )
 from app.providers.kite_provider import KitePortfolioReader
 from app.providers.request_layer import request_layers
+from app.providers.upstox_provider import UpstoxProvider
 from app.providers.yfinance_provider import YFinanceProvider
 from app.settings import settings
 
@@ -29,13 +30,18 @@ class ProviderManager:
 
     def __init__(self):
         self.angelone = AngelOneProvider()
+        self.upstox = UpstoxProvider()
         self.yfinance = YFinanceProvider()
         self.alpaca = AlpacaProvider()
         self.kite = KitePortfolioReader()
 
     def get_provider_chain(self, market: str) -> List[MarketDataProvider]:
         if market.upper() == "IN":
-            return [self.angelone, self.yfinance]
+            chain: List[MarketDataProvider] = []
+            if self.upstox.is_configured():
+                chain.append(self.upstox)
+            chain.extend([self.angelone, self.yfinance])
+            return chain
         else:
             return [self.alpaca, self.yfinance]
 
@@ -461,6 +467,7 @@ class ProviderManager:
 
         return {
             "angelone": _enrich(self.angelone.health()),
+            "upstox": _enrich(self.upstox.health()),
             "yfinance": _enrich(self.yfinance.health()),
             "alpaca": _enrich(self.alpaca.health()),
             "kite_personal": _enrich(

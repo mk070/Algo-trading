@@ -171,6 +171,7 @@ def get_trade_plan(
                     "allows_entries": False,
                     "index_symbol": "^NSEI" if market == "IN" else "^GSPC",
                     "last_close": 0.0,
+                    "sma50": 0.0,
                     "sma200": 0.0,
                     "ema20": 0.0,
                     "breadth_pct": 0.0,

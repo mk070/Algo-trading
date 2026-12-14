@@ -245,6 +245,7 @@ class ProviderRequestLayer:
 # Global provider request layer registries
 request_layers: Dict[str, ProviderRequestLayer] = {
     "angelone": ProviderRequestLayer("angelone", max_concurrency=5, default_timeout=8.0, failure_threshold=5, cooldown_sec=45.0),
+    "upstox": ProviderRequestLayer("upstox", max_concurrency=5, default_timeout=8.0, failure_threshold=5, cooldown_sec=45.0),
     "yfinance": ProviderRequestLayer("yfinance", max_concurrency=4, default_timeout=12.0, failure_threshold=4, cooldown_sec=60.0),
     "alpaca": ProviderRequestLayer("alpaca", max_concurrency=5, default_timeout=10.0, failure_threshold=5, cooldown_sec=60.0),
     "kite_personal": ProviderRequestLayer("kite_personal", max_concurrency=3, default_timeout=10.0, failure_threshold=5, cooldown_sec=60.0),

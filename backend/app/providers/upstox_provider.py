@@ -1,0 +1,330 @@
+import datetime
+import gzip
+import json
+import logging
+import time
+from typing import Dict, List, Optional
+from urllib.parse import quote as url_quote
+
+import pandas as pd
+import requests
+
+from app.providers.base import ProviderHealth, Quote, validate_candle_data
+from app.settings import DATA_DIR, settings
+
+logger = logging.getLogger(__name__)
+
+UPSTOX_BASE_URL = "https://api.upstox.com/v2"
+UPSTOX_NSE_INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+
+INDEX_INSTRUMENT_MAP: Dict[str, str] = {
+    "^NSEI": "NSE_INDEX|Nifty 50",
+    "NIFTY": "NSE_INDEX|Nifty 50",
+    "NIFTY50": "NSE_INDEX|Nifty 50",
+    "^BSESN": "BSE_INDEX|SENSEX",
+    "SENSEX": "BSE_INDEX|SENSEX",
+    "BSESN": "BSE_INDEX|SENSEX",
+    "^NSEBANK": "NSE_INDEX|Nifty Bank",
+    "BANKNIFTY": "NSE_INDEX|Nifty Bank",
+}
+
+
+class UpstoxProvider:
+    """Upstox API v2 Market Data Provider (Fallback for Indian Equities & Indices).
+
+    Uses Upstox Analytics Token (long-lived, no daily re-authorization) or standard
+    access token for real-time quotes and historical daily candles.
+    """
+
+    name = "upstox"
+    is_realtime = True
+
+    def __init__(self, token: Optional[str] = None):
+        def _clean(val: Optional[str]) -> Optional[str]:
+            if not val:
+                return None
+            return str(val).strip().strip('"').strip("'")
+
+        self.token = _clean(
+            token
+            or getattr(settings, "upstox_analytics_token", None)
+            or getattr(settings, "upstox_access_token", None)
+        )
+        self.instrument_map: Dict[str, str] = {}  # CLEAN_SYMBOL -> NSE_EQ|ISIN
+        self.cache_dir = DATA_DIR / "cache" / "upstox"
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._load_cached_instruments()
+
+    def is_configured(self) -> bool:
+        if not self.token:
+            return False
+        if "your_" in self.token.lower():
+            return False
+        return True
+
+    def _headers(self) -> Dict[str, str]:
+        return {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self.token}",
+        }
+
+    def _load_cached_instruments(self) -> None:
+        cache_file = self.cache_dir / "nse_instruments.json"
+        if not cache_file.exists():
+            return
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                self.instrument_map = data
+        except Exception as e:
+            logger.warning(f"Failed to load cached Upstox instruments: {e}")
+
+    def _ensure_instruments(self) -> None:
+        if self.instrument_map:
+            cache_file = self.cache_dir / "nse_instruments.json"
+            if not cache_file.exists():
+                return
+            age_hours = (time.time() - cache_file.stat().st_mtime) / 3600.0
+            if age_hours < 24.0:
+                return
+
+        try:
+            resp = requests.get(UPSTOX_NSE_INSTRUMENTS_URL, timeout=20)
+            resp.raise_for_status()
+            raw = gzip.decompress(resp.content).decode("utf-8")
+            items = json.loads(raw)
+            mapping: Dict[str, str] = {}
+            for item in items:
+                if item.get("segment") == "NSE_EQ" and item.get("instrument_type") == "EQ":
+                    tsym = (item.get("trading_symbol") or "").strip().upper()
+                    ikey = (item.get("instrument_key") or "").strip()
+                    if tsym and ikey:
+                        mapping[tsym] = ikey
+            if mapping:
+                self.instrument_map = mapping
+                cache_file = self.cache_dir / "nse_instruments.json"
+                with open(cache_file, "w", encoding="utf-8") as f:
+                    json.dump(mapping, f)
+                logger.info(f"Cached {len(mapping)} Upstox NSE_EQ instruments.")
+        except Exception as e:
+            logger.warning(f"Failed to refresh Upstox NSE instrument master: {e}")
+
+    @staticmethod
+    def _clean_symbol(sym: str) -> str:
+        return (
+            sym.replace(".NS", "")
+            .replace(".BO", "")
+            .replace("BSE:", "")
+            .replace("NSE:", "")
+            .strip()
+            .upper()
+        )
+
+    def get_instrument_key(self, symbol: str) -> Optional[str]:
+        if "|" in symbol:
+            return symbol
+        clean = self._clean_symbol(symbol)
+        if clean in INDEX_INSTRUMENT_MAP:
+            return INDEX_INSTRUMENT_MAP[clean]
+        if not self.instrument_map:
+            self._ensure_instruments()
+        return self.instrument_map.get(clean)
+
+    @staticmethod
+    def _parse_exchange_ts(raw_ts: object, fallback: datetime.datetime) -> datetime.datetime:
+        if not raw_ts:
+            return fallback
+        try:
+            if isinstance(raw_ts, (int, float)):
+                # Upstox timestamps may be in ms or seconds
+                sec = raw_ts / 1000.0 if raw_ts > 1e12 else float(raw_ts)
+                return datetime.datetime.fromtimestamp(sec, tz=datetime.timezone.utc)
+            if isinstance(raw_ts, str):
+                s = raw_ts.strip()
+                if s.isdigit():
+                    val = int(s)
+                    sec = val / 1000.0 if val > 1e12 else float(val)
+                    return datetime.datetime.fromtimestamp(sec, tz=datetime.timezone.utc)
+                dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+                return dt.astimezone(datetime.timezone.utc) if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+        except Exception:
+            pass
+        return fallback
+
+    def quotes(self, symbols: List[str], market: str = "IN") -> Dict[str, Quote]:
+        quotes_dict: Dict[str, Quote] = {}
+        if market.upper() != "IN" or not self.is_configured() or not symbols:
+            return quotes_dict
+
+        self._ensure_instruments()
+        key_to_originals: Dict[str, List[str]] = {}
+        for sym in symbols:
+            ikey = self.get_instrument_key(sym)
+            if ikey:
+                key_to_originals.setdefault(ikey, []).append(sym)
+
+        if not key_to_originals:
+            return quotes_dict
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        all_keys = list(key_to_originals.keys())
+
+        # Upstox supports up to 500 instrument keys per request
+        for i in range(0, len(all_keys), 500):
+            batch = all_keys[i : i + 500]
+            try:
+                resp = requests.get(
+                    f"{UPSTOX_BASE_URL}/market-quote/quotes",
+                    params={"instrument_key": ",".join(batch)},
+                    headers=self._headers(),
+                    timeout=10,
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                data = payload.get("data") or {}
+            except Exception as e:
+                logger.warning(f"Upstox quotes batch failed: {e}")
+                continue
+
+            # Index response entries by instrument_token and normalized colon-key
+            by_token: Dict[str, dict] = {}
+            for resp_key, item in data.items():
+                if not isinstance(item, dict):
+                    continue
+                tok = item.get("instrument_token")
+                if tok:
+                    by_token[tok] = item
+                by_token[resp_key.replace(":", "|")] = item
+
+            for ikey in batch:
+                item = by_token.get(ikey) or by_token.get(ikey.replace("|", ":"))
+                if not item:
+                    continue
+                last_price = float(item.get("last_price") or 0.0)
+                if last_price <= 0:
+                    continue
+
+                ohlc = item.get("ohlc") or {}
+                prev_c = float(ohlc.get("close") or last_price)
+                net_chg = item.get("net_change")
+                chg = float(net_chg) if net_chg is not None else (round(last_price - prev_c, 2) if prev_c > 0 else 0.0)
+                chg_pct = round((chg / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
+
+                depth = item.get("depth") or {}
+                buys = depth.get("buy") or []
+                sells = depth.get("sell") or []
+                bid = float(buys[0]["price"]) if buys and buys[0].get("price") is not None else None
+                ask = float(sells[0]["price"]) if sells and sells[0].get("price") is not None else None
+
+                ex_ts = self._parse_exchange_ts(
+                    item.get("last_trade_time") or item.get("timestamp"),
+                    now,
+                )
+
+                for orig_sym in key_to_originals.get(ikey, []):
+                    clean_sym = self._clean_symbol(orig_sym)
+                    q = Quote(
+                        symbol=clean_sym,
+                        market="IN",
+                        price=last_price,
+                        provider=self.name,
+                        exchange_ts=ex_ts,
+                        received_ts=now,
+                        realtime=True,
+                        day_volume=float(item.get("volume") or 0.0),
+                        open=float(ohlc.get("open") or last_price),
+                        high=float(ohlc.get("high") or last_price),
+                        low=float(ohlc.get("low") or last_price),
+                        close=prev_c,
+                        prev_close=prev_c,
+                        change=chg,
+                        change_pct=chg_pct,
+                        bid=bid,
+                        ask=ask,
+                        last_price=last_price,
+                        source=self.name,
+                        timestamp=ex_ts,
+                        is_realtime=True,
+                        is_stale=False,
+                    )
+                    quotes_dict[clean_sym] = q
+                    quotes_dict[orig_sym] = q
+
+        return quotes_dict
+
+    def daily_bars(
+        self,
+        symbols: List[str],
+        start: datetime.date,
+        end: datetime.date,
+        market: str = "IN",
+    ) -> Dict[str, pd.DataFrame]:
+        results: Dict[str, pd.DataFrame] = {}
+        if market.upper() != "IN" or not self.is_configured() or not symbols:
+            return results
+
+        self._ensure_instruments()
+        from_str = start.isoformat()
+        to_str = end.isoformat()
+
+        for sym in symbols:
+            ikey = self.get_instrument_key(sym)
+            if not ikey:
+                continue
+            try:
+                encoded_key = url_quote(ikey, safe="")
+                url = f"{UPSTOX_BASE_URL}/historical-candle/{encoded_key}/day/{to_str}/{from_str}"
+                resp = requests.get(url, headers=self._headers(), timeout=15)
+                resp.raise_for_status()
+                candles = (resp.json().get("data") or {}).get("candles") or []
+                if not candles:
+                    continue
+
+                rows = []
+                for c in candles:
+                    # [timestamp, open, high, low, close, volume, oi]
+                    if len(c) < 6:
+                        continue
+                    c_date = datetime.date.fromisoformat(str(c[0])[:10])
+                    rows.append(
+                        {
+                            "date": c_date,
+                            "open": float(c[1]),
+                            "high": float(c[2]),
+                            "low": float(c[3]),
+                            "close": float(c[4]),
+                            "adj_close": float(c[4]),
+                            "volume": float(c[5]),
+                            "source": self.name,
+                        }
+                    )
+                if not rows:
+                    continue
+
+                df = pd.DataFrame(rows).sort_values("date").drop_duplicates(subset=["date"]).reset_index(drop=True)
+                candle_warnings = validate_candle_data(df)
+                if candle_warnings:
+                    logger.warning(f"Upstox candle validation warnings for {sym}: {candle_warnings}")
+                results[sym] = df
+            except Exception as e:
+                logger.warning(f"Upstox daily_bars failed for {sym}: {e}")
+
+        return results
+
+    def health(self) -> ProviderHealth:
+        if not self.is_configured():
+            return ProviderHealth(
+                name=self.name,
+                status="NOT_CONFIGURED",
+                is_realtime=True,
+                message="UPSTOX_ANALYTICS_TOKEN (or UPSTOX_ACCESS_TOKEN) not configured",
+            )
+        token_type = "Analytics Token" if getattr(settings, "upstox_analytics_token", None) else "Access Token"
+        return ProviderHealth(
+            name=self.name,
+            status="HEALTHY",
+            is_realtime=True,
+            message=f"Upstox API v2 ready ({token_type})",
+            latency_ms=1.0,
+        )

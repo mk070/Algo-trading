@@ -202,9 +202,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
           </p>
           {plan?.regime && (
             <div className="flex items-center gap-4 text-xs font-mono text-slate-400 mt-2">
-              <span>Close: <strong className="text-white">{plan.regime.last_close.toFixed(2)}</strong></span>
-              <span>50 SMA: <strong className="text-blue-400">{plan.regime.sma50.toFixed(2)}</strong></span>
-              <span>200 SMA: <strong className="text-purple-400">{plan.regime.sma200.toFixed(2)}</strong></span>
+              <span>Close: <strong className="text-white">{(plan.regime.last_close ?? 0).toFixed(2)}</strong></span>
+              <span>50 SMA: <strong className="text-blue-400">{(plan.regime.sma50 ?? 0).toFixed(2)}</strong></span>
+              <span>200 SMA: <strong className="text-purple-400">{(plan.regime.sma200 ?? 0).toFixed(2)}</strong></span>
             </div>
           )}
         </div>
