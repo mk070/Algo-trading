@@ -632,7 +632,7 @@ def _persist_assessment(
 # Scheduled / Batch Live Research Helpers (Quota-Safe & Non-Blocking)
 # ---------------------------------------------------------------------------
 
-def run_material_news_batch(db: Session, limit: int = 3) -> int:
+def run_material_news_batch(db: Session, limit: int = 3, source_filter: Optional[List[str]] = None) -> int:
     """
     Analyze recent material news events (HIGH/MEDIUM materiality or RED/AMBER severity)
     that do not yet have a cached news_intelligence execution.
@@ -643,16 +643,15 @@ def run_material_news_batch(db: Session, limit: int = 3) -> int:
 
     from app.models import NewsEvent
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
-    events = (
-        db.query(NewsEvent)
-        .filter(
-            NewsEvent.published_at >= cutoff,
-            NewsEvent.severity.in_(["RED", "AMBER"]) | NewsEvent.materiality.in_(["HIGH", "MEDIUM"]),
-        )
-        .order_by(NewsEvent.published_at.desc())
-        .limit(limit * 3)
-        .all()
+    query = db.query(NewsEvent).filter(
+        NewsEvent.published_at >= cutoff,
+        NewsEvent.severity.in_(["RED", "AMBER"]) | NewsEvent.materiality.in_(["HIGH", "MEDIUM"]),
     )
+    # NewsEvent does not persist a market. A caller can restrict to sources
+    # whose country is known, avoiding US events in India-only scheduled batches.
+    if source_filter is not None:
+        query = query.filter(NewsEvent.source.in_(source_filter))
+    events = query.order_by(NewsEvent.published_at.desc()).limit(limit * 3).all()
 
     analyzed = 0
     for ev in events:

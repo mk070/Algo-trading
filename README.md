@@ -538,3 +538,8 @@ backend\.venv\Scripts\python.exe -c "from app.db import SessionLocal; from app.d
 - **Terms of Use:** Exchange terms strictly prohibit automated scraping, commercial reuse, or live trade execution triggers without an official exchange vendor license.
 - **Adapter State:** Implemented in `backend/app/providers/nse_mcp_provider.py` as a read-only architectural adapter, **DISABLED BY DEFAULT** (`enabled: bool = False`). All live market data continues to stream through sanctioned broker APIs (Angel One SmartAPI).
 
+
+### India-only background operation and free-tier exports
+
+- `US_MARKET_ENABLED=false` is the default. Scheduled US EOD scans, live monitoring, US media and Fed macro pulls are disabled. The material-news AI batch only selects unambiguous India sources (NSE and RBI) in this mode; SEC collection is not scheduled. Indian EOD, live monitoring, NSE/RBI news, India media, instrument/fundamentals jobs and Strategy Lab paper evaluation are unchanged. Existing US code/data/manual research are retained; set `US_MARKET_ENABLED=true` and restart only if US background operation is expressly wanted.
+- `SCHEDULED_DB_BACKUP_ENABLED=false` is the default on Render and locally. The old nightly JSON export reads every record from 13 operational/news/trading tables (not `bars_daily`) and writes to ephemeral local disk on Render. That can consume database transfer without durable recovery. This gate disables only the automatic export, not Neon PITR/backup branches or the existing manual `create_database_backup`/restore functions. Enable the schedule only with a reviewed durable-storage and egress plan.

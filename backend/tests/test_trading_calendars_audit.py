@@ -28,11 +28,11 @@ def test_nse_2026_holidays_and_muhurat():
     assert is_exchange_holiday("IN", datetime.date(2026, 1, 15)) is True
     assert is_exchange_holiday("IN", datetime.date(2026, 11, 8)) is False
 
-    # 4. Muhurat session is explicitly 60 minutes (18:15 - 19:15 IST), NOT 375 minutes!
+    # 4. Muhurat session is explicitly 75 minutes including CAS (14:20 - 15:35 IST), NOT 375 minutes!
     start_t, end_t, total_mins = get_session_hours("IN", datetime.date(2026, 11, 8))
-    assert start_t == datetime.time(18, 15)
-    assert end_t == datetime.time(19, 15)
-    assert total_mins == 60.0
+    assert start_t == datetime.time(14, 20)
+    assert end_t == datetime.time(15, 35)
+    assert total_mins == 75.0
 
     # Normal session hours are 09:15 - 15:30 (375 minutes)
     norm_start, norm_end, norm_mins = get_session_hours("IN", datetime.date(2026, 11, 9))
@@ -51,23 +51,23 @@ def test_nse_muhurat_intraday_boundaries():
     assert is_market_open("IN", day_time) is False
     assert is_session_completed("IN", day_time) is False
 
-    # Evening before Muhurat (18:14 IST): NOT open, NOT completed
-    pre_muhurat = datetime.datetime(2026, 11, 8, 18, 14, tzinfo=tz_in)
+    # Evening before Muhurat (14:19 IST): NOT open, NOT completed
+    pre_muhurat = datetime.datetime(2026, 11, 8, 14, 19, tzinfo=tz_in)
     assert is_market_open("IN", pre_muhurat) is False
     assert is_session_completed("IN", pre_muhurat) is False
 
-    # During Muhurat (18:30 IST): OPEN, NOT completed
-    during_muhurat = datetime.datetime(2026, 11, 8, 18, 30, tzinfo=tz_in)
+    # During Muhurat (14:30 IST): OPEN, NOT completed
+    during_muhurat = datetime.datetime(2026, 11, 8, 14, 30, tzinfo=tz_in)
     assert is_market_open("IN", during_muhurat) is True
     assert is_session_completed("IN", during_muhurat) is False
 
-    # One minute before close (19:14 IST): OPEN, NOT completed
-    almost_done = datetime.datetime(2026, 11, 8, 19, 14, tzinfo=tz_in)
+    # One minute before close (15:34 IST): OPEN, NOT completed
+    almost_done = datetime.datetime(2026, 11, 8, 15, 34, tzinfo=tz_in)
     assert is_market_open("IN", almost_done) is True
     assert is_session_completed("IN", almost_done) is False
 
-    # Exactly at close (19:15 IST): COMPLETED
-    at_close = datetime.datetime(2026, 11, 8, 19, 15, tzinfo=tz_in)
+    # Exactly at close (15:35 IST): COMPLETED
+    at_close = datetime.datetime(2026, 11, 8, 15, 35, tzinfo=tz_in)
     assert is_session_completed("IN", at_close) is True
 
 
@@ -190,3 +190,17 @@ def test_completed_sessions_held_count_around_holidays_and_early_close():
 
     # 5. Monday Nov 30 after close: exactly 2 completed sessions!
     assert get_completed_sessions_held_count("US", entry_d, datetime.datetime(2026, 11, 30, 16, 5, tzinfo=tz_us)) == 2
+
+def test_verified_nse_2026_and_2027_circulars():
+    for d in [(2025,2,1), (2026,2,1), (2026,2,16), (2026,3,20), (2027,3,8), (2027,8,16)]:
+        assert not is_exchange_holiday("IN", datetime.date(*d))
+    for d in [(2026,11,10), (2027,3,10), (2027,4,15), (2027,5,17), (2027,6,16)]:
+        assert is_exchange_holiday("IN", datetime.date(*d))
+    assert get_session_hours("IN", datetime.date(2025,10,21)) == (datetime.time(13,45), datetime.time(14,45), 60)
+    pending = datetime.date(2027,10,29)
+    assert not is_exchange_holiday("IN", pending)
+    with pytest.raises(ValueError, match="not yet published"):
+        get_session_hours("IN", pending)
+    now = datetime.datetime(2027,10,29,23,59,tzinfo=ZoneInfo("Asia/Kolkata"))
+    assert not is_market_open("IN", now)
+    assert not is_session_completed("IN", now)

@@ -243,6 +243,13 @@ class AppSettings(BaseSettings):
     )
     kite_access_token: Optional[str] = Field(default=None, alias="KITE_ACCESS_TOKEN")
 
+    # India-only background operation by default. Explicit opt-in preserves the
+    # existing US provider/manual research path without scheduling unwanted work.
+    us_market_enabled: bool = Field(default=False, alias="US_MARKET_ENABLED")
+    # Logical JSON exports are expensive DB reads and Render local disk is ephemeral.
+    # Keep manual exports available; scheduled exports require deliberate opt-in.
+    scheduled_db_backup_enabled: bool = Field(default=False, alias="SCHEDULED_DB_BACKUP_ENABLED")
+
     # US Provider (Alpaca candidate)
     alpaca_api_key: Optional[str] = Field(default=None, alias="ALPACA_API_KEY")
     alpaca_secret_key: Optional[str] = Field(default=None, alias="ALPACA_SECRET_KEY")

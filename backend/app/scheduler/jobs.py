@@ -1,7 +1,7 @@
 import datetime
 import logging
 import shutil
-from typing import Optional
+from typing import Callable, Optional
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
@@ -26,8 +26,13 @@ scheduler = BackgroundScheduler()
 _last_heartbeat: dict[str, datetime.datetime] = {}
 
 
-def log_job_execution(job_name: str, func, is_high_frequency: bool = False, market_guard: Optional[str] = None):
+def log_job_execution(job_name: str, func, is_high_frequency: bool = False, market_guard: Optional[str] = None,
+                      feature_enabled: Optional[Callable[[], bool]] = None):
     def wrapper(*args, **kwargs):
+        # Feature guard protects even a stale scheduled callback before opening DB.
+        if feature_enabled is not None and not feature_enabled():
+            logger.debug("Disabled feature: skipping %s before DB access.", job_name)
+            return
         # 1. Market guard check before touching DB
         if market_guard and not is_market_open(market_guard):
             logger.debug(f"{market_guard} market closed. Skipping {job_name} before DB access.")
@@ -110,6 +115,9 @@ def job_eod_scan_in(db):
 
 
 def job_eod_scan_us(db):
+    if not settings.us_market_enabled:
+        logger.info("US EOD scan skipped: US_MARKET_ENABLED=False.")
+        return
     logger.info("Executing EOD scan for US Market (US)...")
     plan = planner.run_scan(market="US", db=db)
     shared_cache.invalidate_prefix("plan:US")
@@ -128,6 +136,8 @@ def job_live_monitor_in(db):
 
 
 def job_live_monitor_us(db):
+    if not settings.us_market_enabled:
+        return
     live_monitor.tick_market(market="US", db=db)
 
 
@@ -159,7 +169,9 @@ def job_poll_news_p0(db):
 
     try:
         from app.ai.orchestrator import run_material_news_batch
-        run_material_news_batch(db=db, limit=3)
+        # NewsEvent has no market column; only the known India-specific sources
+        # are unambiguous when the scheduled US market is disabled.
+        run_material_news_batch(db=db, limit=3, source_filter=None if settings.us_market_enabled else ["nse_rss", "rbi_rss"])
     except Exception as ai_err:
         logger.warning(f"AI material news batch skipped: {ai_err}")
 
@@ -175,14 +187,16 @@ def job_poll_news_p1(db):
 
     try:
         from app.ai.orchestrator import run_material_news_batch
-        run_material_news_batch(db=db, limit=3)
+        # NewsEvent has no market column; only the known India-specific sources
+        # are unambiguous when the scheduled US market is disabled.
+        run_material_news_batch(db=db, limit=3, source_filter=None if settings.us_market_enabled else ["nse_rss", "rbi_rss"])
     except Exception as ai_err:
         logger.warning(f"AI material news batch skipped: {ai_err}")
 
 
 def job_poll_macro_calendar(db):
     """Macro event poll (every 6 hours): Central Bank policy releases."""
-    logger.info("Executing macro news poll (RBI and Fed Press Releases)...")
+    logger.info("Executing macro news poll (%s releases)...", "RBI and Fed" if settings.us_market_enabled else "RBI")
     rbi_res = news_engine.central_bank_collector.fetch_rbi_news()
     news_engine.update_source_health(
         source="rbi_rss",
@@ -197,6 +211,9 @@ def job_poll_macro_calendar(db):
     if rbi_res.success:
         for item in rbi_res.items:
             news_engine.ingest_raw_item(item, db=db)
+
+    if not settings.us_market_enabled:
+        return
 
     fed_res = news_engine.central_bank_collector.fetch_fed_news()
     news_engine.update_source_health(
@@ -221,13 +238,17 @@ def job_poll_media_news(db):
     logger.info("Polling real-time financial media news (Yahoo Finance, Reuters, Moneycontrol)...")
     from app.engine.universe import universe_manager
     in_stocks = [s.symbol for s in universe_manager.load_universe("IN")][:5]
-    us_stocks = [s.symbol for s in universe_manager.load_universe("US")][:5]
     news_engine.poll_financial_news(in_stocks, market="IN", db=db)
-    news_engine.poll_financial_news(us_stocks, market="US", db=db)
+    if settings.us_market_enabled:
+        us_stocks = [s.symbol for s in universe_manager.load_universe("US")][:5]
+        news_engine.poll_financial_news(us_stocks, market="US", db=db)
 
 
 def job_db_backup(db):
-    """Nightly point-in-time snapshot backup of Neon PostgreSQL database."""
+    """Opt-in nightly logical JSON export of operational tables, not Neon PITR."""
+    if not settings.scheduled_db_backup_enabled:
+        logger.info("Nightly logical export disabled (SCHEDULED_DB_BACKUP_ENABLED=False).")
+        return
     from app.db_backup import create_database_backup
     res = create_database_backup(db=db)
     logger.info(f"Nightly database backup completed: {res.get('file')} ({res.get('total_rows')} rows)")
@@ -450,24 +471,29 @@ def start_scheduler():
             id="eod_scan_IN",
             replace_existing=True,
         )
-        scheduler.add_job(
-            log_job_execution("eod_scan_US", job_eod_scan_us),
-            CronTrigger(hour=21, minute=45, timezone=ZoneInfo("Asia/Kolkata")),
-            id="eod_scan_US",
-            replace_existing=True,
-        )
+        if settings.us_market_enabled:
+            scheduler.add_job(
+                log_job_execution("eod_scan_US", job_eod_scan_us, feature_enabled=lambda: settings.us_market_enabled),
+                CronTrigger(hour=21, minute=45, timezone=kolkata_tz),
+                id="eod_scan_US",
+                replace_existing=True,
+            )
+        else:
+            logger.info("US equity scans, live monitoring and US news polls disabled (US_MARKET_ENABLED=False).")
         scheduler.add_job(
             log_job_execution("live_monitor_IN", job_live_monitor_in, is_high_frequency=True, market_guard="IN"),
             IntervalTrigger(seconds=60),
             id="live_monitor_IN",
             replace_existing=True,
         )
-        scheduler.add_job(
-            log_job_execution("live_monitor_US", job_live_monitor_us, is_high_frequency=True, market_guard="US"),
-            IntervalTrigger(seconds=60),
-            id="live_monitor_US",
-            replace_existing=True,
-        )
+        if settings.us_market_enabled:
+            scheduler.add_job(
+                log_job_execution("live_monitor_US", job_live_monitor_us, is_high_frequency=True, market_guard="US",
+                                  feature_enabled=lambda: settings.us_market_enabled),
+                IntervalTrigger(seconds=60),
+                id="live_monitor_US",
+                replace_existing=True,
+            )
         scheduler.add_job(
             log_job_execution("news_poll_P0", job_poll_news_p0),
             IntervalTrigger(minutes=15),
@@ -498,12 +524,15 @@ def start_scheduler():
             id="kite_sync",
             replace_existing=True,
         )
-        scheduler.add_job(
-            log_job_execution("db_backup", job_db_backup),
-            CronTrigger(hour=23, minute=59, timezone=ZoneInfo("Asia/Kolkata")),
-            id="db_backup",
-            replace_existing=True,
-        )
+        if settings.scheduled_db_backup_enabled:
+            scheduler.add_job(
+                log_job_execution("db_backup", job_db_backup, feature_enabled=lambda: settings.scheduled_db_backup_enabled),
+                CronTrigger(hour=23, minute=59, timezone=kolkata_tz),
+                id="db_backup",
+                replace_existing=True,
+            )
+        else:
+            logger.info("Automatic logical JSON exports disabled; manual exports and Neon recovery are unchanged.")
         scheduler.add_job(
             log_job_execution("universe_master_sync", job_universe_master_sync),
             CronTrigger(day_of_week="sun", hour=2, minute=0, timezone=ZoneInfo("Asia/Kolkata")),

@@ -13,6 +13,10 @@ services:
         value: 3.11.8
       - key: ENV
         value: production
+      - key: US_MARKET_ENABLED
+        value: false
+      - key: SCHEDULED_DB_BACKUP_ENABLED
+        value: false
       - key: APP_TOKEN
         generateValue: true
       - key: PORT
