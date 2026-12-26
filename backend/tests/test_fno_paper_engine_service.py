@@ -1,0 +1,188 @@
+"""Synthetic fixtures for F&O paper engine mechanics only; no broker, network or real data."""
+import datetime as dt
+import json
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.fno import engine, service
+from app.models import Alert, SettingKV
+from app.settings import settings
+
+
+DAY = dt.date(2026, 12, 28)
+BASE = dt.datetime.combine(DAY, dt.time(10, 0, 5), engine.IST)
+
+
+def _contract(now, key="NSE_FO|fixture-call", strike=25100, bid=19.7, ask=20.0, **kw):
+    data = dict(instrument_key=key, expiry="2027-01-05", strike=strike, option_type="CE",
+                lot_size=65, tick_size=0.05, bid=bid, ask=ask, bid_size=650, ask_size=650,
+                last_price=bid, quote_timestamp=(now-dt.timedelta(seconds=1)).isoformat(), volume=1000, oi=2000,
+                selection_eligible=True)
+    data.update(kw)
+    return data
+
+
+def _snapshot(now=BASE, contracts=None, **kwargs):
+    now = now.astimezone(engine.IST)
+    bars = []
+    for day in (dt.date(2026, 12, 22), dt.date(2026, 12, 23), dt.date(2026, 12, 24), DAY):
+        start = dt.datetime.combine(day, dt.time(9, 15), engine.IST)
+        for i in range(25):
+            stamp = start + dt.timedelta(minutes=15*i)
+            if stamp + dt.timedelta(minutes=15) > now:
+                break
+            close = 25080.0 if day == DAY and i >= 2 else 25000.0
+            bars.append(dict(timestamp=stamp.isoformat(), open=close, high=close+10, low=close-10, close=close))
+    data = dict(status="READY", source="upstox", market_open=True, as_of=now.isoformat(), underlying="NIFTY",
+                spot=25080.0, spot_timestamp=(now-dt.timedelta(seconds=1)).isoformat(), completed_candles=bars, contracts=contracts if contracts is not None else [_contract(now)])
+    data.update(kwargs)
+    return data
+
+
+@pytest.fixture
+def enable(monkeypatch):
+    monkeypatch.setattr(settings, "fno_paper_enabled", True)
+    monkeypatch.setattr(settings, "fno_telegram_enabled", False)
+    monkeypatch.setattr(settings, "alerts_enabled", False)
+
+
+def test_two_preregistered_choices_require_complete_bars_and_one_actual_lot():
+    result = engine.evaluate_snapshot(_snapshot(), BASE)
+    assert result["status"] == "READY"
+    assert set(c["strategy_id"] for c in result["candidates"]) == set(engine.STRATEGIES)
+    for c in result["candidates"]:
+        assert c["status"] == "SIGNAL" and c["direction"] == "BULLISH" and c["quantity"] == 65
+        assert c["contract"]["option_type"] == "CE"
+        assert c["estimated_entry"] > c["contract"]["ask"]
+        assert c["total_risk"] == pytest.approx(c["estimated_entry"] * 65 + c["estimated_cost"], abs=0.02)
+        assert c["total_risk"] <= 2000
+    future = _snapshot()
+    future["completed_candles"].append(dict(timestamp=BASE.isoformat(), open=25000, high=25001, low=24999, close=25000))
+    assert engine.evaluate_snapshot(future, BASE)["status"] == "STALE_DATA"
+
+
+def test_closed_weekend_missing_observation_and_stale_or_future_quotes_fail_closed():
+    sunday = dt.datetime(2026, 12, 27, 10, 0, tzinfo=engine.IST)
+    assert engine.evaluate_snapshot(_snapshot(sunday), sunday)["status"] == "MARKET_CLOSED"
+    assert engine.evaluate_snapshot(_snapshot(as_of=None), BASE)["status"] == "STALE_DATA"
+    assert engine.evaluate_snapshot(_snapshot(spot_timestamp=None), BASE)["status"] == "STALE_DATA"
+    assert engine.evaluate_snapshot(_snapshot(status="MARKET_CLOSED", market_open=False), BASE)["status"] == "MARKET_CLOSED"
+    assert engine.evaluate_snapshot(_snapshot(status="DATA_UNAVAILABLE"), BASE)["status"] == "DATA_UNAVAILABLE"
+    for timestamp in (None, (BASE-dt.timedelta(minutes=2)).isoformat(), (BASE+dt.timedelta(seconds=1)).isoformat()):
+        c = engine.evaluate_snapshot(_snapshot(contracts=[_contract(BASE, quote_timestamp=timestamp)]), BASE)["candidates"][0]
+        assert c["status"] == "REJECTED"
+
+
+def test_no_cheapest_otm_substitution_or_fractional_contract():
+    expensive_atm = _contract(BASE, bid=99.5, ask=100.0)
+    cheap_other = _contract(BASE, key="NSE_FO|cheap", strike=25050, bid=9.9, ask=10.0)
+    result = engine.evaluate_snapshot(_snapshot(contracts=[cheap_other, expensive_atm]), BASE)
+    for c in result["candidates"]:
+        assert c["status"] == "REJECTED"
+        assert c["contract"]["instrument_key"] == expensive_atm["instrument_key"]
+        assert c["quantity"] == 65 and c["total_risk"] > 2000
+        assert c["reason"] == "ONE_ATM_LOT_EXCEEDS_FULL_PREMIUM_RISK_OR_CASH_CAP"
+
+
+@pytest.mark.parametrize("kw", [{"ask_size": 1}, {"bid_size": 1}, {"bid": 4}, {"oi": 0}, {"volume": 0}, {"lot_size": 65.5}, {"expiry": "2026-12-29"}])
+def test_bad_quote_contract_or_depth_rejected(kw):
+    candidate = engine.evaluate_snapshot(_snapshot(contracts=[_contract(BASE, **kw)]), BASE)["candidates"][0]
+    assert candidate["status"] == "REJECTED"
+
+
+def test_charge_model_and_adverse_tick_rounding():
+    assert engine.option_fees(20, 65, "BUY") > 23.6
+    assert engine.option_fees(20, 65, "SELL") > engine.option_fees(20, 65, "BUY")
+    assert engine.executable_price(20.0, 0.05, "BUY") == 20.05
+    assert engine.executable_price(20.0, 0.05, "SELL") == 19.95
+    assert engine.executable_price(0.05, 0.05, "SELL") is None
+
+
+def test_get_is_read_only_and_disabled_never_creates_state(mem_db, monkeypatch):
+    monkeypatch.setattr(settings, "fno_paper_enabled", False)
+    initial = service.get_paper_status(mem_db, BASE)
+    assert initial["initialized"] is False and all(a["cash"] is None for a in initial["accounts"])
+    result = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert result["status"] == "DISABLED"
+    assert mem_db.query(SettingKV).filter(SettingKV.key == service.STATE_KEY).count() == 0
+    assert mem_db.query(Alert).count() == 0
+
+
+def test_independent_virtual_accounts_next_quote_fill_exit_and_dedupe(mem_db, enable):
+    signal = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert signal["status"] == "READY" and signal["initialized"]
+    assert len(signal["accounts"]) == 2 and len(signal["events"]) == 2
+    for acc in signal["accounts"]:
+        assert acc["cash"] == 20000 and acc["open_position"] is None and acc["pending_signal"]
+    duplicate = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert len(duplicate["events"]) == 2 and all(a["open_position"] is None for a in duplicate["accounts"])
+    at = BASE + dt.timedelta(minutes=5)
+    entered = service.run_paper_signals(mem_db, _snapshot(at), at)
+    assert len(entered["events"]) == 4
+    for a in entered["accounts"]:
+        p = a["open_position"]
+        assert p and p["quantity"] == 65 and p["entry_price"] == 20.05
+        assert p["total_risk"] <= 2000 and a["cash"] == pytest.approx(20000 - p["entry_cost"], abs=.01)
+    # A fresh bid after the simulated 30-minute time exit; prices are from this later fixture only.
+    exit_at = at + dt.timedelta(minutes=30, seconds=3)
+    exited = service.run_paper_signals(mem_db, _snapshot(exit_at, contracts=[_contract(exit_at, bid=24.8, ask=25.0)]), exit_at)
+    assert len(exited["events"]) == 6
+    for a in exited["accounts"]:
+        assert a["open_position"] is None and a["cash"] == pytest.approx(20000 + a["realized_pnl"], abs=.01)
+    assert sum(e["event_type"] == "EXIT" for e in exited["events"]) == 2
+    repeated = service.run_paper_signals(mem_db, _snapshot(exit_at), exit_at)
+    assert len(repeated["events"]) == 6  # one candidate per account per session
+    assert mem_db.query(Alert).count() == 0
+
+
+def test_rejected_atm_consumes_candidate_and_no_later_cheap_retry(mem_db, enable):
+    rejected = service.run_paper_signals(mem_db, _snapshot(contracts=[_contract(BASE, bid=99.5, ask=100)]), BASE)
+    assert len(rejected["events"]) == 2 and all(e["event_type"] == "REJECTED" for e in rejected["events"])
+    later = BASE + dt.timedelta(minutes=3)
+    current = service.run_paper_signals(mem_db, _snapshot(later), later)
+    assert all(a["pending_signal"] is None and a["cash"] == 20000 for a in current["accounts"])
+    assert len(current["events"]) == 2
+
+
+def test_pending_signal_expires_and_no_retroactive_fill(mem_db, enable):
+    service.run_paper_signals(mem_db, _snapshot(), BASE)
+    at = BASE + dt.timedelta(minutes=11)
+    result = service.run_paper_signals(mem_db, _snapshot(at), at)
+    assert all(a["open_position"] is None and a["pending_signal"] is None for a in result["accounts"])
+    assert sum(e["event_type"] == "CANCEL" for e in result["events"]) == 2
+
+
+def test_missing_exit_bid_never_fabricates_fill_and_overnight_remains_unresolved(mem_db, enable):
+    service.run_paper_signals(mem_db, _snapshot(), BASE)
+    at = BASE + dt.timedelta(minutes=5)
+    service.run_paper_signals(mem_db, _snapshot(at), at)
+    due = at + dt.timedelta(minutes=31)
+    blocked = service.run_paper_signals(mem_db, _snapshot(due, contracts=[], status="DATA_UNAVAILABLE"), due)
+    assert not any(e["event_type"] == "EXIT" for e in blocked["events"])
+    assert all(a["equity"] is None and a["open_position"]["status"] == "EXIT_PENDING" for a in blocked["accounts"])
+    next_day = BASE + dt.timedelta(days=1)
+    unresolved = service.run_paper_signals(mem_db, _snapshot(next_day), next_day)
+    assert unresolved["status"] == "REVIEW_REQUIRED"
+    assert all(a["open_position"]["status"] == "UNRESOLVED_EXIT" and a["equity"] is None for a in unresolved["accounts"])
+    assert not any(e["event_type"] == "EXIT" for e in unresolved["events"])
+
+
+def test_telegram_claim_after_commit_and_dedup_across_repeated_run(mem_db, enable, monkeypatch):
+    monkeypatch.setattr(settings, "fno_telegram_enabled", True)
+    monkeypatch.setattr(settings, "alerts_enabled", True)
+    monkeypatch.setattr(service.telegram_notifier, "is_configured", lambda: True)
+    sent = []
+    def fake_send(text):
+        # The durable claim exists before this mocked outbound action.
+        attempts = [json.loads(r.value_json) for r in mem_db.query(SettingKV).filter(SettingKV.key.like(service.EVENT_PREFIX+"%")).all()]
+        assert any(e["telegram_status"] == "ATTEMPTED" for e in attempts)
+        assert "PAPER RESEARCH ONLY" in text and "No real order placed" in text
+        sent.append(text)
+        return True
+    monkeypatch.setattr(service.telegram_notifier, "send_message", fake_send)
+    result = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert len(sent) == 2 and all(e["telegram_status"] == "DELIVERED" for e in result["events"])
+    assert mem_db.query(Alert).filter(Alert.delivered_telegram == True).count() == 2
+    service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert len(sent) == 2

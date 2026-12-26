@@ -10,6 +10,7 @@ from app.api.routes_backtest import router as backtest_router
 from app.api.routes_data import router as data_router
 from app.api.routes_lab import router as lab_router
 from app.api.routes_lab_paper import router as lab_paper_router
+from app.api.routes_fno import router as fno_router
 from app.api.routes_news import router as news_router
 from app.api.routes_paper_trading import router as paper_trading_router
 from app.api.routes_plan import router as plan_router
@@ -210,6 +211,7 @@ app.include_router(universe_router, prefix="/api", tags=["Universe & Coverage"],
 app.include_router(paper_trading_router, prefix="/api", tags=["Paper Trading & Research"], dependencies=protected_api)
 app.include_router(lab_router, dependencies=protected_api)
 app.include_router(lab_paper_router, dependencies=protected_api)
+app.include_router(fno_router, dependencies=protected_api)
 app.include_router(ai_router, prefix="/api", tags=["AI Research"], dependencies=protected_api)
 
 

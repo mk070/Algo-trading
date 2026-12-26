@@ -1,0 +1,141 @@
+name: NSE F&O Paper Signals
+
+on:
+  schedule:
+    # 09:32 through 15:17 IST (UTC 04:02–09:47), two minutes after completed
+    # 15-minute bars; GitHub-hosted free schedules can run late or be skipped.
+    - cron: '2,17,32,47 4-9 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      preflight_only:
+        description: 'Read-only owner authentication, calendar and storage preflight (no market-data request)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+concurrency:
+  group: fno-paper-signals
+  cancel-in-progress: false
+
+jobs:
+  paper-signals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BACKEND_URL: ${{ secrets.BACKEND_URL }}
+      API_TOKEN: ${{ secrets.API_TOKEN }}
+      PREFLIGHT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.preflight_only }}
+    steps:
+      - name: Read repository calendar
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Gate delayed runs and NSE holidays locally before calling the backend
+        id: session
+        shell: bash
+        run: |
+          # Calendar date literals are read without importing pandas or installing
+          # dependencies. Fail closed if the repository calendar cannot be read.
+          python3 - <<'PY'
+          import ast, datetime as dt, os
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          out = Path(os.environ['GITHUB_OUTPUT'])
+          def set_output(key, value):
+              with out.open('a') as handle:
+                  handle.write(f'{key}={str(value).lower()}\n')
+          if os.environ.get('PREFLIGHT_ONLY') == 'true':
+              set_output('contact_backend', True)
+              set_output('run_paper', False)
+              print('Manual read-only preflight; no evaluation requested.')
+              raise SystemExit(0)
+          now = dt.datetime.now(ZoneInfo('Asia/Kolkata'))
+          tree = ast.parse(Path('backend/app/engine/calendars.py').read_text(encoding='utf-8'))
+          def date_set(name):
+              node = next((n.value for n in tree.body if isinstance(n, ast.AnnAssign)
+                           and isinstance(n.target, ast.Name) and n.target.id == name), None)
+              if not isinstance(node, ast.Set):
+                  raise ValueError(f'{name} is not a literal date set')
+              dates = set()
+              for elt in node.elts:
+                  if not (isinstance(elt, ast.Call) and len(elt.args) == 3 and not elt.keywords
+                          and isinstance(elt.func, ast.Attribute) and elt.func.attr == 'date'
+                          and isinstance(elt.func.value, ast.Name) and elt.func.value.id == 'datetime'):
+                      raise ValueError(f'{name} contains a non-literal date')
+                  dates.add(dt.date(*(ast.literal_eval(a) for a in elt.args)))
+              return dates
+          try:
+              holidays = date_set('NSE_TRADING_HOLIDAYS')
+              special = date_set('NSE_MUHURAT_SESSIONS')
+              known_year = any(d.year == now.year for d in holidays)
+              allowed = (known_year and now.weekday() < 5 and now.date() not in holidays
+                         and now.date() not in special and dt.time(9, 30) <= now.time() < dt.time(15, 30))
+          except (ValueError, OSError, SyntaxError, TypeError):
+              allowed = False
+              print('Calendar unavailable; evaluation prevented.')
+          set_output('contact_backend', allowed)
+          set_output('run_paper', allowed)
+          if not allowed:
+              print('Skipped: outside a verified regular NSE weekday session (or delayed schedule). No backend request.')
+          else:
+              print('Regular NSE session calendar check passed.')
+          PY
+
+      - name: Validate existing repository secrets
+        if: steps.session.outputs.contact_backend == 'true'
+        shell: bash
+        run: |
+          if [ -z "$BACKEND_URL" ] || [ -z "$API_TOKEN" ]; then
+            echo 'Required backend URL or owner API token is missing.' >&2
+            exit 1
+          fi
+
+      - name: Read-only F&O readiness
+        if: steps.session.outputs.contact_backend == 'true'
+        id: readiness
+        shell: bash
+        env:
+          RUN_PAPER: ${{ steps.session.outputs.run_paper }}
+        run: |
+          curl -fsS --connect-timeout 20 --max-time 120 --retry 1 --retry-delay 10 \
+            -H "Authorization: Bearer $API_TOKEN" \
+            "${BACKEND_URL%/}/api/fno/readiness" -o /tmp/fno_readiness.json
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads(Path('/tmp/fno_readiness.json').read_text())
+          reason = result.get('reason')
+          print('Readiness:', result.get('status'), 'reason:', reason, 'schema:', result.get('schema_status'),
+                'calendar open:', result.get('calendar_open'), 'provider configured:', result.get('provider_configured'))
+          want_run = os.environ.get('RUN_PAPER') == 'true'
+          ready = result.get('status') == 'READY'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f"run_allowed={str(want_run and ready and result.get('calendar_open') is True).lower()}\n")
+          if not ready and not (want_run and reason == 'FNO_DISABLED'):
+              raise SystemExit('F&O readiness failed; no market data or paper evaluation requested.')
+          PY
+
+      - name: Evaluate current-session paper signals (no live orders)
+        if: steps.readiness.outputs.run_allowed == 'true'
+        shell: bash
+        run: |
+          # No blind POST retry: an ambiguous timeout may have completed the
+          # durable paper evaluation. The next scheduled slot can safely read it.
+          curl -fsS --connect-timeout 20 --max-time 180 -X POST \
+            -H "Authorization: Bearer $API_TOKEN" \
+            "${BACKEND_URL%/}/api/fno/run" -o /tmp/fno_run.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          result = json.loads(Path('/tmp/fno_run.json').read_text())
+          status = result.get('status')
+          # Never echo contracts, market prices, credentials or full private response in Actions logs.
+          print('Paper evaluation status:', status)
+          if status in ('DATA_UNAVAILABLE','STALE_DATA','ERROR','REVIEW_REQUIRED'):
+              raise SystemExit('F&O paper evaluation did not have complete fresh usable data.')
+          if status not in ('READY','NO_ELIGIBLE_CONTRACT','NO_SIGNAL','MARKET_CLOSED','DISABLED','OK','ALREADY_CURRENT','ALREADY_RUNNING','ENTRY_CUTOFF','WAITING_BARS'):
+              raise SystemExit('Unknown F&O paper evaluation status; inspect the protected dashboard.')
+          PY

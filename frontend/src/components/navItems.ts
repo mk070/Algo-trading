@@ -6,6 +6,7 @@ import {
   Compass,
   FlaskConical,
   LayoutGrid,
+  LineChart,
   LucideIcon,
   Newspaper,
   Settings,
@@ -45,6 +46,7 @@ export const NAV_GROUPS: NavGroup[] = [
     group: 'Research',
     items: [
       { to: '/strategy-lab', label: 'Strategy Lab', icon: FlaskConical },
+      { to: '/fno-signals', label: 'F&O Paper Signals', icon: LineChart },
       { to: '/backtests', label: 'Backtests', icon: Activity },
       { to: '/news', label: 'News & Sentiment', icon: Newspaper },
     ],

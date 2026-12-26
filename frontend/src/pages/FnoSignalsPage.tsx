@@ -1,0 +1,234 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle, ArrowRight, BookOpen, Clock3, FlaskConical, LineChart,
+  Loader2, Play, RefreshCw, ShieldCheck, Wallet,
+} from 'lucide-react';
+import { apiClient } from '../api/client';
+import type { FnoAccount, FnoCandidate, FnoContract, FnoEvent, FnoStatus } from '../types/fno';
+
+const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
+const number = (v: number | null | undefined, digits = 2) => finite(v)
+  ? v.toLocaleString('en-IN', { maximumFractionDigits: digits }) : '—';
+const money = (v: number | null | undefined) => finite(v)
+  ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(v) : '—';
+const label = (v: string | null | undefined) => (v || 'UNKNOWN').replace(/_/g, ' ');
+const timestamp = (v: string | null | undefined) => {
+  if (!v) return 'Not observed';
+  const d = new Date(v);
+  return Number.isNaN(d.valueOf()) ? 'Unknown timestamp' : `${new Intl.DateTimeFormat('en-IN', {
+    dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Kolkata',
+  }).format(d)} IST`;
+};
+const title = (contract?: FnoContract | null) => contract
+  ? `${contract.option_type || 'Option'} · ${number(contract.strike, 0)} · ${contract.expiry || 'Expiry unknown'}` : 'No contract selected';
+
+function StatusBadge({ status }: { status?: string | null }) {
+  const color = status === 'READY' || status === 'OK' ? 'text-cyan-300 bg-cyan-950/50 border-cyan-800/50'
+    : ['DATA_UNAVAILABLE', 'STALE_DATA', 'ERROR', 'REVIEW_REQUIRED'].includes(status || '')
+      ? 'text-amber-300 bg-amber-950/50 border-amber-800/50'
+      : 'text-slate-300 bg-slate-800/60 border-slate-700';
+  return <span className={`inline-flex items-center px-2 py-1 rounded-md border font-semibold text-[11px] tracking-wide ${color}`}>{label(status)}</span>;
+}
+
+function Metric({ name, value, hint }: { name: string; value: React.ReactNode; hint?: string }) {
+  return <div className="rounded-lg bg-slate-950/50 border border-slate-800 px-3 py-3 min-w-0">
+    <div className="text-[11px] uppercase tracking-wider text-slate-400">{name}</div>
+    <div className="mt-1 text-white text-sm font-semibold break-words tabular-nums">{value}</div>
+    {hint && <p className="mt-1 text-[11px] leading-relaxed text-slate-500">{hint}</p>}
+  </div>;
+}
+
+function AccountCard({ account, defaultCapital }: { account: FnoAccount; defaultCapital: number }) {
+  const position = account.open_position;
+  return <article className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4" data-testid={`fno-account-${account.strategy_id}`}>
+    <div className="flex flex-wrap gap-2 items-center justify-between">
+      <div><span className="text-xs font-mono text-indigo-400">{account.strategy_id}</span><h3 className="text-sm text-white font-semibold">{account.strategy_name || account.strategy_id}</h3></div>
+      <StatusBadge status={account.last_status || 'NOT_STARTED'} />
+    </div>
+    <div className="grid grid-cols-2 gap-2">
+      <Metric name="Starting virtual capital" value={money(account.initial_capital ?? defaultCapital)} hint="Independent paper account" />
+      <Metric name="Paper cash" value={money(account.cash)} hint={finite(account.cash) ? 'Recorded virtual cash' : 'Not initialized'} />
+      <Metric name="Paper equity" value={money(account.equity)} hint={finite(account.equity) ? 'Last recorded paper mark' : 'Not verified / uninitialized'} />
+      <Metric name="Realized paper P&L" value={money(account.realized_pnl)} hint="From simulated exits only" />
+    </div>
+    {account.last_reason && <p className="text-xs text-slate-400 leading-relaxed">{account.last_reason}</p>}
+    {account.pending_signal && <div className="rounded-lg border border-indigo-800/50 bg-indigo-950/20 p-3 text-xs text-indigo-200">
+      Pending research setup: {title(account.pending_signal.contract)}. Awaiting a genuine observed executable quote; not a paper fill yet.
+    </div>}
+    {position ? <div className="rounded-lg border border-slate-700 p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2"><span className="text-xs text-slate-300 font-semibold">Recorded simulated position</span><StatusBadge status={position.status || 'PAPER_OPEN'} /></div>
+      <p className="text-sm text-white font-semibold">{title(position.contract)}</p>
+      <div className="grid grid-cols-2 text-xs gap-2 text-slate-400 tabular-nums">
+        <span>Observed paper entry: <b className="text-slate-200">{money(position.entry_price)} / unit</b></span>
+        <span>Quantity: <b className="text-slate-200">{number(position.quantity, 0)} units</b></span>
+        <span>Entry cost: <b className="text-slate-200">{money(position.entry_cost)}</b></span>
+        <span>Entry fees: <b className="text-slate-200">{money(position.entry_fees)}</b></span>
+        <span>Last recorded mark: <b className="text-slate-200">{money(position.last_mark_price)} / unit</b></span>
+        <span>Risk at entry: <b className="text-slate-200">{money(position.total_risk)}</b></span>
+      </div>
+      <p className="text-[11px] text-slate-500">Entry: {timestamp(position.entered_at)} · Last mark: {timestamp(position.last_mark_at)} · Planned paper close: {timestamp(position.planned_exit_at)}</p>
+      {!finite(account.equity) && <p className="text-xs text-amber-300">A fresh mark is not available. Equity is unknown; no price or exit has been invented.</p>}
+    </div> : <p className="text-xs text-slate-500">No recorded open paper position.</p>}
+    {finite(account.worst_case_equity) && <div className="text-[11px] text-slate-400">Worst-case remaining paper equity if the option becomes worthless: {money(account.worst_case_equity)}</div>}
+  </article>;
+}
+
+function CandidateCard({ candidate, budget }: { candidate: FnoCandidate; budget?: number | null }) {
+  const c = candidate.contract;
+  const status = candidate.status === 'REJECTED' ? 'NO_ELIGIBLE_CONTRACT' : candidate.status;
+  const premium = finite(candidate.estimated_entry) && finite(candidate.quantity) ? candidate.estimated_entry * candidate.quantity : null;
+  return <article className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3" data-testid={`fno-candidate-${candidate.strategy_id}`}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div><span className="text-[11px] text-indigo-400 font-mono">{candidate.strategy_id}</span><h3 className="font-semibold text-sm text-white">{candidate.strategy_name || candidate.strategy_id}</h3></div>
+      <StatusBadge status={status} />
+    </div>
+    <p className="text-xs text-slate-300 leading-relaxed">{candidate.reason || 'No further details supplied by the evaluation.'}</p>
+    {candidate.direction && <div className="text-[11px] text-slate-400">Research direction: {label(candidate.direction)}</div>}
+    {c ? <>
+      <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+        <p className="text-sm font-semibold text-white">{title(c)}</p>
+        {c.instrument_key && <p className="text-[11px] font-mono text-slate-500 mt-1 break-all">{c.instrument_key}</p>}
+        <p className="text-[11px] text-slate-400 mt-1">Quote observed: {timestamp(c.quote_timestamp)}</p>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <Metric name="Bid / unit" value={money(c.bid)} hint={`Bid size: ${number(c.bid_size, 0)}`} />
+        <Metric name="Ask / unit" value={money(c.ask)} hint={`Ask size: ${number(c.ask_size, 0)}`} />
+        <Metric name="Actual lot size" value={`${number(c.lot_size, 0)} units`} hint="Exchange contract metadata" />
+        <Metric name="Estimated entry / unit" value={money(candidate.estimated_entry)} hint="Observed ask adjusted for simulated slippage" />
+        <Metric name="Simulated quantity" value={`${number(candidate.quantity, 0)} units`} hint={finite(c.lot_size) && candidate.quantity === c.lot_size ? 'One complete contract lot' : 'Whole-lot constraint'} />
+        <Metric name="Estimated premium" value={money(premium)} hint="Estimated per-unit entry × quantity" />
+        <Metric name="Estimated charges" value={money(candidate.estimated_cost)} hint="Estimated entry + exit transaction fees" />
+        <Metric name="Estimated total risk" value={money(candidate.total_risk)} hint="Full paid premium + estimated charges" />
+        <Metric name="Risk budget" value={money(budget)} hint="Configured maximum premium risk per setup" />
+      </div>
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-500">
+        <span>Volume: {number(c.volume, 0)}</span><span>Open interest: {number(c.oi, 0)}</span><span>Tick size: {money(c.tick_size)}</span>
+      </div>
+      <p className="text-[11px] text-slate-500">Reference estimates only, not a recorded paper fill. Signal time: {timestamp(candidate.signal_timestamp)}.</p>
+    </> : <div className="rounded-lg border border-dashed border-slate-700 bg-slate-950/30 p-4 text-xs text-slate-400">
+      {status === 'NO_ELIGIBLE_CONTRACT' ? 'NO ELIGIBLE CONTRACT' : 'No contract selected'}. No premium, quantity or return has been fabricated.
+    </div>}
+  </article>;
+}
+
+function EventHistory({ events }: { events: FnoEvent[] }) {
+  return <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
+    <div className="p-4 border-b border-slate-800"><h2 className="font-semibold text-white text-sm">Signal and paper history</h2><p className="text-xs text-slate-400 mt-1">Research decisions, rejected setups and simulated fills. A signal is not a filled position.</p></div>
+    {events.length === 0 ? <p className="p-6 text-center text-sm text-slate-500">No recorded paper activity yet. The dashboard will never generate placeholder trades.</p> : <div className="overflow-x-auto">
+      <table className="w-full min-w-[850px] text-xs text-slate-300" data-testid="fno-event-history">
+        <thead className="bg-slate-950/80 text-slate-400"><tr>{['Type / observed', 'Strategy', 'Contract', 'Qty (units)', 'Price / unit', 'Fees', 'Paper P&L', 'Reason'].map(h => <th key={h} scope="col" className="px-3 py-2.5 text-left font-medium">{h}</th>)}</tr></thead>
+        <tbody>{events.map((event, index) => {
+          const filled = event.event_type === 'ENTRY' || event.event_type === 'EXIT';
+          return <tr key={event.event_id || `${event.strategy_id}-${event.observed_at}-${index}`} className="border-t border-slate-800/60">
+            <td className="p-3"><StatusBadge status={filled ? `PAPER_${event.event_type}` : event.event_type} /><div className="mt-1 text-[11px] text-slate-500">{timestamp(event.observed_at)}</div></td>
+            <td className="p-3 font-mono text-indigo-400">{event.strategy_id}</td>
+            <td className="p-3">{title(event.contract)}</td>
+            <td className="p-3 tabular-nums">{number(event.quantity, 0)}</td>
+            <td className="p-3 tabular-nums">{money(event.price)}{finite(event.price) && <div className="text-[10px] text-slate-500">{filled ? 'Simulated fill' : 'Reference estimate'}</div>}</td>
+            <td className="p-3">{money(event.fees)}</td>
+            <td className="p-3">{event.event_type === 'EXIT' ? money(event.net_pnl) : '—'}</td>
+            <td className="p-3 text-slate-400 max-w-xs break-words">{event.reason || '—'}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>}
+  </section>;
+}
+
+export function FnoSignalsPage() {
+  const [data, setData] = useState<FnoStatus | null>(null);
+  const [runResult, setRunResult] = useState<FnoStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await apiClient.getFnoStatus(signal);
+      if (!signal?.aborted) setData(result);
+    } catch (err) {
+      if (!signal?.aborted) setError(err instanceof Error ? err.message : 'Unable to read F&O paper status.');
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  const run = async () => {
+    setRunning(true); setError(null); setRunResult(null);
+    try {
+      const result = await apiClient.runFnoPaper();
+      setRunResult(result);
+      // A paper evaluation is explicitly requested by the owner, never by UI polling.
+      // Refresh the saved state after the run; any current result remains visible separately.
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Paper evaluation could not be confirmed.');
+    } finally { setRunning(false); }
+  };
+
+  const accounts = data?.strategy_accounts || data?.accounts || [];
+  const candidates = data?.candidates || [];
+  const events = data?.recent_events || data?.events || [];
+  const defaultCapital = data?.settings?.virtual_capital_per_strategy ?? 20_000;
+  const budget = data?.settings?.max_premium_risk ?? 2_000;
+  const quoteAge = data?.snapshot_age_seconds;
+
+  return <div className="space-y-5">
+    <header className="flex items-start justify-between gap-4 flex-wrap">
+      <div className="max-w-4xl"><div className="flex flex-wrap items-center gap-2"><LineChart className="w-6 h-6 text-indigo-400" /><h1 className="text-2xl font-bold text-white tracking-tight">F&O paper signals</h1><span className="rounded-md border border-amber-800/60 bg-amber-950/40 text-amber-300 px-2 py-1 text-[10px] font-bold uppercase">Experimental</span></div>
+        <p className="mt-2 text-sm text-slate-400">Private NIFTY long-options research. Intraday only by default. Evidence is forward paper observation, not verified profitability or trading advice.</p>
+      </div>
+      <div className="flex gap-2 items-center">
+        <button type="button" onClick={() => void load()} disabled={loading || running} className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh record</button>
+        <button type="button" onClick={() => void run()} disabled={loading || running || !data?.run_allowed} className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40 flex items-center gap-1.5">{running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />} Evaluate paper signals</button>
+      </div>
+    </header>
+
+    <div className="flex items-start gap-3 rounded-xl border border-indigo-800/50 bg-indigo-950/25 p-4"><ShieldCheck className="w-5 h-5 text-indigo-300 flex-shrink-0" /><div><p className="text-sm font-semibold text-indigo-200">Paper only — no broker orders or real funds</p><p className="text-xs text-slate-400 mt-1 leading-relaxed">The module uses read-only market observations and separate virtual accounts. It will reject stale data or contracts beyond the risk budget, and never replace missing prices with synthetic fills. A no-signal session is a valid outcome.</p></div></div>
+    {error && <div role="alert" className="rounded-lg border border-red-800/60 bg-red-950/30 text-sm text-red-300 p-3">{error}</div>}
+    {runResult && <div role="status" className="rounded-lg border border-slate-700 bg-slate-900/60 p-3 flex items-start gap-3"><StatusBadge status={runResult.status} /><div className="text-xs text-slate-300"><b>Requested paper evaluation</b>{runResult.reason && <p className="text-slate-400 mt-1">{runResult.reason}</p>}</div></div>}
+    {loading && !data && <div className="py-10 text-center text-sm text-slate-400"><Loader2 className="w-5 h-5 animate-spin mx-auto mb-2" /> Loading persisted F&O data…</div>}
+
+    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3" aria-label="F&O market and provider status">
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><Clock3 className="w-4 h-4 text-indigo-400" /> Market & data status</h2><StatusBadge status={data?.status || 'DATA_UNAVAILABLE'} /></div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        <Metric name="Regular NSE session" value={label(data?.market_state || 'UNKNOWN')} hint={data?.session_date ? `${data.session_date} · IST` : 'Calendar not checked yet'} />
+        <Metric name="Recorded data source" value={data?.source || 'Not observed'} hint={data?.provider_configured === true ? 'Configured read-only provider available' : data?.provider_configured === false ? 'Provider not configured' : 'Configuration unknown'} />
+        <Metric name="Last observed NIFTY" value={finite(data?.spot) ? number(data?.spot) : '—'} hint="Index reference, not an option premium" />
+        <Metric name="Observation time" value={timestamp(data?.as_of)} hint={finite(quoteAge) && quoteAge >= 0 ? `${Math.floor(quoteAge)} seconds old at server check · not a streaming quote` : 'No verified timestamp'} />
+      </div>
+      <div className="flex flex-wrap text-xs gap-x-5 gap-y-2 text-slate-400"><span>Paper evaluation: {data?.enabled === true ? 'enabled' : data?.enabled === false ? 'disabled' : 'unknown'}</span><span>Telegram signals: {data?.telegram_enabled === true ? (data?.telegram_configured === false ? 'enabled, bot not configured' : data?.alerts_enabled === false ? 'enabled, global alerts disabled' : 'enabled') : data?.telegram_enabled === false ? 'disabled' : 'unknown'}</span><span>Provider market state (last observation): {data?.provider_market_open === true ? 'open' : data?.provider_market_open === false ? 'closed' : 'unknown'}</span><span>Last evaluation: {label(data?.last_run_status)}</span></div>
+      {data?.reason && <p className="text-xs text-amber-300 leading-relaxed">{data.reason}</p>}
+      {data?.last_run_reason && data.last_run_reason !== data.reason && <p className="text-xs text-slate-400">Last recorded reason: {data.last_run_reason}</p>}
+      {!data?.calendar_open && <p className="text-xs text-slate-500">No automatic or manual evaluation requests outside verified regular NSE trading hours.</p>}
+      <p className="text-[11px] text-slate-500">Scheduled evaluations are 15-minute research checks during regular NSE weekdays. Free scheduler timing may be delayed or missed; this is not a real-time execution feed.</p>
+    </section>
+
+    <section className="space-y-3"><div className="flex items-center gap-2"><Wallet className="w-4 h-4 text-indigo-400" /><h2 className="font-semibold text-sm text-white">Independent virtual accounts</h2></div>
+      <p className="text-xs text-slate-400">Configured starting capital: {money(defaultCapital)} per experimental strategy. Separate balances, not pooled with swing trading or real money.</p>
+      {accounts.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{accounts.map(account => <AccountCard key={account.strategy_id} account={account} defaultCapital={defaultCapital} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 text-center py-8 text-sm text-slate-500">No paper account state initialized yet. Actual cash and equity will appear only from saved observations.</div>}
+    </section>
+
+    <section className="space-y-3"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><FlaskConical className="w-4 h-4 text-indigo-400" /> Last recorded contract assessment</h2><p className="text-xs text-slate-400">One full option lot, long calls or puts only. The card describes a historical observation, not a live order signal.</p>
+      {candidates.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{candidates.map((candidate, i) => <CandidateCard key={`${candidate.strategy_id}-${i}`} candidate={candidate} budget={budget} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 p-6 text-sm text-slate-400 flex items-start gap-3"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" /><div><b className="text-slate-200">{data?.status === 'NO_ELIGIBLE_CONTRACT' ? 'NO ELIGIBLE CONTRACT' : data?.status === 'MARKET_CLOSED' ? 'MARKET CLOSED' : 'No eligible recorded setup yet'}</b><p className="text-xs text-slate-500 mt-1">No candidate price, option lot or simulated trade is shown until verified data supports it.</p></div></div>}
+    </section>
+
+    <EventHistory events={events} />
+
+    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><h2 className="text-sm text-white font-semibold flex items-center gap-2"><BookOpen className="w-4 h-4 text-indigo-400" /> F&O basics</h2>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs text-slate-400 leading-relaxed">
+        <div className="rounded-lg bg-slate-950/40 border border-slate-800 p-3"><h3 className="font-semibold text-slate-200 mb-2">Premium vs margin</h3>Option quotes are per unit, but a listed contract trades in whole lots. Premium × actual lot size is the cash outlay before charges. Buying options differs from leveraged futures or option selling, which can require margin and different risk limits. This research excludes those positions.</div>
+        <div className="rounded-lg bg-slate-950/40 border border-slate-800 p-3"><h3 className="font-semibold text-slate-200 mb-2">Expiry, spread & time decay</h3>Near-expiry options often react more sharply to price moves and lose time value faster. Longer-dated contracts may cost more. Bid/ask spread, fees and liquidity affect fills. A stop cannot guarantee a loss limit; a purchased option can lose its full premium and charges.</div>
+        <div className="rounded-lg bg-slate-950/40 border border-slate-800 p-3"><h3 className="font-semibold text-slate-200 mb-2">Intraday vs overnight / weekly</h3>Intraday paper research plans to close before the session ends. Holding overnight introduces gaps and unavailable exit quotes. A weekly or longer-horizon experiment needs separate evidence and rules; no overnight strategy is enabled by default.</div>
+      </div>
+      <div className="flex items-center gap-2 text-xs text-amber-300"><ArrowRight className="w-3.5 h-3.5" /> Historical derivative profitability has not been validated; forward observations alone do not establish a market edge.</div>
+    </section>
+  </div>;
+}

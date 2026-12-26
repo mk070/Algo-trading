@@ -262,6 +262,9 @@ class AppSettings(BaseSettings):
 
     # Strategy Lab forward paper evaluation gate (default disabled; set LAB_PAPER_ENABLED=true to activate)
     lab_paper_enabled: bool = Field(default=False, alias="LAB_PAPER_ENABLED")
+    # Separate research-only NIFTY options virtual accounts; never order execution.
+    fno_paper_enabled: bool = Field(default=False, alias="FNO_PAPER_ENABLED")
+    fno_telegram_enabled: bool = Field(default=False, alias="FNO_TELEGRAM_ENABLED")
 
     # News & Regulatory Disclosures
     sec_user_agent: str = Field(

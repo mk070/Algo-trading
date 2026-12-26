@@ -1,0 +1,191 @@
+"""Private NSE F&O research and paper-signal API.
+
+Read-only status/readiness endpoints never request market quotes or create paper
+accounts. The run endpoint uses the server clock and the configured read-only
+market-data provider through the paper service; there are no broker mutations.
+"""
+import datetime as dt
+import hmac
+import logging
+from typing import Any, Dict, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import inspect
+from sqlalchemy.orm import Session
+
+from app.db import get_db
+from app.engine.calendars import NSE_TRADING_HOLIDAYS, get_session_hours, is_market_open
+from app.settings import settings
+
+logger = logging.getLogger(__name__)
+security = HTTPBearer(auto_error=False)
+
+
+def require_fno_owner(credentials: Optional[HTTPAuthorizationCredentials] = Security(security)) -> None:
+    """F&O market data is private even when the rest of the app runs locally."""
+    token = (settings.app_token or "").strip()
+    supplied = credentials.credentials.strip() if credentials and credentials.credentials else ""
+    if (not token or token == "demo-token-change-in-prod" or token.lower().startswith("your_")
+            or not hmac.compare_digest(token.encode("utf-8"), supplied.encode("utf-8"))):
+        raise HTTPException(status_code=401, detail="Private F&O workspace requires a valid owner API Bearer token.",
+                            headers={"Cache-Control": "private, no-store"})
+
+
+router = APIRouter(prefix="/api/fno", tags=["F&O Paper Signals"], dependencies=[Depends(require_fno_owner)])
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _no_cache(response: Response) -> None:
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+
+
+def _provider_configured() -> bool:
+    # Never make a provider request or expose a credential in readiness output.
+    for value in (settings.upstox_analytics_token, settings.upstox_access_token):
+        token = str(value or "").strip()
+        if token and not token.lower().startswith("your_") and token.lower() != "placeholder":
+            return True
+    return False
+
+
+def _calendar(now: dt.datetime) -> Dict[str, Any]:
+    local = now.astimezone(ZoneInfo("Asia/Kolkata"))
+    day = local.date()
+    start, end, _ = get_session_hours("IN", day)
+    verified = any(holiday.year == day.year for holiday in NSE_TRADING_HOLIDAYS)
+    # The scheduler/strategies deliberately cover regular weekday NSE hours;
+    # special evening/weekend sessions need a separate reviewed research setup.
+    regular = local.weekday() < 5 and start == dt.time(9, 15) and end == dt.time(15, 30)
+    open_now = bool(verified and regular and start <= local.time() < end and is_market_open("IN", now))
+    return {"calendar_open": open_now, "calendar_verified": verified,
+            "market_state": "OPEN" if open_now else ("MARKET_CLOSED" if verified else "CALENDAR_UNVERIFIED"),
+            "session_date": day.isoformat(), "server_time": now.isoformat(),
+            "market": "NSE", "market_timezone": "Asia/Kolkata"}
+
+
+def _schema_ready(db: Session) -> bool:
+    """Inspect only existing storage tables needed by the paper service."""
+    inspector = inspect(db.get_bind())
+    required = {"settings_kv": {"key", "value_json", "updated_at"}}
+    if settings.fno_telegram_enabled:
+        required["alerts"] = {"id", "type", "title", "body", "payload_json", "delivered_telegram"}
+    for table, fields in required.items():
+        if not inspector.has_table(table) or not fields.issubset({column["name"] for column in inspector.get_columns(table)}):
+            return False
+    return True
+
+
+def _metadata(now: dt.datetime) -> Dict[str, Any]:
+    calendar = _calendar(now)
+    enabled = bool(settings.fno_paper_enabled)
+    configured = _provider_configured()
+    from app.notify.telegram import telegram_notifier
+    return {**calendar, "paper_only": True, "enabled": enabled,
+            "provider_configured": configured, "telegram_enabled": bool(settings.fno_telegram_enabled),
+            "telegram_configured": telegram_notifier.is_configured(), "alerts_enabled": bool(settings.alerts_enabled),
+            "run_allowed": enabled and configured and calendar["calendar_open"],
+            "mode": "INTRADAY_LONG_OPTIONS_PAPER", "experimental": True}
+
+
+def _snapshot_age(value: Any, now: dt.datetime) -> Optional[int]:
+    if not value:
+        return None
+    try:
+        observed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if observed.tzinfo is None:
+            return None
+        return int((now - observed).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _augment(result: Dict[str, Any], now: dt.datetime, *, observed_only: bool = False) -> Dict[str, Any]:
+    metadata = _metadata(now)
+    out = {**result, **metadata}
+    out["provider_market_open"] = result.get("provider_market_open")
+    out["snapshot_age_seconds"] = _snapshot_age(result.get("as_of"), now)
+    out["snapshot_is_historical"] = observed_only
+    out["last_run_status"] = result.get("status")
+    out["last_run_reason"] = result.get("reason")
+    if result.get("storage_available") is False:
+        out["run_allowed"] = False
+    if not metadata["calendar_verified"]:
+        out["status"] = "DATA_UNAVAILABLE"
+        out["reason"] = "NSE holiday calendar has not been populated for this year."
+    elif not metadata["calendar_open"] and result.get("status") not in ("REVIEW_REQUIRED", "ERROR", "DATA_UNAVAILABLE"):
+        out["status"] = "MARKET_CLOSED"
+        out["reason"] = "Regular NSE market session is closed; last recorded research remains visible."
+    return out
+
+
+@router.get("/readiness")
+def readiness(response: Response, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Manual or scheduled preflight. No quotes or paper balance initialization."""
+    _no_cache(response)
+    data = _metadata(_now())
+    out = {**data, "status": "NOT_READY", "schema_status": "NOT_CHECKED"}
+    if not data["enabled"]:
+        return {**out, "reason": "FNO_DISABLED"}
+    if not data["provider_configured"]:
+        return {**out, "reason": "PROVIDER_NOT_CONFIGURED"}
+    if not data["calendar_verified"]:
+        return {**out, "reason": "CALENDAR_UNVERIFIED"}
+    try:
+        ready = _schema_ready(db)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("F&O readiness check failed (%s)", type(exc).__name__)
+        return {**out, "schema_status": "UNAVAILABLE", "reason": "DATABASE_NOT_READY"}
+    if not ready:
+        return {**out, "schema_status": "NOT_READY", "reason": "DATABASE_SCHEMA_NOT_READY"}
+    return {**out, "status": "READY", "schema_status": "READY", "reason": None}
+
+
+@router.get("/status")
+def paper_status(response: Response, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Read the most recently persisted experimental state and history."""
+    _no_cache(response)
+    now = _now()
+    try:
+        from app.fno.service import get_paper_status
+        result = get_paper_status(db, now=now)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("F&O paper status unavailable (%s)", type(exc).__name__)
+        result = {"status": "DATA_UNAVAILABLE", "reason": "Paper state cannot be read.", "initialized": False, "storage_available": False,
+                  "accounts": [], "recent_events": [], "candidates": []}
+    return _augment(result, now, observed_only=True)
+
+
+@router.post("/run")
+def run_paper(response: Response, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Evaluate the current completed candle using server time, not client inputs."""
+    _no_cache(response)
+    now = _now()
+    data = _metadata(now)
+    if not data["calendar_verified"]:
+        return {**data, "status": "DATA_UNAVAILABLE", "reason": "CALENDAR_UNVERIFIED"}
+    if not data["calendar_open"]:
+        return {**data, "status": "MARKET_CLOSED", "reason": "No F&O market-data request outside regular NSE trading hours."}
+    if not data["enabled"]:
+        return {**data, "status": "DISABLED", "reason": "FNO_PAPER_ENABLED is false"}
+    if not data["provider_configured"]:
+        return {**data, "status": "DATA_UNAVAILABLE", "reason": "PROVIDER_NOT_CONFIGURED"}
+    try:
+        if not _schema_ready(db):
+            return {**data, "status": "DATA_UNAVAILABLE", "reason": "DATABASE_SCHEMA_NOT_READY", "run_allowed": False}
+        from app.fno.service import run_paper_signals
+        # The service timestamps actual post-fetch observations using its own
+        # server clock; do not freeze quote validation at HTTP request start.
+        result = run_paper_signals(db=db)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("F&O paper evaluation failed closed (%s)", type(exc).__name__)
+        return {**data, "status": "DATA_UNAVAILABLE", "reason": "Paper evaluation could not complete."}
+    return _augment(result, _now())

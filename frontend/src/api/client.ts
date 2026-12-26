@@ -1,4 +1,5 @@
 import { BacktestMetrics, JournalEntry, OpportunityDossier, Position, Signal, TradePlan } from '../types';
+import type { FnoStatus } from '../types/fno';
 
 export const isLoopbackHost = (hostname: string) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname.toLowerCase());
 
@@ -120,6 +121,13 @@ export interface BarsResponse {
 }
 
 export const apiClient = {
+  async getFnoStatus(signal?: AbortSignal): Promise<FnoStatus> {
+    return fetchJson<FnoStatus>(`${API_BASE}/fno/status`, { signal });
+  },
+
+  async runFnoPaper(): Promise<FnoStatus> {
+    return fetchJson<FnoStatus>(`${API_BASE}/fno/run`, { method: 'POST' });
+  },
   async getHealth() {
     return fetchJson(`${API_BASE}/health`);
   },

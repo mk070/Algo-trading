@@ -1,0 +1,162 @@
+"""Private F&O API/scheduling regression tests: no broker/data/Telegram requests."""
+import datetime as dt
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+
+from app.api import routes_fno
+from app.main import app
+from app.settings import settings
+
+OWNER_TOKEN = "fixture-fno-owner-token"
+HEADERS = {"Authorization": f"Bearer {OWNER_TOKEN}"}
+OPEN_NOW = dt.datetime(2026, 12, 28, 4, 2, tzinfo=dt.timezone.utc)
+
+
+@pytest.fixture
+def service(monkeypatch):
+    from app.fno import service as fno_service
+    status = MagicMock(return_value={"status": "NOT_STARTED", "initialized": False,
+                                     "accounts": [{"strategy_id": "fixture", "initial_capital": 20000, "cash": None, "equity": None}]})
+    run = MagicMock(return_value={"status": "READY", "market_open": True, "provider_market_open": True, "source": "upstox",
+                                  "as_of": OPEN_NOW.isoformat(), "candidates": [], "accounts": []})
+    monkeypatch.setattr(fno_service, "get_paper_status", status)
+    monkeypatch.setattr(fno_service, "run_paper_signals", run)
+    monkeypatch.setattr(settings, "app_token", OWNER_TOKEN)
+    monkeypatch.setattr(settings, "fno_paper_enabled", True)
+    monkeypatch.setattr(settings, "fno_telegram_enabled", False)
+    monkeypatch.setattr(settings, "upstox_analytics_token", "fixture-analytics-token")
+    monkeypatch.setattr(settings, "upstox_access_token", None)
+    monkeypatch.setattr(routes_fno, "_now", lambda: OPEN_NOW)
+    return status, run
+
+
+@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST")])
+def test_all_fno_routes_require_owner_token_even_in_development(service, path, method):
+    client = TestClient(app)
+    for headers in ({}, {"Authorization": "Bearer wrong-token"}):
+        response = client.request(method, "/api/fno" + path, headers=headers)
+        assert response.status_code == 401
+    service[0].assert_not_called()
+    service[1].assert_not_called()
+
+
+def test_placeholder_owner_configuration_fails_closed(service, monkeypatch):
+    monkeypatch.setattr(settings, "app_token", "demo-token-change-in-prod")
+    response = TestClient(app).get("/api/fno/status", headers={"Authorization": "Bearer demo-token-change-in-prod"})
+    assert response.status_code == 401
+    service[0].assert_not_called()
+
+
+def test_status_and_readiness_are_private_read_only(service):
+    client = TestClient(app)
+    response = client.get("/api/fno/readiness", headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"].startswith("private, no-store")
+    payload = response.json()
+    assert payload["status"] == "READY" and payload["schema_status"] == "READY" and payload["calendar_open"] is True
+    assert "fixture-analytics-token" not in response.text and OWNER_TOKEN not in response.text
+    assert payload["provider_configured"] is True
+    service[0].assert_not_called()
+    service[1].assert_not_called()
+    status = client.get("/api/fno/status", headers=HEADERS)
+    assert status.json()["initialized"] is False
+    assert status.json()["accounts"][0]["cash"] is None
+    assert status.json()["accounts"][0]["equity"] is None
+    assert status.json()["snapshot_is_historical"] is True
+    assert status.headers["cache-control"].startswith("private, no-store")
+    service[0].assert_called_once()
+    service[1].assert_not_called()
+
+
+def test_evaluation_uses_server_clock_and_not_supplied_snapshot(service):
+    response = TestClient(app).post("/api/fno/run?now=1999-01-01", headers=HEADERS,
+                                    json={"snapshot": {"status": "fake", "spot": 500}})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "READY"
+    assert response.json()["snapshot_age_seconds"] == 0
+    assert response.json()["provider_market_open"] is True
+    assert response.json()["paper_only"] is True
+    service[1].assert_called_once()
+    assert "now" not in service[1].call_args.kwargs  # service captures post-fetch server time
+    assert "snapshot" not in service[1].call_args.kwargs
+
+
+@pytest.mark.parametrize("date", [dt.datetime(2026, 12, 25, 4, 2, tzinfo=dt.timezone.utc),  # NSE holiday
+                                  dt.datetime(2026, 12, 26, 4, 2, tzinfo=dt.timezone.utc),  # Saturday
+                                  dt.datetime(2026, 12, 28, 10, 1, tzinfo=dt.timezone.utc), # after close
+                                  dt.datetime(2026, 12, 28, 3, 44, tzinfo=dt.timezone.utc)])
+def test_no_provider_evaluation_outside_regular_nse_hours(service, monkeypatch, date):
+    monkeypatch.setattr(routes_fno, "_now", lambda: date)
+    response = TestClient(app).post("/api/fno/run", headers=HEADERS)
+    assert response.json()["status"] == "MARKET_CLOSED"
+    assert response.json()["run_allowed"] is False
+    service[1].assert_not_called()
+
+
+def test_unknown_calendar_year_fails_closed(service, monkeypatch):
+    monkeypatch.setattr(routes_fno, "_now", lambda: dt.datetime(2099, 1, 5, 4, 2, tzinfo=dt.timezone.utc))
+    assert TestClient(app).post("/api/fno/run", headers=HEADERS).json()["reason"] == "CALENDAR_UNVERIFIED"
+    service[1].assert_not_called()
+
+
+def test_missing_provider_and_disabled_flag_block_evaluation(service, monkeypatch):
+    client = TestClient(app)
+    monkeypatch.setattr(settings, "fno_paper_enabled", False)
+    assert client.post("/api/fno/run", headers=HEADERS).json()["status"] == "DISABLED"
+    assert client.get("/api/fno/readiness", headers=HEADERS).json()["reason"] == "FNO_DISABLED"
+    monkeypatch.setattr(settings, "fno_paper_enabled", True)
+    monkeypatch.setattr(settings, "upstox_analytics_token", "your_upstox_analytics_token")
+    assert client.post("/api/fno/run", headers=HEADERS).json()["reason"] == "PROVIDER_NOT_CONFIGURED"
+    service[1].assert_not_called()
+
+
+def test_missing_schema_prevents_market_data_request(service, monkeypatch):
+    monkeypatch.setattr(routes_fno, "_schema_ready", lambda db: False)
+    client = TestClient(app)
+    assert client.get("/api/fno/readiness", headers=HEADERS).json()["reason"] == "DATABASE_SCHEMA_NOT_READY"
+    assert client.post("/api/fno/run", headers=HEADERS).json()["reason"] == "DATABASE_SCHEMA_NOT_READY"
+    service[1].assert_not_called()
+
+
+def test_closed_market_still_exposes_prior_record_as_historical(service, monkeypatch):
+    closed = dt.datetime(2026, 12, 28, 10, 30, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(routes_fno, "_now", lambda: closed)
+    service[0].return_value = {"status": "READY", "source": "upstox", "market_open": True, "provider_market_open": True,
+                              "as_of": OPEN_NOW.isoformat(), "reason": "prior observed snapshot", "candidates": []}
+    result = TestClient(app).get("/api/fno/status", headers=HEADERS).json()
+    assert result["status"] == "MARKET_CLOSED" and result["last_run_status"] == "READY"
+    assert result["last_run_reason"] == "prior observed snapshot"
+    assert result["snapshot_is_historical"] is True and result["snapshot_age_seconds"] > 60
+    assert result["calendar_open"] is False
+    service[1].assert_not_called()
+
+
+@pytest.mark.parametrize("now,expected", [(OPEN_NOW, True),
+    (dt.datetime(2026, 12, 25, 4, 2, tzinfo=dt.timezone.utc), False),
+    (dt.datetime(2026, 12, 26, 4, 2, tzinfo=dt.timezone.utc), False),
+    (dt.datetime(2026, 12, 28, 10, 2, tzinfo=dt.timezone.utc), False),
+    (dt.datetime(2099, 1, 5, 4, 2, tzinfo=dt.timezone.utc), False)])
+def test_workflow_local_timestamp_gate_matches_schedule(tmp_path, monkeypatch, now, expected):
+    repo = Path(__file__).resolve().parents[2]
+    workflow = yaml.load((repo / ".github/workflows/fno_signals.yml").read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    assert workflow["on"]["schedule"][0]["cron"] == "2,17,32,47 4-9 * * 1-5"
+    assert workflow["on"]["workflow_dispatch"]["inputs"]["preflight_only"]["default"] == "true"
+    step = next(s for s in workflow["jobs"]["paper-signals"]["steps"] if s.get("id") == "session")
+    script = step["run"].split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(dt, "datetime", Clock)
+    output = tmp_path / "gha-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("PREFLIGHT_ONLY", "false")
+    exec(compile(script, "fno-workflow-session-gate", "exec"), {})
+    expected_text = str(expected).lower()
+    assert f"contact_backend={expected_text}" in output.read_text()
+    assert f"run_paper={expected_text}" in output.read_text()
