@@ -74,7 +74,10 @@ def load_research_bars(
                 results: Dict[str, pd.DataFrame] = {}
                 for sym, grp in df.groupby("symbol"):
                     results[sym] = grp.sort_values("date").copy()
-                return results
+                canonical = set(get_indian_paper_universe_symbols())
+                screened = _screen_indian_bars({sym: grp for sym, grp in results.items() if sym in canonical})
+                screened.update({sym: grp for sym, grp in results.items() if sym not in canonical})
+                return screened
             except Exception as e:
                 logger.warning(f"Failed to load research parquet ({e}), falling back to database.")
 
@@ -90,6 +93,7 @@ def load_research_bars(
 
     rows = query.order_by(DailyBar.symbol, DailyBar.date.asc()).all()
     results = {}
+    canonical = set(get_indian_paper_universe_symbols())
     for r in rows:
         row_dict = {
             "date": r.date,
@@ -101,9 +105,15 @@ def load_research_bars(
             "volume": r.volume,
             "source": r.source,
         }
+        if r.symbol in canonical:
+            row_dict.update({f: getattr(r, f) for f in (
+                "open", "high", "low", "close", "split_adj_open", "split_adj_high",
+                "split_adj_low", "split_adj_close")})
         results.setdefault(r.symbol, []).append(row_dict)
 
-    return {sym: pd.DataFrame(items) for sym, items in results.items()}
+    screened = _screen_indian_bars({sym: items for sym, items in results.items() if sym in canonical})
+    screened.update({sym: pd.DataFrame(items) for sym, items in results.items() if sym not in canonical})
+    return screened
 
 
 # ─── Forward Paper Evaluation Loader ─────────────────────────────────────────
@@ -151,6 +161,87 @@ def get_indian_paper_universe_symbols() -> List[str]:
         return []
 
 
+class PaperBars(dict):
+    """Mapping with request-local, machine-readable data quality exclusions."""
+    def __init__(self, *args, quality_report=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.quality_report = quality_report or {}
+
+
+def _screen_indian_bars(grouped, min_history_bars=1, expected_date=None):
+    """Reject nontradeable rows and unresolved price-basis breaks; never rewrite prices."""
+    from app.engine.calendars import is_exchange_holiday
+    report = {"quarantined": {}, "zero_volume_rows": 0, "closed_session_rows": 0,
+              "invalid_rows": 0}
+    out = PaperBars(quality_report=report)
+    fields = ("open", "high", "low", "close")
+    for sym, items in grouped.items():
+        frame = pd.DataFrame(items).copy()
+        frame["date"] = pd.to_datetime(frame["date"], errors="coerce").dt.date
+        frame = frame.sort_values("date").drop_duplicates("date", keep="last")
+        clean = []
+        previous = None
+        for row in frame.to_dict("records"):
+            d = row["date"]
+            try:
+                volume = float(row["volume"])
+                prices = {f: float(row[f]) for f in fields}
+            except (ValueError, TypeError, KeyError):
+                report["invalid_rows"] += 1
+                continue
+            if not math.isfinite(volume) or volume < 0:
+                report["invalid_rows"] += 1
+                continue
+            if volume == 0:
+                report["zero_volume_rows"] += 1
+                continue
+            if pd.isna(d):
+                report["invalid_rows"] += 1
+                continue
+            if is_exchange_holiday("IN", d):
+                report["closed_session_rows"] += 1
+                continue
+            if (not all(math.isfinite(p) and p > 0 for p in prices.values())
+                    or prices["high"] < max(prices["open"], prices["close"])
+                    or prices["low"] > min(prices["open"], prices["close"])):
+                report["invalid_rows"] += 1
+                continue
+            adjusted = [row.get("split_adj_" + f) for f in fields]
+            present = [not pd.isna(v) for v in adjusted]
+            try:
+                invalid_adj = any(not math.isfinite(float(v)) or float(v) <= 0
+                                  for v, has in zip(adjusted, present) if has)
+            except (ValueError, TypeError):
+                invalid_adj = True
+            if invalid_adj:
+                report["invalid_rows"] += 1
+                continue
+            if any(present) and (not all(present) or any(
+                    not math.isclose(float(v), prices[f], rel_tol=1e-6)
+                    for f, v in zip(fields, adjusted) if not pd.isna(v))):
+                report["quarantined"][sym] = f"{d}: unresolved adjusted/raw OHLC price basis"
+                continue
+            if previous:
+                ratio = prices["close"] / previous["close"]
+                if (ratio > 1.5 or ratio < 0.67) and sym not in report["quarantined"]:
+                    report["quarantined"][sym] = (
+                        f"{d}: unresolved close discontinuity {ratio - 1:+.2%} "
+                        f"from {previous['date']} ({previous.get('source', 'unknown')} -> "
+                        f"{row.get('source', 'unknown')})"
+                    )
+            record = {**row, "date": d, **prices, "volume": volume, "source": row.get("source")}
+            clean.append(record)
+            previous = record
+        if sym not in report["quarantined"] and len(clean) >= min_history_bars:
+            out[sym] = pd.DataFrame(clean)
+    report["eligible_symbols"] = len(out)
+    report["quarantined_count"] = len(report["quarantined"])
+    if expected_date is not None:
+        report["fresh_symbols"] = sum(df["date"].max() == expected_date for df in out.values())
+    logger.info("[paper_loader] NSE data quality: %s", report)
+    return out
+
+
 def load_research_bars_for_paper(
     db=None,
     symbols: Optional[List[str]] = None,
@@ -184,7 +275,7 @@ def load_research_bars_for_paper(
         if (age < PAPER_CACHE_TTL_SECONDS and _paper_bars_cache["bars_dict"]
                 and _paper_bars_cache["data_through_date"] == end_date):
             logger.debug(f"[paper_loader] Using in-process cache ({age:.0f}s old)")
-            return dict(_paper_bars_cache["bars_dict"]), _paper_bars_cache["data_through_date"]
+            return PaperBars(_paper_bars_cache["bars_dict"], quality_report=getattr(_paper_bars_cache["bars_dict"], "quality_report", {})), _paper_bars_cache["data_through_date"]
 
     bars_dict: Dict[str, pd.DataFrame] = {}
     data_through_date: Optional[datetime.date] = None
@@ -246,6 +337,7 @@ def load_research_bars_for_paper(
                     DailyBar.split_adj_low,
                     DailyBar.split_adj_close,
                     DailyBar.volume,
+                    DailyBar.source,
                 )
                 .filter(
                     DailyBar.symbol.in_(target_symbols),
@@ -278,30 +370,14 @@ def load_research_bars_for_paper(
             for r in rows:
                 if r.symbol not in target_symbols:
                     continue
-                try:
-                    row_dict = {
-                        "date": r.date,
-                        **{field: float(getattr(r, f"split_adj_{field}") if getattr(r, f"split_adj_{field}") is not None else getattr(r, field))
-                           for field in ("open", "high", "low", "close")},
-                        "volume": float(r.volume),
-                    }
-                except (TypeError, ValueError):
-                    continue
-                prices = [row_dict[field] for field in ("open", "high", "low", "close")]
-                if (not all(math.isfinite(price) and price > 0 for price in prices)
-                        or not math.isfinite(row_dict["volume"]) or row_dict["volume"] < 0
-                        or row_dict["high"] < max(row_dict["open"], row_dict["close"])
-                        or row_dict["low"] > min(row_dict["open"], row_dict["close"])):
-                    continue  # Do not invent/repair invalid prices during forward evaluation.
+                row_dict = {field: getattr(r, field) for field in (
+                    "date", "open", "high", "low", "close", "volume",
+                    "split_adj_open", "split_adj_high", "split_adj_low", "split_adj_close"
+                )}
+                row_dict["source"] = getattr(r, "source", "unknown")
                 result_dict.setdefault(r.symbol, []).append(row_dict)
 
-            out: Dict[str, pd.DataFrame] = {}
-            for sym, items in result_dict.items():
-                df = pd.DataFrame(items)
-                df["date"] = pd.to_datetime(df["date"]).dt.date
-                df = df.sort_values("date").drop_duplicates("date", keep="last").reset_index(drop=True)
-                if len(df) >= min_history_bars:
-                    out[sym] = df
+            out = _screen_indian_bars(result_dict, min_history_bars, end_date)
 
             # Only retained, evaluation-eligible bars may certify freshness.
             max_d = max((df["date"].max() for df in out.values()), default=None)

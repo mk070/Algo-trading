@@ -179,7 +179,7 @@ def evaluate_study(
     Returns a full evaluation result dict. All DB writes happen in the caller
     (persist_evaluation_result) to keep this function pure/testable.
     """
-    from app.lab.models_lab import LabStudy, LabStudyStrategy, LabStrategy, LabPaperHolding, LabTomorrowOrder
+    from app.lab.models_lab import LabStudy, LabStudyStrategy, LabStrategy, LabPaperHolding, LabTomorrowOrder, LabPaperTrade
 
     # 1. Load frozen study config
     study = db.query(LabStudy).filter(LabStudy.id == study_id).first()
@@ -202,14 +202,17 @@ def evaluate_study(
 
     # 2. Load bars — use preloaded if provided (e.g. nightly batch), else load from Neon DB
     if preloaded_bars is not None:
-        bars_dict = dict(preloaded_bars)
+        bars_dict = preloaded_bars
         data_through_date = preloaded_data_through_date
     else:
         from app.engine.research_loader import load_research_bars_for_paper
         bars_dict, data_through_date = load_research_bars_for_paper(db=db)
 
+    quality_report = getattr(bars_dict, "quality_report", {})
+    quarantined = dict(quality_report.get("quarantined", {}))
+    bars_dict = dict(bars_dict)
     if not bars_dict:
-        return {"status": "ERROR", "reason": "No bars available for evaluation"}
+        return {"status": "ERROR", "reason": "No bars available for evaluation", "quality_report": quality_report}
 
     # 2b. Stale data check against exchange calendar (unless marked is_test or explicitly allowed)
     is_test_study = getattr(study, "is_test", False) or allow_stale_for_test
@@ -252,6 +255,13 @@ def evaluate_study(
         ).all() if db else []
     )
     critical_symbols = held_symbols | {o.symbol for o in existing_pending}
+    if quarantined:
+        # Replaying a study without a previously traded symbol would erase history.
+        closed_symbols = {sym for (sym,) in db.query(LabPaperTrade.symbol).filter(
+            LabPaperTrade.study_id == study_id,
+            LabPaperTrade.symbol.in_(list(quarantined)),
+        ).distinct().all()}
+        stale_symbols.update(set(quarantined) & (critical_symbols | closed_symbols))
     for ss in study_strategies:
         s_fn = SIGNAL_FUNCTIONS.get(ss.strategy_id)
         s_params = json.loads(ss.parameters_json) if ss.parameters_json else {}
@@ -274,6 +284,8 @@ def evaluate_study(
     if not is_test_study and expected_last_session and critical_symbols:
         missing_symbols = []
         for sym in critical_symbols:
+            if sym in quarantined:
+                continue
             df = bars_dict.get(sym)
             if df is None or df.empty or "date" not in df.columns:
                 missing_symbols.append(sym)
@@ -295,6 +307,7 @@ def evaluate_study(
                 from app.engine.research_loader import load_research_bars_for_paper
                 refresh_indian_paper_bars(db=db, symbols=missing_symbols, lookback_sessions=5)
                 reloaded, _ = load_research_bars_for_paper(db=db, symbols=missing_symbols, force_refresh=True)
+                quarantined.update(getattr(reloaded, "quality_report", {}).get("quarantined", {}))
                 for s, d in reloaded.items():
                     bars_dict[s] = d
             except Exception as e:
@@ -337,7 +350,8 @@ def evaluate_study(
             ))
         return {
             "status": "PARTIAL_STALE", "study_id": study_id,
-            "reason": "Incomplete data for critical symbols; existing paper results preserved",
+            "reason": "Incomplete data for critical symbols; existing paper results preserved" + (f"; quarantined price basis: {sorted(stale_symbols & set(quarantined))}" if stale_symbols & set(quarantined) else ""),
+            "quality_report": {**quality_report, "quarantined": quarantined},
             "stale_symbols": sorted(stale_symbols),
             "data_through_date": str(data_through_date) if data_through_date else None,
             "expected_session_date": str(expected_last_session) if expected_last_session else None,
@@ -415,6 +429,7 @@ def evaluate_study(
         "status": status,
         "study_id": study_id,
         "stale_symbols": sorted(list(stale_symbols)),
+        "quality_report": {**quality_report, "quarantined": quarantined},
         "data_through_date": str(data_through_date) if data_through_date else None,
         "expected_session_date": str(expected_last_session) if expected_last_session else None,
         "registry_hash": registry_hash,

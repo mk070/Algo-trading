@@ -13,6 +13,10 @@ services:
         value: 3.11.8
       - key: ENV
         value: production
+      - key: US_MARKET_ENABLED
+        value: false
+      - key: SCHEDULED_DB_BACKUP_ENABLED
+        value: false
       - key: APP_TOKEN
         generateValue: true
       - key: PORT
@@ -27,9 +31,16 @@ services:
         value: true
       - key: LAB_TELEGRAM_SIGNALS_ENABLED
         value: true
-      # Keep previously authorized general notifications unchanged.
+      # The owner's currently requested notifications are Lab/F&O paper signals.
+      # Retain legacy database and SSE history without unsolicited legacy Telegram alerts.
       - key: LAB_TELEGRAM_ONLY
-        value: false
+        value: true
+      - key: FNO_PAPER_ENABLED
+        value: true
+      - key: FNO_TELEGRAM_ENABLED
+        value: true
+      - key: FNO_ANGELONE_SECONDARY_ENABLED
+        value: true
 
 # Daily Lab evaluation is triggered by .github/workflows/lab_nightly.yml.
 # Do not provision a Render cron service: it has a minimum monthly charge.
