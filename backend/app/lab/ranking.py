@@ -1,7 +1,8 @@
 """Strategy Lab — Ranking Engine.
 
 Top-5 auto-pick logic based on median net expectancy across eligible holding horizons.
-Strategies must have >= 100 out-of-sample trades to be eligible.
+Strategies must have >= 100 historical sample trades to be eligible.
+This is a screening gate, not an independent out-of-sample validation.
 Tie-break: half-1 vs half-2 consistency.
 """
 
@@ -15,71 +16,57 @@ MAX_STRATEGIES_SELECTED = 5
 
 
 def rank_strategies(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Given a list of result dicts (from lab_results rows), return a ranked list
-    with auto-selection of top 5 eligible strategies.
+    """Rank the latest result of each strategy/horizon; select one best horizon per strategy.
 
-    Each dict should contain:
-        strategy_id, holding_days, total_trades, median_net_expectancy,
-        half_consistency, sample_ok, sample_label, ...
-
-    Returns the same list with added fields:
-        rank (int or None for ineligible)
-        auto_selected (bool)
-        ranking_note (str)
+    The 100-trade sample gate remains unchanged. Rank by median net expectancy
+    (then half consistency); do not award ranks in database/input order or
+    select several horizons of the same strategy for one paper study.
     """
-    # Group by strategy_id — pick best holding_days per strategy (highest median expectancy)
-    by_strategy: Dict[str, Dict] = {}
+    # Repeated research runs can create many results for the same horizon. Use
+    # current evidence rather than picking the most flattering historical run.
+    latest: Dict[tuple, Dict[str, Any]] = {}
     for r in results:
+        key = (r["strategy_id"], r["holding_days"])
+        order = (str(r.get("created_at") or ""), int(r.get("id") or 0))
+        previous = latest.get(key)
+        previous_order = (str(previous.get("created_at") or ""), int(previous.get("id") or 0)) if previous else None
+        if previous_order is None or order >= previous_order:
+            latest[key] = r
+
+    def eligible(r: Dict[str, Any]) -> bool:
+        return bool(r.get("sample_ok", False)) and (r.get("total_trades") or 0) >= MIN_TRADES_FOR_RANKING
+
+    def score(r: Dict[str, Any]) -> tuple:
+        # A zero median is real evidence, not a missing value. Preserve it.
+        exp = r.get("median_net_expectancy")
+        if exp is None:
+            exp = r.get("expectancy_r")
+        return (-(exp if exp is not None else 0.0), -(r.get("half_consistency") or 0.0), r["strategy_id"], r["holding_days"])
+
+    best_by_strategy: Dict[str, Dict[str, Any]] = {}
+    for r in latest.values():
         sid = r["strategy_id"]
-        if not r.get("sample_ok", False):
-            continue
-        exp = r.get("median_net_expectancy") or r.get("expectancy_r") or 0.0
-        if sid not in by_strategy or exp > (by_strategy[sid].get("median_net_expectancy") or 0):
-            by_strategy[sid] = r
+        if eligible(r) and (sid not in best_by_strategy or score(r) < score(best_by_strategy[sid])):
+            best_by_strategy[sid] = r
+    best = sorted(best_by_strategy.values(), key=score)
+    ranks = {(r["strategy_id"], r["holding_days"]): i for i, r in enumerate(best, start=1)}
 
-    eligible = list(by_strategy.values())
-    # Sort: primary = median_net_expectancy desc, tie-break = half_consistency desc
-    eligible.sort(
-        key=lambda x: (
-            -(x.get("median_net_expectancy") or 0),
-            -(x.get("half_consistency") or 0),
-        )
-    )
-
-    selected_ids = {r["strategy_id"] for r in eligible[:MAX_STRATEGIES_SELECTED]}
-
-    # Annotate all results
-    rank_counter = 1
-    seen_ranked = set()
     ranked_results = []
-    for r in results:
-        sid = r["strategy_id"]
+    for key, r in latest.items():
         r2 = dict(r)
-        if not r.get("sample_ok", False):
-            r2["rank"] = None
-            r2["auto_selected"] = False
+        rank = ranks.get(key)
+        r2["sample_ok"] = eligible(r)
+        r2["rank"] = rank
+        r2["auto_selected"] = rank is not None and rank <= MAX_STRATEGIES_SELECTED
+        if not r2["sample_ok"]:
             r2["ranking_note"] = f"INSUFFICIENT_SAMPLE ({r.get('total_trades', 0)} trades < {MIN_TRADES_FOR_RANKING} required)"
-        elif sid in selected_ids and sid not in seen_ranked:
-            r2["rank"] = rank_counter
-            r2["auto_selected"] = True
-            r2["ranking_note"] = f"Rank #{rank_counter} — auto-selected"
-            seen_ranked.add(sid)
-            rank_counter += 1
+        elif rank is None:
+            r2["ranking_note"] = "Alternate holding-day variant"
+        elif r2["auto_selected"]:
+            r2["ranking_note"] = f"Rank #{rank} - auto-selected"
         else:
-            # Eligible but not in top-5, or duplicate holding_day row
-            if sid not in seen_ranked:
-                r2["rank"] = rank_counter
-                r2["auto_selected"] = False
-                r2["ranking_note"] = f"Rank #{rank_counter} — eligible but not auto-selected"
-                seen_ranked.add(sid)
-                rank_counter += 1
-            else:
-                r2["rank"] = None
-                r2["auto_selected"] = sid in selected_ids
-                r2["ranking_note"] = "Alternate holding-day variant"
+            r2["ranking_note"] = f"Rank #{rank} - eligible but not auto-selected"
         ranked_results.append(r2)
-
     return ranked_results
 
 

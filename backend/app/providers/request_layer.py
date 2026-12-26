@@ -1,5 +1,6 @@
 import datetime
 import enum
+from email.utils import parsedate_to_datetime
 import logging
 import random
 import threading
@@ -18,6 +19,35 @@ class CircuitState(str, enum.Enum):
 class CircuitBreakerOpenError(Exception):
     """Raised when request is rejected because circuit breaker is in OPEN/cooldown state."""
     pass
+
+
+class ProviderRateLimitError(RuntimeError):
+    """A rate-limited upstream must fail over without repeatedly hammering it."""
+
+    def __init__(self, retry_after: float = 45.0):
+        super().__init__("Provider rate limit reached")
+        self.retry_after = max(1.0, retry_after)
+
+
+def rate_limit_delay(error: object) -> Optional[float]:
+    """Extract HTTP/SDK rate limits without logging request headers or credentials."""
+    if isinstance(error, ProviderRateLimitError):
+        return error.retry_after
+    response = getattr(error, "response", None)
+    status = getattr(response, "status_code", None)
+    message = str(error).lower()
+    if status != 429 and not any(marker in message for marker in ("429", "rate limit", "too many requests", "access rate")):
+        return None
+    value = getattr(response, "headers", {}).get("Retry-After") if response is not None else None
+    if value:
+        try:
+            return max(1.0, float(value))
+        except (ValueError, TypeError):
+            try:
+                return max(1.0, (parsedate_to_datetime(value) - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+            except (ValueError, TypeError, OverflowError):
+                pass
+    return 45.0
 
 
 class SingleFlight:
@@ -52,7 +82,8 @@ class SingleFlight:
                     self._calls.pop(key, None)
         else:
             # Follower: wait for the leader's execution to complete
-            event.wait(timeout=30.0)
+            if not event.wait(timeout=30.0):
+                raise TimeoutError("Coalesced provider request timed out")
             if "error" in result_box:
                 raise result_box["error"]
             return result_box.get("value")
@@ -199,45 +230,54 @@ class ProviderRequestLayer:
                 f"Provider {self.name} is in cooldown (OPEN). Next probe at {self.get_cooldown_until_iso()}."
             )
 
-        # 3. Single-Flight Coalescing
+        # 3. Single-flight coalescing. Backoff occurs outside the concurrency
+        # semaphore; rate-limited endpoints open immediately and callers fail over.
         def wrapped_run():
-            attempt = 0
-            while attempt <= max_retries:
+            for attempt in range(max_retries + 1):
                 acquired = self.semaphore.acquire(timeout=self.default_timeout)
                 if not acquired:
                     raise TimeoutError(f"Concurrency queue timeout for {self.name}")
-
                 t0 = time.time()
                 try:
                     res = fn()
                     dur_ms = (time.time() - t0) * 1000.0
+                    if isinstance(res, dict) and not res:
+                        # An empty response is not evidence of healthy market data.
+                        self._record_failure("No market data returned", dur_ms)
+                        return res
                     self._record_success(dur_ms)
-
                     if ttl_sec and ttl_sec > 0:
                         with self._cache_lock:
+                            # Bound retained quote/history objects for long-lived workers.
+                            for key, (expires, _) in list(self._ttl_cache.items()):
+                                if expires < time.time() - self.cooldown_sec:
+                                    self._ttl_cache.pop(key, None)
+                            if len(self._ttl_cache) >= 512:
+                                self._ttl_cache.pop(next(iter(self._ttl_cache)), None)
                             self._ttl_cache[request_key] = (time.time() + ttl_sec, res)
-
                     return res
                 except Exception as e:
                     dur_ms = (time.time() - t0) * 1000.0
-                    err_str = str(e)
-                    is_rate_limited = "429" in err_str or "Rate limit" in err_str or "Too Many Requests" in err_str
-
-                    attempt += 1
-                    if attempt > max_retries:
-                        self._record_failure(err_str, dur_ms)
+                    retry_after = rate_limit_delay(e)
+                    # Avoid embedding full request details from provider SDK exceptions.
+                    err_msg = type(e).__name__
+                    if retry_after is not None:
+                        self._record_failure("Provider rate limited", dur_ms)
+                        with self._state_lock:
+                            self._state = CircuitState.OPEN
+                            self._cooldown_until = max(self._cooldown_until or 0.0, time.time() + max(self.cooldown_sec, retry_after))
+                        raise ProviderRateLimitError(retry_after) from e
+                    response = getattr(e, "response", None)
+                    status = getattr(response, "status_code", None)
+                    permanent = isinstance(status, int) and 400 <= status < 500
+                    if attempt == max_retries or permanent:
+                        self._record_failure(err_msg, dur_ms)
                         raise
-
-                    # 429 backoff with exponential backoff & jitter
-                    base_delay = 1.0 * (2 ** (attempt - 1))
-                    jitter = random.uniform(0.1, 0.5)
-                    delay = base_delay + jitter
-                    logger.warning(
-                        f"Retrying {self.name} operation for {request_key} in {delay:.2f}s (Attempt {attempt}/{max_retries}): {e}"
-                    )
-                    time.sleep(delay)
                 finally:
                     self.semaphore.release()
+                delay = 1.0 * (2 ** attempt) + random.uniform(0.1, 0.5)
+                logger.warning(f"Retrying {self.name} operation in {delay:.2f}s (attempt {attempt + 1}/{max_retries})")
+                time.sleep(delay)
 
         return self.single_flight.execute(request_key, wrapped_run)
 
@@ -248,6 +288,7 @@ request_layers: Dict[str, ProviderRequestLayer] = {
     "upstox": ProviderRequestLayer("upstox", max_concurrency=5, default_timeout=8.0, failure_threshold=5, cooldown_sec=45.0),
     "yfinance": ProviderRequestLayer("yfinance", max_concurrency=4, default_timeout=12.0, failure_threshold=4, cooldown_sec=60.0),
     "alpaca": ProviderRequestLayer("alpaca", max_concurrency=5, default_timeout=10.0, failure_threshold=5, cooldown_sec=60.0),
+    "alpaca_iex": ProviderRequestLayer("alpaca_iex", max_concurrency=5, default_timeout=10.0, failure_threshold=5, cooldown_sec=60.0),
     "kite_personal": ProviderRequestLayer("kite_personal", max_concurrency=3, default_timeout=10.0, failure_threshold=5, cooldown_sec=60.0),
 }
 

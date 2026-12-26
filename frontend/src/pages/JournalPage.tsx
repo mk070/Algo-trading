@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Award, BookOpen, CheckCircle, DollarSign, FileUp, Percent, TrendingUp, Upload } from 'lucide-react';
-import { API_BASE, apiClient } from '../api/client';
+import { API_BASE, apiClient, fetchJson } from '../api/client';
 import { JournalEntry } from '../types';
 
 export const JournalPage: React.FC = () => {
@@ -43,11 +43,10 @@ export const JournalPage: React.FC = () => {
     setUploadResult(null);
 
     try {
-      const res = await fetch(`${API_BASE}/portfolio/import?kind=TRADEBOOK`, {
+      const data = await fetchJson(`${API_BASE}/portfolio/import?kind=TRADEBOOK`, {
         method: 'POST',
         body: formData,
       });
-      const data = await res.json();
       setUploadResult(`Import completed: ${data.valid_trades_saved || 0} valid trades imported.`);
       await loadData();
     } catch (err) {

@@ -19,7 +19,7 @@ import {
   Maximize2,
   Columns,
 } from 'lucide-react';
-import { API_BASE } from '../api/client';
+import { API_BASE, apiFetch } from '../api/client';
 import { ChartModal } from '../components/ChartModal';
 import { FundamentalReport } from '../components/FundamentalReport';
 import { TradingViewStockHeatmap } from '../components/TradingViewStockHeatmap';
@@ -160,7 +160,7 @@ export const HeatmapPage: React.FC<HeatmapPageProps> = ({ currentMarket, onMarke
     try {
       if (!isSilent) setLoading(true);
       setError(null);
-      const res = await fetch(`${API_BASE}/heatmap?market=${constituentMarket}`);
+      const res = await apiFetch(`${API_BASE}/heatmap?market=${constituentMarket}`);
       if (!res.ok) {
         throw new Error(`Failed to load heatmap data (${res.status})`);
       }

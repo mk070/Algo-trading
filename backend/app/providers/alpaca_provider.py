@@ -4,7 +4,7 @@ from typing import Dict, List, Optional
 import httpx
 import pandas as pd
 
-from app.providers.base import MarketDataProvider, ProviderHealth, Quote
+from app.providers.base import MarketDataProvider, ProviderHealth, Quote, QuoteFreshness, as_utc_timestamp, classify_quote_freshness
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -197,7 +197,7 @@ class AlpacaProvider:
                 resp = client.get(url, headers=self._headers(), params=params)
                 if resp.status_code == 200:
                     data = resp.json()
-                    now = datetime.datetime.utcnow()
+                    now = datetime.datetime.now(datetime.timezone.utc)
                     for sym, snap in data.items():
                         trade = snap.get("latestTrade", {})
                         daily_bar = snap.get("dailyBar", {})
@@ -205,8 +205,16 @@ class AlpacaProvider:
                         latest_quote = snap.get("latestQuote", {})
 
                         price = float(trade.get("p", 0.0))
+                        ex_ts = as_utc_timestamp(trade.get("t"))
+                        freshness = classify_quote_freshness(ex_ts, now, realtime=True)
                         if price <= 0:
-                            price = float(daily_bar.get("c", 0.0)) or float(snap.get("minuteBar", {}).get("c", 0.0))
+                            bar = daily_bar if daily_bar.get("c") else snap.get("minuteBar", {})
+                            price = float(bar.get("c", 0.0))
+                            ex_ts = as_utc_timestamp(bar.get("t"))
+                            # A daily/minute close is display-only, not a live trade.
+                            freshness = QuoteFreshness.STALE if ex_ts else QuoteFreshness.UNAVAILABLE
+                        if price <= 0:
+                            continue
 
                         vol = float(daily_bar.get("v", 0.0))
                         open_p = float(daily_bar.get("o", price))
@@ -225,9 +233,10 @@ class AlpacaProvider:
                             last_price=price,
                             price=price,
                             day_volume=vol,
-                            timestamp=now,
-                            exchange_ts=now,
+                            timestamp=ex_ts or now,
+                            exchange_ts=ex_ts or now,
                             received_ts=now,
+                            freshness=freshness,
                             source=self.name,
                             provider=self.name,
                             is_realtime=True,

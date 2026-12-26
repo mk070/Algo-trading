@@ -13,6 +13,7 @@ Endpoints:
 import datetime
 import json
 import logging
+from threading import Lock
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,6 +25,7 @@ from app.settings import settings
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/lab", tags=["Strategy Lab — Paper"])
+_evaluation_lock = Lock()
 
 
 def _require_lab_paper():
@@ -41,6 +43,16 @@ def _require_lab_paper():
 
 @router.post("/study/{study_id}/evaluate")
 def trigger_evaluate(study_id: str, db: Session = Depends(get_db)):
+    _require_lab_paper()
+    if not _evaluation_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Another paper evaluation is running")
+    try:
+        return _trigger_evaluate(study_id, db)
+    finally:
+        _evaluation_lock.release()
+
+
+def _trigger_evaluate(study_id: str, db: Session):
     """Trigger a synchronous paper evaluation for a specific study.
 
     Requires LAB_PAPER_ENABLED=true. Runs evaluate_study() + persist_evaluation_result().
@@ -58,9 +70,16 @@ def trigger_evaluate(study_id: str, db: Session = Depends(get_db)):
         from app.lab.evaluator import evaluate_study
         from app.lab.persist import persist_evaluation_result
         result = evaluate_study(study_id=study_id, db=db)
+        if result.get("status") == "STALE_DATA" or (result.get("status") == "ERROR" and result.get("reason") == "No bars available for evaluation"):
+            from app.lab.ingest_paper import refresh_indian_paper_bars
+            from app.engine.research_loader import load_research_bars_for_paper
+            refresh_indian_paper_bars(db)
+            bars_dict, through = load_research_bars_for_paper(db=db, force_refresh=True)
+            result = evaluate_study(study_id=study_id, db=db, preloaded_bars=bars_dict,
+                                    preloaded_data_through_date=through)
         if result.get("status") == "ERROR":
             raise HTTPException(status_code=500, detail=result.get("reason", "Evaluation error"))
-        if result.get("status") in ("SKIPPED", "STALE_DATA"):
+        if result.get("status") == "SKIPPED":
             return {
                 "status": result.get("status"),
                 "reason": result.get("reason"),
@@ -75,14 +94,17 @@ def trigger_evaluate(study_id: str, db: Session = Depends(get_db)):
             "study_id": study_id,
             "stale_symbols": result.get("stale_symbols", []),
             "data_through_date": result.get("data_through_date"),
+            "expected_session_date": result.get("expected_session_date"),
+            "reason": result.get("reason"),
             "closed_trades": len(result.get("closed_trades", [])),
             "open_positions": len(result.get("open_positions", [])),
         }
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception(f"[lab_paper] Evaluation failed for study {study_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        db.rollback()
+        logger.error("[lab_paper] Evaluation failed for study %s: %s", study_id, type(e).__name__)
+        raise HTTPException(status_code=500, detail="Paper evaluation failed")
 
 
 # ─── Study paper detail ───────────────────────────────────────────────────────
@@ -121,15 +143,19 @@ def get_study_paper(study_id: str, db: Session = Depends(get_db)):
     )
     last_eval = (
         db.query(LabEvaluation)
-        .filter(LabEvaluation.study_id == study_id, LabEvaluation.status.in_(["DONE", "PARTIAL_STALE"]))
+        .filter(LabEvaluation.study_id == study_id, LabEvaluation.status == "DONE")
         .order_by(LabEvaluation.completed_at.desc())
         .first()
     )
 
+    last_attempt = (
+        db.query(LabEvaluation).filter(LabEvaluation.study_id == study_id)
+        .order_by(LabEvaluation.completed_at.desc()).first()
+    )
     stale_symbols = []
-    if last_eval and last_eval.error_detail:
+    if last_attempt and last_attempt.error_detail:
         try:
-            detail_obj = json.loads(last_eval.error_detail)
+            detail_obj = json.loads(last_attempt.error_detail)
             stale_symbols = detail_obj.get("stale_symbols", [])
         except Exception:
             pass
@@ -227,8 +253,8 @@ def get_study_paper(study_id: str, db: Session = Depends(get_db)):
         "staleness": {
             "last_data_date": str(last_data_date) if last_data_date else None,
             "missed_sessions": stale_sessions,
-            "is_stale": stale_sessions > 3 if stale_sessions >= 0 else True,
-            "status": last_eval.status if last_eval else "UNKNOWN",
+            "is_stale": stale_sessions != 0 or bool(last_attempt and last_attempt.status in ("STALE_DATA", "PARTIAL_STALE")),
+            "status": last_attempt.status if last_attempt else "UNKNOWN",
             "stale_symbols": stale_symbols,
         },
         "last_evaluation_id": last_eval.id if last_eval else None,
@@ -315,17 +341,22 @@ def get_tomorrow_orders(study_id: str, db: Session = Depends(get_db)):
 # ─── Nightly batch evaluation ─────────────────────────────────────────────────
 
 @router.post("/jobs/nightly")
-def run_nightly_evaluation(db: Session = Depends(get_db)):
-    """Nightly batch: ingest missing Indian bars, then evaluate all ACTIVE studies.
+def run_nightly_evaluation(db: Session = Depends(get_db), study_id: Optional[str] = None):
+    _require_lab_paper()
+    if not _evaluation_lock.acquire(blocking=False):
+        return {"status": "ALREADY_RUNNING", "evaluated": 0, "successful": 0,
+                "reason": "Another paper evaluation is running", "results": []}
+    try:
+        return _run_nightly_evaluation(db, study_id)
+    finally:
+        _evaluation_lock.release()
 
-    Execution order:
-    1. Ingest missing Indian bars for paper universe (Angel One -> YFinance).
-    2. Load bars once from Neon DB across all studies.
-    3. Check exchange calendar: if data is stale, return STALE_DATA and do NOT persist.
-    4. Deterministically evaluate each active study using preloaded bars.
-    5. Idempotently persist results.
 
-    Requires LAB_PAPER_ENABLED=true. Called by GitHub Actions cron.
+def _run_nightly_evaluation(db: Session, study_id: Optional[str] = None):
+    """Refresh completed daily bars and audit every active, non-test paper study.
+
+    A successful HTTP request is not a successful evaluation. Return explicit
+    status/counts so the workflow cannot silently pass when no study or fresh data exists.
     """
     _require_lab_paper()
     from app.lab.models_lab import LabStudy
@@ -334,53 +365,69 @@ def run_nightly_evaluation(db: Session = Depends(get_db)):
     from app.lab.ingest_paper import refresh_indian_paper_bars
     from app.engine.research_loader import load_research_bars_for_paper
 
-    # 1. Ingest missing Indian daily bars
-    logger.info("[nightly] Step 1: Ingesting missing Indian daily bars...")
+    query = db.query(LabStudy).filter(LabStudy.status == "ACTIVE")
+    if study_id:
+        query = query.filter(LabStudy.id == study_id)
+    else:
+        query = query.filter(LabStudy.is_test == False)
+    studies = [(study.id, study.name, bool(study.is_test)) for study in query.all()]
+    if not studies:
+        if study_id:
+            raise HTTPException(status_code=404, detail="Requested active study not found")
+        return {"status": "NO_ACTIVE_STUDIES", "evaluated": 0, "successful": 0,
+                "reason": "No active non-test paper studies", "data_through_date": None,
+                "ingest_summary": {"status": "SKIPPED"}, "results": []}
+
+    # A retry or startup catch-up after a successful completed session should not
+    # download the whole universe or write duplicate paper evaluation rows again.
+    from app.lab.models_lab import LabEvaluation
+    from app.engine.calendars import get_last_completed_trading_session
+    latest_session = get_last_completed_trading_session("IN")
+    real_ids = [sid for sid, _, is_test in studies if not is_test]
+    current = {}
+    if real_ids:
+        recent = (db.query(LabEvaluation)
+                  .filter(LabEvaluation.study_id.in_(real_ids), LabEvaluation.status == "DONE",
+                          LabEvaluation.data_through_date == latest_session, LabEvaluation.equity_row_count > 0)
+                  .order_by(LabEvaluation.completed_at.desc()).all())
+        for record in recent:
+            current.setdefault(record.study_id, record.id)
+    results = [{"study_id": sid, "study_name": name, "is_test": False, "status": "OK",
+                "already_current": True, "evaluation_id": current[sid], "data_through_date": str(latest_session)}
+               for sid, name, is_test in studies if sid in current and not is_test]
+    pending = [study for study in studies if study[0] not in current]
+    if not pending:
+        return {"status": "OK", "evaluated": len(studies), "successful": len(studies),
+                "data_through_date": str(latest_session), "ingest_summary": {"status": "ALREADY_CURRENT"},
+                "results": results}
+
     ingest_summary = refresh_indian_paper_bars(db)
-
-    # 2. Pre-load bars once across all studies (force_refresh to bypass cache)
-    logger.info("[nightly] Step 2: Loading research bars once for all studies...")
     bars_dict, data_through_date = load_research_bars_for_paper(db=db, force_refresh=True)
-
-    # 3. Evaluate each active study
-    studies = db.query(LabStudy).filter(LabStudy.status == "ACTIVE").all()
-    results = []
-    for study in studies:
+    for sid, name, is_test in pending:
         try:
-            result = evaluate_study(
-                study_id=study.id,
-                db=db,
-                preloaded_bars=bars_dict,
-                preloaded_data_through_date=data_through_date,
-            )
-            if result.get("status") in ("OK", "PARTIAL_STALE"):
-                eval_id = persist_evaluation_result(study_id=study.id, result=result, db=db)
+            result = evaluate_study(study_id=sid, db=db, preloaded_bars=bars_dict,
+                                    preloaded_data_through_date=data_through_date)
+            status = result.get("status", "ERROR")
+            entry = {"study_id": sid, "study_name": name, "is_test": is_test,
+                     "status": status, "reason": result.get("reason"),
+                     "stale_symbols": result.get("stale_symbols", []),
+                     "data_through_date": result.get("data_through_date"),
+                     "expected_session_date": result.get("expected_session_date")}
+            if status in ("OK", "PARTIAL_STALE", "STALE_DATA"):
+                entry["evaluation_id"] = persist_evaluation_result(study_id=sid, result=result, db=db)
                 db.commit()
-                results.append({
-                    "study_id": study.id,
-                    "study_name": study.name,
-                    "status": result.get("status"),
-                    "evaluation_id": eval_id,
-                    "stale_symbols": result.get("stale_symbols", []),
-                    "data_through_date": result.get("data_through_date"),
-                })
-            else:
-                results.append({
-                    "study_id": study.id,
-                    "study_name": study.name,
-                    "status": result.get("status"),
-                    "reason": result.get("reason"),
-                    "data_through_date": result.get("data_through_date"),
-                })
+            results.append(entry)
         except Exception as e:
-            logger.exception(f"[nightly] Study {study.id} failed: {e}")
-            results.append({"study_id": study.id, "status": "ERROR", "error": str(e)})
-
+            db.rollback()
+            logger.error("[nightly] Study %s failed: %s", sid, type(e).__name__)
+            results.append({"study_id": sid, "study_name": name, "is_test": is_test,
+                            "status": "ERROR", "reason": type(e).__name__})
+    successful = sum(r["status"] == "OK" for r in results)
     return {
-        "evaluated": len(studies),
+        "status": "OK" if successful == len(studies) else "INCOMPLETE",
+        "evaluated": len(studies), "successful": successful,
         "data_through_date": str(data_through_date) if data_through_date else None,
-        "ingest_summary": ingest_summary,
-        "results": results,
+        "ingest_summary": ingest_summary, "results": results,
     }
 
 

@@ -503,7 +503,7 @@ def test_backtester_receives_split_adjusted_prices():
             self.dividend_factor = 1.0
             self.is_split_adjusted = True
 
-    dates = pd.date_range("2024-01-01", periods=60, freq="B").date
+    dates = get_expected_trading_days("IN", datetime.date(2024, 1, 1), datetime.date(2024, 4, 1))[:60]
     rows = []
     for i, d in enumerate(dates):
         if i < 30:
@@ -516,13 +516,15 @@ def test_backtester_receives_split_adjusted_prices():
     mock_db = mock.MagicMock()
     mock_db.query.return_value.filter.return_value.order_by.return_value.all.return_value = rows
 
-    bars_dict = provider_manager.get_daily_bars(
-        symbols=["TATASTEEL"],
-        start=dates[0],
-        end=dates[-1],
-        market="IN",
-        db=mock_db,
-    )
+    with mock.patch.object(provider_manager, "get_provider_chain") as mock_chain:
+        bars_dict = provider_manager.get_daily_bars(
+            symbols=["TATASTEEL"],
+            start=dates[0],
+            end=dates[-1],
+            market="IN",
+            db=mock_db,
+        )
+        mock_chain.assert_not_called()  # complete exchange-session cache: no live provider
 
     df = bars_dict["TATASTEEL"]
     # 1. Backtester sees split-adjusted prices in primary OHLC columns

@@ -1,7 +1,7 @@
 """Strategy Lab — Incremental Market Data Ingestion for Forward Paper.
 
 Refreshes Indian daily bars prior to paper study evaluation.
-Reuses the existing Angel One SmartAPI daily bars provider with YFinance fallback,
+Reuses Upstox, Angel One and YFinance in the configured provider order,
 split adjustments, and batch upsert into Neon PostgreSQL.
 """
 
@@ -30,7 +30,7 @@ def refresh_indian_paper_bars(
 
     Returns dict with summary statistics.
     """
-    target_symbols = symbols or get_indian_paper_universe_symbols()
+    target_symbols = symbols if symbols is not None else get_indian_paper_universe_symbols()
     if not target_symbols:
         logger.warning("[ingest_paper] No symbols found for paper universe refresh.")
         return {"status": "NO_SYMBOLS", "symbols_updated": 0, "bars_upserted": 0}
@@ -51,12 +51,12 @@ def refresh_indian_paper_bars(
                 target_sessions=lookback_sessions,
             )
             if df is None or df.empty:
-                if err:
-                    errors.append(f"{sym}: {err}")
+                errors.append(f"{sym}: {err or 'no bars returned'}")
                 continue
 
             clean_df, _ = validate_ohlcv_dataframe(df, sym)
             if clean_df.empty:
+                errors.append(f"{sym}: no valid bars")
                 continue
 
             # Batch upsert into Neon DB
@@ -65,8 +65,10 @@ def refresh_indian_paper_bars(
             total_bars += n
 
         except Exception as e:
-            logger.warning(f"[ingest_paper] Error ingesting {sym}: {e}")
-            errors.append(f"{sym}: {str(e)}")
+            # Roll back this symbol so one failure cannot poison the rest of the session.
+            db.rollback()
+            logger.warning("[ingest_paper] Error ingesting %s: %s", sym, type(e).__name__)
+            errors.append(f"{sym}: {type(e).__name__}")
 
     db.commit()
     elapsed = time.perf_counter() - start_t
@@ -76,7 +78,7 @@ def refresh_indian_paper_bars(
     )
 
     return {
-        "status": "OK",
+        "status": "NO_DATA" if not updated else ("PARTIAL" if updated < len(target_symbols) else "OK"),
         "symbols_attempted": len(target_symbols),
         "symbols_updated": updated,
         "bars_upserted": total_bars,

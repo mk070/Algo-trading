@@ -23,10 +23,10 @@ import datetime
 import json
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -40,31 +40,63 @@ router = APIRouter(prefix="/api/lab", tags=["Strategy Lab"])
 # Request / Response models
 # ---------------------------------------------------------------------------
 
+HoldingDays = Annotated[int, Field(ge=1, le=60)]
+
+
 class RunRequest(BaseModel):
-    strategy_id: str = Field(..., description="S01..S10")
-    holding_days: int = Field(..., ge=1, le=60)
-    capital: float = Field(default=500_000.0, ge=1000)
-    risk_pct: float = Field(default=0.5, ge=0.1, le=5.0)
+    strategy_id: str = Field(..., min_length=1, description="S01..S10")
+    holding_days: HoldingDays
+    capital: float = Field(default=500_000.0, ge=1000, allow_inf_nan=False)
+    risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
     max_positions: int = Field(default=5, ge=1, le=20)
 
 
 class RunAllRequest(BaseModel):
-    strategy_ids: Optional[List[str]] = None   # None = all enabled
-    holding_days: List[int] = Field(default=[4, 7, 10, 15])
-    capital: float = Field(default=500_000.0)
-    risk_pct: float = Field(default=0.5)
-    max_positions: int = Field(default=5)
+    strategy_ids: Optional[List[str]] = Field(default=None, min_length=1)  # None = all enabled
+    holding_days: List[HoldingDays] = Field(default_factory=lambda: [4, 7, 10, 15], min_length=1, max_length=60)
+    capital: float = Field(default=500_000.0, ge=1000, allow_inf_nan=False)
+    risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
+    max_positions: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("holding_days", "strategy_ids")
+    @classmethod
+    def unique_values(cls, value):
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("Duplicate values are not allowed")
+        return value
+
+
+class StudyStrategySelection(BaseModel):
+    strategy_id: str = Field(min_length=1)
+    holding_days: HoldingDays = 7
 
 
 class StudyCreateRequest(BaseModel):
-    name: str
-    strategies: List[Dict[str, Any]]           # [{strategy_id, holding_days}]
-    capital: float = Field(default=500_000.0)
-    risk_pct: float = Field(default=0.5)
-    max_positions: int = Field(default=5)
-    kill_switch_threshold_pct: float = Field(default=10.0)
+    name: str = Field(min_length=1, max_length=200)
+    strategies: List[StudyStrategySelection] = Field(min_length=1, max_length=5)
+    capital: float = Field(default=500_000.0, ge=1000, allow_inf_nan=False)
+    risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
+    max_positions: int = Field(default=5, ge=1, le=20)
+    kill_switch_threshold_pct: float = Field(default=10.0, gt=0, le=100, allow_inf_nan=False)
     planned_end_date: Optional[str] = None
     notes: Optional[str] = None
+
+    @field_validator("name")
+    @classmethod
+    def nonblank_name(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("Study name cannot be blank")
+        return name.strip()
+
+    @field_validator("strategies")
+    @classmethod
+    def unique_strategy_ids(cls, strategies):
+        # Holdings / daily equity are keyed by ID, not holding horizon. A
+        # study containing two variants of one ID would merge their histories.
+        ids = [s.strategy_id for s in strategies]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Select only one holding horizon per strategy")
+        return strategies
 
 
 class PlanItemCreate(BaseModel):
@@ -79,8 +111,8 @@ class PlanItemCreate(BaseModel):
 
 
 class PlanItemExecute(BaseModel):
-    executed_price: float
-    executed_qty: int
+    executed_price: float = Field(gt=0, allow_inf_nan=False)
+    executed_qty: int = Field(gt=0)
     notes: Optional[str] = None
 
 
@@ -354,10 +386,12 @@ def create_study(req: StudyCreateRequest, db: Session = Depends(get_db)):
 
     # Validate strategies
     for entry in req.strategies:
-        sid = entry.get("strategy_id")
+        sid = entry.strategy_id
         strat = db.query(LabStrategy).filter(LabStrategy.id == sid).first()
         if not strat:
             raise HTTPException(status_code=404, detail=f"Strategy {sid} not found.")
+        if not strat.enabled:
+            raise HTTPException(status_code=400, detail=f"Strategy {sid} is disabled.")
 
     study_id = str(uuid.uuid4())
     start_date = datetime.date.today()
@@ -367,6 +401,8 @@ def create_study(req: StudyCreateRequest, db: Session = Depends(get_db)):
             planned_end = datetime.date.fromisoformat(req.planned_end_date)
         except ValueError:
             raise HTTPException(status_code=400, detail="planned_end_date must be YYYY-MM-DD")
+        if planned_end < start_date:
+            raise HTTPException(status_code=400, detail="planned_end_date cannot be before the study start")
 
     study = LabStudy(
         id=study_id,
@@ -377,15 +413,15 @@ def create_study(req: StudyCreateRequest, db: Session = Depends(get_db)):
         capital=req.capital,
         risk_pct=req.risk_pct,
         max_positions=req.max_positions,
-        strategies_json=json.dumps(req.strategies),
+        strategies_json=json.dumps([entry.model_dump() for entry in req.strategies]),
         kill_switch_threshold_pct=req.kill_switch_threshold_pct,
         notes=req.notes,
     )
     db.add(study)
 
     for entry in req.strategies:
-        sid = entry["strategy_id"]
-        hd = int(entry.get("holding_days", 7))
+        sid = entry.strategy_id
+        hd = entry.holding_days
         strat = db.query(LabStrategy).filter(LabStrategy.id == sid).first()
         params = json.loads(strat.parameters_json) if strat.parameters_json else {}
         from app.lab.engine import compute_config_hash
@@ -472,12 +508,20 @@ def get_study(study_id: str, db: Session = Depends(get_db)):
     from app.engine.research_loader import get_paper_data_staleness
     last_eval = (
         db.query(LabEvaluation)
-        .filter(LabEvaluation.study_id == study_id, LabEvaluation.status == "DONE")
+        .filter(LabEvaluation.study_id == study_id, LabEvaluation.status.in_(["DONE", "PARTIAL_STALE"]))
         .order_by(LabEvaluation.completed_at.desc())
         .first()
     )
     last_data_date = last_eval.data_through_date if last_eval else None
     stale_sessions = get_paper_data_staleness(last_data_date)
+    stale_symbols = []
+    if last_eval and last_eval.error_detail:
+        try:
+            detail = json.loads(last_eval.error_detail)
+            if isinstance(detail, dict) and isinstance(detail.get("stale_symbols"), list):
+                stale_symbols = detail["stale_symbols"]
+        except (ValueError, TypeError):
+            pass
 
     return {
         "id": study.id,
@@ -493,6 +537,8 @@ def get_study(study_id: str, db: Session = Depends(get_db)):
             "last_data_date": str(last_data_date) if last_data_date else None,
             "missed_sessions": stale_sessions,
             "is_stale": stale_sessions > 3 if stale_sessions >= 0 else True,
+            "status": last_eval.status if last_eval else "UNKNOWN",
+            "stale_symbols": stale_symbols,
         },
         "strategies": strategies_in_study,
         "daily": [

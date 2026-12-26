@@ -16,7 +16,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db import transaction_context, engine
+from app.db import transaction_context
 from app.main import app
 from app.models import (
     PaperAccount,
@@ -34,8 +34,8 @@ TEST_STRAT_CTRL = "test_persistence_control"
 
 
 @pytest.fixture(autouse=True)
-def cleanup_test_records():
-    """Ensure any test-created paper trading records are cleaned up before and after each test."""
+def cleanup_test_records(override_app_db):
+    """Clean only the isolated test database after its fixture has replaced direct sessions."""
     test_strats = [TEST_STRAT_CAND, TEST_STRAT_CTRL]
     with transaction_context() as session:
         session.query(PaperTrade).filter(PaperTrade.strategy_id.in_(test_strats)).delete(synchronize_session=False)
@@ -57,10 +57,10 @@ def cleanup_test_records():
 
 
 class TestCycle4DatabasePersistence:
-    def test_orm_models_table_creation(self):
-        """Verify that all 6 tables exist in the PostgreSQL engine schema."""
+    def test_orm_models_table_creation(self, db_engine):
+        """Verify that all 6 tables exist in the isolated test database schema."""
         from sqlalchemy import inspect
-        inspector = inspect(engine)
+        inspector = inspect(db_engine)
         table_names = inspector.get_table_names()
 
         assert "paper_accounts" in table_names

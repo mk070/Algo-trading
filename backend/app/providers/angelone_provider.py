@@ -1,4 +1,5 @@
 import datetime
+import importlib
 import json
 import logging
 import os
@@ -9,12 +10,58 @@ from typing import Callable, Dict, List, Optional, Set
 import pandas as pd
 import pyotp
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential
 
-from app.providers.base import MarketDataProvider, ProviderHealth, Quote, validate_candle_data
+from app.providers.base import MarketDataProvider, ProviderHealth, Quote, as_utc_timestamp, classify_quote_freshness, validate_candle_data
+from app.providers.request_layer import ProviderRateLimitError, rate_limit_delay
 from app.settings import settings, DATA_DIR
 
 logger = logging.getLogger(__name__)
+
+
+class _SafeSmartApiLogger:
+    """The SDK interpolates complete request headers, PINs and responses into logs.
+
+    Never forward the message, args or exc_info to any handler. Keep a bounded,
+    useful category for triage without trying to redact arbitrary third-party text.
+    """
+
+    @staticmethod
+    def _report(level, message):
+        text = str(message).lower()
+        if rate_limit_delay(text) is not None:
+            category = "rate limited"
+        elif "symbol token not found" in text or "scrip master" in text:
+            category = "instrument token mismatch"
+        elif "auth" in text or "token" in text or "session" in text:
+            category = "authentication/session error"
+        else:
+            category = "request failed"
+        logger.log(level, "Angel One SDK: %s (raw SDK details suppressed)", category)
+
+    def error(self, message, *args, **kwargs):
+        self._report(logging.ERROR, message)
+
+    def warning(self, message, *args, **kwargs):
+        self._report(logging.WARNING, message)
+
+    warn = warning
+    exception = error
+    critical = error
+
+    def info(self, *args, **kwargs):
+        pass
+
+    def debug(self, *args, **kwargs):
+        pass
+
+
+def _guard_sdk_logging(sdk_module) -> None:
+    # Patch this SDK's module-local logger references only, before constructing
+    # SmartConnect. Its logzero global handlers (including existing file logs)
+    # are not modified, and its separate debug logger cannot leak responses.
+    safe = _SafeSmartApiLogger()
+    sdk_module.logger = safe
+    sdk_module.log = safe
 
 
 class AngelOneProvider:
@@ -24,6 +71,10 @@ class AngelOneProvider:
 
     name = "angelone"
     is_realtime = True
+    # Shared across provider instances in the same worker, including ingestion.
+    _api_lock = threading.Lock()
+    _next_call: Dict[str, float] = {}
+    _rate_limited_until = 0.0
 
     def __init__(
         self,
@@ -42,6 +93,7 @@ class AngelOneProvider:
         self.pin = _clean(pin or settings.angelone_pin)
         self.totp_secret = _clean(totp_secret or settings.angelone_totp_secret or getattr(settings, "angelone_totp_key", None))
 
+        self._login_lock = threading.Lock()
         self.smart_api = None
         self.jwt_token = None
         self.refresh_token = None
@@ -86,9 +138,10 @@ class AngelOneProvider:
                     except ImportError:
                         from SmartApi.smartConnect import SmartConnect
 
+            _guard_sdk_logging(importlib.import_module(SmartConnect.__module__))
             self.smart_api = SmartConnect(api_key=self.api_key)
             totp = pyotp.TOTP(self.totp_secret).now()
-            data = self.smart_api.generateSession(self.client_code, self.pin, totp)
+            data = self._paced_api_call("login", 1.0, self.smart_api.generateSession, self.client_code, self.pin, totp)
             if data and data.get("status"):
                 self.jwt_token = data["data"]["jwtToken"]
                 self.refresh_token = data["data"]["refreshToken"]
@@ -97,18 +150,49 @@ class AngelOneProvider:
                 logger.info("Angel One SmartAPI session successfully generated.")
                 return True
             else:
-                logger.error(f"Angel One login failed: {data.get('message')}")
+                logger.error("Angel One login failed")
                 return False
+        except ProviderRateLimitError:
+            raise
         except Exception as e:
-            logger.error(f"Error logging into Angel One SmartAPI: {e}")
+            logger.error(f"Error logging into Angel One SmartAPI: {type(e).__name__}")
             return False
 
     def _ensure_session(self) -> bool:
         if not self.is_configured():
             return False
-        if not self.smart_api or not self.jwt_token or (self.token_expiry and datetime.datetime.utcnow() >= self.token_expiry):
-            return self.login()
+        with self._login_lock:
+            if not self.smart_api or not self.jwt_token or (self.token_expiry and datetime.datetime.utcnow() >= self.token_expiry):
+                return self.login()
         return True
+
+    @classmethod
+    def _paced_api_call(cls, lane, spacing, fn, *args):
+        """Serialize actual SDK requests and stop sending requests during a 429 cooldown."""
+        with cls._api_lock:
+            now = time.monotonic()
+            remaining = cls._rate_limited_until - now
+            if remaining > 0:
+                raise ProviderRateLimitError(remaining)
+            wait = cls._next_call.get(lane, 0.0) - now
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                result = fn(*args)
+                # SmartAPI sometimes returns failure in JSON rather than raising HTTP 429.
+                message = result.get("message", "") if isinstance(result, dict) and not result.get("status") else ""
+                retry_after = rate_limit_delay(message)
+                if retry_after is not None:
+                    raise ProviderRateLimitError(retry_after)
+                return result
+            except Exception as exc:
+                retry_after = rate_limit_delay(exc)
+                if retry_after is not None:
+                    cls._rate_limited_until = time.monotonic() + max(45.0, retry_after)
+                    raise ProviderRateLimitError(retry_after) from exc
+                raise
+            finally:
+                cls._next_call[lane] = time.monotonic() + spacing
 
     def _load_cached_instruments(self):
         file_path = self.cache_dir / "instrument_master.json"
@@ -128,9 +212,12 @@ class AngelOneProvider:
                 data = resp.json()
                 mapping = {}
                 for item in data:
-                    if item.get("exch_seg") in ("NSE", "BSE") and item.get("symbol", "").endswith("-EQ"):
-                        clean_sym = item["symbol"].replace("-EQ", "")
-                        mapping[clean_sym] = {
+                    exchange = item.get("exch_seg")
+                    raw_symbol = item.get("symbol", "")
+                    is_equity = raw_symbol.endswith("-EQ") or (exchange == "BSE" and item.get("instrumenttype") in ("", "EQ", None))
+                    if exchange in ("NSE", "BSE") and raw_symbol and is_equity:
+                        clean_sym = raw_symbol.removesuffix("-EQ").upper()
+                        record = {
                             "token": str(item.get("token")),
                             "symbol": clean_sym,
                             "raw_symbol": item.get("symbol"),
@@ -142,6 +229,10 @@ class AngelOneProvider:
                             "exch_seg": item.get("exch_seg"),
                             "tick_size": item.get("tick_size"),
                         }
+                        mapping[f"{exchange}:{clean_sym}"] = record
+                        # Plain market symbols refer to NSE; BSE must be explicit.
+                        if exchange == "NSE":
+                            mapping[clean_sym] = record
                 self.instrument_map = mapping
                 file_path = self.cache_dir / "instrument_master.json"
                 with open(file_path, "w", encoding="utf-8") as f:
@@ -152,10 +243,26 @@ class AngelOneProvider:
             logger.error(f"Failed to fetch Angel One instrument master: {e}")
         return False
 
+    @staticmethod
+    def _symbol_exchange(symbol: str) -> tuple[str, str]:
+        s = symbol.strip().upper()
+        clean = s.removeprefix("BSE:").removeprefix("NSE:").removesuffix(".NS").removesuffix(".BO")
+        clean = {"^BSESN": "SENSEX", "^NSEI": "NIFTY"}.get(clean, clean)
+        return clean, "BSE" if s.startswith("BSE:") or s.endswith(".BO") or clean in ("SENSEX", "BSESN") else "NSE"
+
+    def _instrument_record(self, symbol: str) -> Optional[Dict]:
+        clean, exchange = self._symbol_exchange(symbol)
+        record = self.instrument_map.get(f"{exchange}:{clean}") or self.instrument_map.get(clean)
+        # Reject old cache collisions (same symbol but wrong exchange).
+        if record and record.get("exch_seg", "NSE") == exchange:
+            return record
+        return None
+
     def get_token(self, symbol: str) -> Optional[str]:
-        clean_sym = symbol.replace(".NS", "").replace(".BO", "").replace("BSE:", "").replace("NSE:", "").strip().upper()
-        if clean_sym in self.instrument_map:
-            return self.instrument_map[clean_sym]["token"]
+        clean_sym, exchange = self._symbol_exchange(symbol)
+        record = self._instrument_record(symbol)
+        if record and record.get("token"):
+            return record["token"]
         # Seeded known tokens for core Nifty 50 stocks & major indices as reliable fallbacks
         known_tokens = {
             "RELIANCE": "2885",
@@ -177,12 +284,12 @@ class AngelOneProvider:
             "NIFTY": "99926000",
             "NIFTY50": "99926000",
         }
+        if exchange == "BSE" and clean_sym not in ("SENSEX", "BSESN"):
+            return None  # Cached NSE tokens are not valid BSE instruments.
         return known_tokens.get(clean_sym)
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=4))
     def _fetch_candles_raw(self, token: str, interval: str, from_date: str, to_date: str, exchange: str = "NSE") -> List:
-        """Call getCandleData with rate limiting (approx 3 req/sec)."""
-        time.sleep(0.35)
+        """Call getCandleData below the per-second cap across concurrent callers."""
         historic_param = {
             "exchange": exchange,
             "symboltoken": token,
@@ -190,7 +297,7 @@ class AngelOneProvider:
             "fromdate": from_date,
             "todate": to_date,
         }
-        return self.smart_api.getCandleData(historic_param)
+        return self._paced_api_call("historical", 0.55, self.smart_api.getCandleData, historic_param)
 
     def daily_bars(
         self, symbols: List[str], start: datetime.date, end: datetime.date
@@ -209,8 +316,7 @@ class AngelOneProvider:
                 logger.warning(f"No Angel One token found for {sym}")
                 continue
             try:
-                is_bse = (token == "99919000") or ("BSE" in sym.upper()) or (sym.upper() in ("SENSEX", "BSESN"))
-                exchange = "BSE" if is_bse else "NSE"
+                _, exchange = self._symbol_exchange(sym)
                 res = self._fetch_candles_raw(token, "ONE_DAY", from_date_str, to_date_str, exchange=exchange)
                 if res and res.get("status") and res.get("data"):
                     # Format: [datetime_str, open, high, low, close, volume]
@@ -223,8 +329,10 @@ class AngelOneProvider:
                     df["adj_close"] = df["close"]
                     df["source"] = self.name
                     results[sym] = df
+            except ProviderRateLimitError:
+                raise
             except Exception as e:
-                logger.error(f"Failed to fetch daily candles for {sym}: {e}")
+                logger.error(f"Failed to fetch daily candles for {sym}: {type(e).__name__}")
 
         return results
 
@@ -246,8 +354,7 @@ class AngelOneProvider:
             if not token:
                 continue
             try:
-                is_bse = (token == "99919000") or ("BSE" in sym.upper()) or (sym.upper() in ("SENSEX", "BSESN"))
-                exchange = "BSE" if is_bse else "NSE"
+                _, exchange = self._symbol_exchange(sym)
                 res = self._fetch_candles_raw(token, interval, from_date_str, to_date_str, exchange=exchange)
                 if res and res.get("status") and res.get("data"):
                     df = pd.DataFrame(
@@ -256,29 +363,31 @@ class AngelOneProvider:
                     )
                     df["timestamp"] = pd.to_datetime(df["timestamp"])
                     results[sym] = df
+            except ProviderRateLimitError:
+                raise
             except Exception as e:
-                logger.error(f"Error fetching intraday bars for {sym}: {e}")
+                logger.error(f"Error fetching intraday bars for {sym}: {type(e).__name__}")
         return results
 
     def quotes(self, symbols: List[str]) -> Dict[str, Quote]:
         quotes_dict: Dict[str, Quote] = {}
-        now = datetime.datetime.utcnow()
         if not self._ensure_session():
             return quotes_dict
 
         for sym in symbols:
-            clean_sym = sym.replace(".NS", "").replace(".BO", "").replace("BSE:", "").replace("NSE:", "").upper()
-            token = self.get_token(clean_sym)
+            clean_sym, exchange = self._symbol_exchange(sym)
+            token = self.get_token(sym)
             if not token:
                 continue
             try:
-                time.sleep(0.08)
+                record = self._instrument_record(sym)
                 if clean_sym in ("SENSEX", "BSESN"):
-                    res = self.smart_api.ltpData("BSE", "SENSEX", token)
+                    trading_symbol = "SENSEX"
                 elif clean_sym in ("NIFTY", "NIFTY50"):
-                    res = self.smart_api.ltpData("NSE", "Nifty 50", token)
+                    trading_symbol = "Nifty 50"
                 else:
-                    res = self.smart_api.ltpData("NSE", clean_sym + "-EQ", token)
+                    trading_symbol = record.get("raw_symbol", clean_sym + "-EQ") if record else clean_sym + "-EQ"
+                res = self._paced_api_call("ltp", 0.12, self.smart_api.ltpData, exchange, trading_symbol, token)
 
                 if res and res.get("status") and res.get("data"):
                     d = res["data"]
@@ -286,14 +395,24 @@ class AngelOneProvider:
                     prev_c = float(d.get("close", last_price))
                     chg = round(last_price - prev_c, 2) if prev_c > 0 else 0.0
                     chg_pct = round(((last_price - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
+                    now = datetime.datetime.now(datetime.timezone.utc)
+                    ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+                    raw_ts = d.get("exchTradeTime") or d.get("exchange_timestamp") or d.get("timestamp")
+                    ex_ts = as_utc_timestamp(raw_ts, naive_tz=ist)
+                    if ex_ts is None and isinstance(raw_ts, str):
+                        try:
+                            ex_ts = datetime.datetime.strptime(raw_ts, "%d-%b-%Y %H:%M:%S").replace(tzinfo=ist).astimezone(datetime.timezone.utc)
+                        except ValueError:
+                            pass
                     q = Quote(
                         symbol=clean_sym,
                         last_price=last_price,
                         price=last_price,
                         day_volume=0.0,
-                        timestamp=now,
-                        exchange_ts=now,
+                        timestamp=ex_ts or now,
+                        exchange_ts=ex_ts or now,
                         received_ts=now,
+                        freshness=classify_quote_freshness(ex_ts, now, realtime=True),
                         source=self.name,
                         provider=self.name,
                         is_realtime=True,
@@ -310,8 +429,10 @@ class AngelOneProvider:
                     quotes_dict[clean_sym] = q
                     quotes_dict[sym] = q
                     self.last_quote_time[clean_sym] = now
+            except ProviderRateLimitError:
+                raise
             except Exception as e:
-                logger.error(f"Failed to fetch Angel One quote for {sym}: {e}")
+                logger.error(f"Failed to fetch Angel One quote for {sym}: {type(e).__name__}")
 
         return quotes_dict
 

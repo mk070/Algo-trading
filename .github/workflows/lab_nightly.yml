@@ -35,11 +35,17 @@ jobs:
           fi
 
       - name: Call nightly evaluation endpoint
+        env:
+          STUDY_ID: ${{ inputs.study_id }}
         run: |
           BACKEND_URL="${{ secrets.BACKEND_URL }}"
           echo "Triggering nightly ingestion and evaluation at $BACKEND_URL/api/lab/jobs/nightly"
 
-          curl -f --retry 3 --retry-delay 30 --max-time 300 \
+          query_args=()
+          if [ -n "$STUDY_ID" ]; then
+            query_args=(--url-query "study_id=$STUDY_ID")
+          fi
+          curl -f --retry 3 --retry-delay 30 --max-time 300 "${query_args[@]}" \
             -X POST "${BACKEND_URL}/api/lab/jobs/nightly" \
             -H "Authorization: Bearer ${{ secrets.API_TOKEN }}" \
             -H "Content-Type: application/json" \
@@ -56,11 +62,12 @@ jobs:
           print(f\"Data through date: {data.get('data_through_date')}\")
           print(f\"Ingest summary: {data.get('ingest_summary')}\")
           print(f\"Evaluated {data.get('evaluated', 0)} studies\")
-          errors = [r for r in data.get('results', []) if r.get('status') == 'ERROR']
-          stale = [r for r in data.get('results', []) if r.get('status') == 'STALE_DATA']
-          if errors:
-              print(f'WARNING: {len(errors)} study evaluation(s) failed with ERROR:', errors)
+          failed = [r for r in data.get('results', []) if r.get('status') != 'OK']
+          expected = data.get('evaluated', 0)
+          successful = data.get('successful', 0)
+          if failed:
+              print(f'Incomplete evaluations: {failed}')
+          if data.get('status') != 'OK' or expected <= 0 or successful != expected:
+              print('Nightly evaluation incomplete:', data.get('status'), successful, '/', expected, 'succeeded')
               sys.exit(1)
-          if stale:
-              print(f'NOTICE: {len(stale)} study evaluation(s) suspended due to STALE_DATA:', stale)
           "

@@ -6,7 +6,7 @@ evaluate_study() remains a pure, testable function.
 
 Idempotency guarantees:
 - lab_paper_trades: insert ON CONFLICT (trade_key) DO NOTHING
-- lab_paper_holdings: DELETE strategy rows first, then INSERT current open positions
+- lab_paper_holdings: reconcile current open positions by strategy and symbol
 - lab_paper_daily: INSERT ON CONFLICT (study_id, strategy_id, session_date) DO UPDATE SET ...
 - lab_tomorrow_orders: DELETE current PENDING rows for study, then INSERT new ones
 - lab_evaluations: append-only audit record
@@ -36,7 +36,7 @@ def persist_evaluation_result(
 ) -> str:
     """Persist evaluate_study() result to Neon DB. Returns evaluation_id (UUID).
 
-    Raises ValueError if result status is not OK.
+    Incomplete data is audited without changing prior positions, trades, orders or equity.
     """
     from app.lab.models_lab import (
         LabStudy, LabPaperTrade, LabPaperHolding, LabPaperDaily,
@@ -44,7 +44,7 @@ def persist_evaluation_result(
     )
     from app.lab.evaluator import ClosedTrade, OpenPosition
 
-    if result.get("status") not in ("OK", "PARTIAL_STALE"):
+    if result.get("status") not in ("OK", "PARTIAL_STALE", "STALE_DATA"):
         raise ValueError(f"Cannot persist non-OK result: {result}")
 
     evaluation_id = str(uuid.uuid4())
@@ -60,6 +60,30 @@ def persist_evaluation_result(
     open_positions: List[OpenPosition] = result.get("open_positions", [])
     tomorrow_orders: Dict[str, List[Dict]] = result.get("tomorrow_orders", {})
     daily_equity: Dict[str, List[Dict]] = result.get("daily_equity", {})
+
+    # Serialize same-study persistence: scheduler, startup and manual evaluation
+    # can overlap, and reruns must not duplicate rows.
+    study = db.query(LabStudy).filter(LabStudy.id == study_id).with_for_update().first()
+    if result.get("status") in ("PARTIAL_STALE", "STALE_DATA"):
+        db.add(LabEvaluation(
+            id=evaluation_id, study_id=study_id, status=result["status"],
+            started_at=now, completed_at=now, data_through_date=data_through,
+            registry_hash=result.get("registry_hash"), engine_version=result.get("engine_version"),
+            trade_count=0, open_count=len(open_positions), equity_row_count=0,
+            error_detail=json.dumps({"reason": result.get("reason"),
+                                     "stale_symbols": result.get("stale_symbols", []),
+                                     "expected_session_date": result.get("expected_session_date")}),
+        ))
+        db.flush()
+        return evaluation_id
+
+    # Validate complete positions before reconciling persisted holdings.
+    desired = {}
+    for op in open_positions:
+        key = (op.strategy_id, op.symbol)
+        if not op.strategy_id or key in desired or op.qty <= 0:
+            raise ValueError("Invalid or duplicate open position in evaluation result")
+        desired[key] = op
 
     # ── 1. Upsert closed trades (trade_key idempotency) ───────────────────────
     for trade in closed_trades:
@@ -105,27 +129,27 @@ def persist_evaluation_result(
         db.add(rec)
 
     # ── 2. Refresh open holdings (delete+replace per strategy) ───────────────
-    # Group open positions by strategy
-    by_strategy: Dict[str, List[OpenPosition]] = {}
-    for op in open_positions:
-        # Find strategy_id from evaluator context (OpenPosition doesn't store it)
-        # We key by (study_id, strategy_id); strategy_id comes from closed trades or
-        # tomorrow_orders context. For safety, we rebuild from tomorrow_orders keys.
-        pass
-
-    # Actually OpenPosition needs strategy_id — let's check evaluator structure
-    # The evaluator returns them without strategy_id. We need to group by rebuilding.
-    # Since _evaluate_strategy operates per-strategy, we can't group without storing it.
-    # Workaround: delete ALL holdings for the study and re-insert from open_positions.
-    # This is safe because holdings are rebuilt from bars each evaluation.
-    db.query(LabPaperHolding).filter(LabPaperHolding.study_id == study_id).delete()
-
-    for op in open_positions:
-        # OpenPosition doesn't have strategy_id — we need to handle this via the
-        # tomorrow_orders or by looking it up from existing DB records.
-        # Since evaluator doesn't set strategy_id on OpenPosition, we skip for now.
-        # Instead, the evaluator's _evaluate_strategy will be patched to include it.
-        pass
+    existing_holdings = db.query(LabPaperHolding).filter(LabPaperHolding.study_id == study_id).all()
+    for holding in existing_holdings:
+        key = (holding.strategy_id, holding.symbol)
+        position = desired.pop(key, None)
+        if position is None:
+            db.delete(holding)
+            continue
+        holding.qty = position.qty
+        holding.entry_date = position.entry_date
+        holding.entry_price = position.entry_price
+        holding.stop_price = position.stop_price
+        holding.avg_cost = position.entry_price
+        holding.invested_cost = position.entry_price * position.qty
+        holding.unrealized_pnl = position.unrealized_pnl
+    for position in desired.values():
+        db.add(LabPaperHolding(
+            study_id=study_id, strategy_id=position.strategy_id, symbol=position.symbol,
+            qty=position.qty, entry_date=position.entry_date, entry_price=position.entry_price,
+            stop_price=position.stop_price, avg_cost=position.entry_price,
+            invested_cost=position.entry_price * position.qty, unrealized_pnl=position.unrealized_pnl,
+        ))
 
     # ── 3. Upsert daily equity rows ───────────────────────────────────────────
     for strategy_id, daily_rows in daily_equity.items():
@@ -203,11 +227,10 @@ def persist_evaluation_result(
             ))
 
     # ── 5. Update study metadata ──────────────────────────────────────────────
-    study = db.query(LabStudy).filter(LabStudy.id == study_id).first()
     if study:
         study.updated_at = now
-        # Kill switch: once triggered, stays triggered
-        # (evaluator sets it per-strategy; for now we check tomorrow_orders existence)
+        if result.get("kill_switch_triggered"):
+            study.kill_switch_triggered = True
 
     # ── 6. Append audit evaluation record ────────────────────────────────────
     total_closed = len(closed_trades)

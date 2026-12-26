@@ -4,6 +4,7 @@ Loads swing_registry.yaml and synchronizes it into the lab_strategies DB table.
 The DB is never the canonical source; YAML is.
 """
 
+import datetime
 import hashlib
 import json
 import logging
@@ -56,13 +57,20 @@ def sync_registry_to_db(db: Session) -> Dict[str, Any]:
 
         existing = db.query(LabStrategy).filter(LabStrategy.id == sid).first()
         if existing:
-            if existing.config_hash != config_hash:
-                existing.name = s["name"]
-                existing.description = s.get("description", "")
-                existing.enabled = s.get("enabled", True)
+            # YAML is canonical: metadata-only updates must not be skipped simply
+            # because the strategy parameters (and therefore their hash) match.
+            desired = {
+                "name": s["name"],
+                "description": s.get("description", ""),
+                "enabled": s.get("enabled", True),
+                "config_hash": config_hash,
+                "min_history_bars": s.get("min_history_bars", 70),
+            }
+            if any(getattr(existing, key) != value for key, value in desired.items()) or existing.parameters != params:
+                for key, value in desired.items():
+                    setattr(existing, key, value)
                 existing.parameters_json = json.dumps(params)
-                existing.config_hash = config_hash
-                existing.min_history_bars = s.get("min_history_bars", 70)
+                existing.updated_at = datetime.datetime.now(datetime.timezone.utc)
                 db.add(existing)
                 upserted.append(sid)
             else:

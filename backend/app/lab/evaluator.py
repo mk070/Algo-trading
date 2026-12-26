@@ -31,7 +31,7 @@ from app.lab.signals import SIGNAL_FUNCTIONS
 
 logger = logging.getLogger(__name__)
 
-ENGINE_VERSION = "v1.0"
+ENGINE_VERSION = "v1.1"
 SLIPPAGE_PCT = 0.0010   # 10 bps one-way
 MIN_HISTORY_BARS = 220  # bars needed before study start for warm-up
 
@@ -109,6 +109,8 @@ class OpenPosition:
     trade_key: str
     days_held: int = 0
     is_stale_data: bool = False
+    strategy_id: str = ""
+    unrealized_pnl: float = 0.0
 
 
 @dataclass
@@ -161,6 +163,8 @@ def evaluate_study(
     study_strategies = db.query(LabStudyStrategy).filter(LabStudyStrategy.study_id == study_id).all()
     if not study_strategies:
         return {"status": "ERROR", "reason": "No strategies in study"}
+    if len({ss.strategy_id for ss in study_strategies}) != len(study_strategies):
+        return {"status": "ERROR", "reason": "Duplicate strategy IDs in study; paper records cannot distinguish holding-period variants"}
 
     study_start = study.start_date
     capital = study.capital
@@ -170,7 +174,7 @@ def evaluate_study(
 
     # 2. Load bars — use preloaded if provided (e.g. nightly batch), else load from Neon DB
     if preloaded_bars is not None:
-        bars_dict = preloaded_bars
+        bars_dict = dict(preloaded_bars)
         data_through_date = preloaded_data_through_date
     else:
         from app.engine.research_loader import load_research_bars_for_paper
@@ -272,6 +276,40 @@ def evaluate_study(
                     f"Exits will not be checked for these symbols."
                 )
 
+    # Incomplete critical data must not overwrite existing trade/equity/holding rows.
+    # Retain the stored holding snapshot and report the incomplete attempt to the audit log.
+    if stale_symbols:
+        strat_by_id = {ss.strategy_id: ss for ss in study_strategies}
+        held = []
+        for holding in existing_holdings:
+            ss = strat_by_id.get(holding.strategy_id)
+            if ss is None:
+                continue
+            held.append(OpenPosition(
+                symbol=holding.symbol, entry_date=holding.entry_date,
+                entry_price=holding.entry_price, stop_price=holding.stop_price,
+                qty=holding.qty,
+                planned_exit_date=_add_trading_days(holding.entry_date, ss.holding_days, bars_dict),
+                signal_date=holding.entry_date, reason_text="Existing holding; evaluation incomplete",
+                signal_context={}, trade_key=make_trade_key(study_id, ss.strategy_id, ss.config_hash, holding.symbol, holding.entry_date),
+                is_stale_data=holding.symbol in stale_symbols, strategy_id=ss.strategy_id,
+            ))
+        return {
+            "status": "PARTIAL_STALE", "study_id": study_id,
+            "reason": "Incomplete data for critical symbols; existing paper results preserved",
+            "stale_symbols": sorted(stale_symbols),
+            "data_through_date": str(data_through_date) if data_through_date else None,
+            "expected_session_date": str(expected_last_session) if expected_last_session else None,
+            "registry_hash": _compute_registry_hash(study_strategies), "engine_version": ENGINE_VERSION,
+            "closed_trades": [], "open_positions": held, "tomorrow_orders": {}, "daily_equity": {},
+        }
+
+    # A rolling historical window must not silently restart an older study.
+    if not is_test_study:
+        earliest = min((df["date"].min() for df in bars_dict.values() if not df.empty and "date" in df.columns), default=None)
+        if earliest is None or earliest > study_start:
+            return {"status": "ERROR", "reason": "Study start no longer covered by historical bars; cannot safely replay"}
+
     # 3. Registry hash for audit
     registry_hash = _compute_registry_hash(study_strategies)
 
@@ -306,12 +344,14 @@ def evaluate_study(
             db=db,
             stale_symbols=stale_symbols,
         )
+        if not daily:
+            return {"status": "SKIPPED", "study_id": study_id, "reason": f"No completed session to evaluate for strategy {strategy_id}", "data_through_date": str(data_through_date) if data_through_date else None}
         all_closed.extend(closed)
         all_open.extend(open_pos)
         tomorrow_orders_by_strategy[strategy_id] = tomorrow
         daily_equity_by_strategy[strategy_id] = daily
 
-    status = "PARTIAL_STALE" if stale_symbols else "OK"
+    status = "OK"
     return {
         "status": status,
         "study_id": study_id,
@@ -324,6 +364,7 @@ def evaluate_study(
         "open_positions": all_open,
         "tomorrow_orders": tomorrow_orders_by_strategy,
         "daily_equity": daily_equity_by_strategy,
+        "kill_switch_triggered": any(row["drawdown_pct"] >= kill_threshold * 100 for rows in daily_equity_by_strategy.values() for row in rows),
     }
 
 
@@ -348,8 +389,6 @@ def _evaluate_strategy(
     Evaluate one strategy for one study.
     Returns (closed_trades, open_positions, tomorrow_orders, daily_equity_rows).
     """
-    from app.lab.models_lab import LabPaperHolding
-
     signal_fn = SIGNAL_FUNCTIONS.get(strategy_id)
     if not signal_fn:
         logger.warning(f"No signal function for {strategy_id}")
@@ -358,38 +397,11 @@ def _evaluate_strategy(
     atr_mult = float(params.get("stop_atr_mult", 1.5))
     risk_amount = capital * (risk_pct / 100.0)
 
-    # Load existing open holdings from DB (restore state)
-    existing_holdings = (
-        db.query(LabPaperHolding)
-        .filter(
-            LabPaperHolding.study_id == study_id,
-            LabPaperHolding.strategy_id == strategy_id,
-        )
-        .all()
-    )
-
-    # Reconstruct open positions from DB
+    # Rebuild deterministically from the frozen study start. Seeding holdings
+    # from the end of a prior evaluation would produce pre-entry exits and
+    # phantom cash when replaying earlier sessions.
     open_positions: Dict[str, OpenPosition] = {}
-    for h in existing_holdings:
-        # Determine planned_exit_date from days_held tracking
-        entry_date = h.entry_date
-        hd = holding_days
-        planned = _add_trading_days(entry_date, hd, bars_dict)
-        tkey = make_trade_key(study_id, strategy_id, config_hash, h.symbol, entry_date)
-        signal_date = h.entry_date  # approximation if not stored
-        open_positions[h.symbol] = OpenPosition(
-            symbol=h.symbol,
-            entry_date=entry_date,
-            entry_price=h.entry_price,
-            stop_price=h.stop_price,
-            qty=h.qty,
-            planned_exit_date=planned,
-            signal_date=signal_date,
-            reason_text=reason_text_template,
-            signal_context={},
-            trade_key=tkey,
-            days_held=0,
-        )
+    pending_entries: Dict[str, Dict[str, Any]] = {}
 
     # Pre-enrich all bars and compute signals
     enriched_dict: Dict[str, pd.DataFrame] = {}
@@ -416,7 +428,7 @@ def _evaluate_strategy(
     all_dates = sorted(all_dates_set)
 
     # Filter to study window + allow pre-start for existing positions
-    study_dates = [d for d in all_dates if d >= study_start]
+    study_dates = [d for d in all_dates if d >= study_start and (data_through_date is None or d <= data_through_date)]
 
     closed_trades: List[ClosedTrade] = []
     tomorrow_orders: List[Dict] = []
@@ -427,53 +439,8 @@ def _evaluate_strategy(
     peak_equity = capital
     kill_triggered = False
 
-    for today in study_dates:
-        if kill_triggered:
-            break
-
-        syms_today = sorted([
-            sym for sym, df in enriched_dict.items()
-            if _has_date(df, today)
-        ])
-
-        # ── 1. Process exits for open positions ───────────────────────────────
-        to_close: List[Tuple[str, float, Any, str]] = []
-        for sym, pos in list(open_positions.items()):
-            if stale_symbols and sym in stale_symbols:
-                # Per-symbol staleness: do not mark exits as checked on missing session
-                pos.is_stale_data = True
-                continue
-            if sym not in enriched_dict:
-                continue
-            df = enriched_dict[sym]
-            i = _find_date_idx(df, today)
-            if i is None:
-                continue
-
-            pos.days_held += 1
-            bar = df.iloc[i]
-
-            stop = pos.stop_price
-            # Stop-hit check (use previous close as reference for gap)
-            if stop is not None:
-                # Check if gap-through: open < stop
-                open_price = float(bar["open"])
-                if open_price < stop:
-                    # Gap through stop — fill at actual open with sell slippage
-                    fill = open_price * (1 - SLIPPAGE_PCT)
-                    to_close.append((sym, fill, today, "GAP_THROUGH_STOP"))
-                    continue
-                # Normal stop: low touches/breaches stop
-                if float(bar["low"]) <= stop:
-                    fill = max(stop, float(bar["low"])) * (1 - SLIPPAGE_PCT)
-                    to_close.append((sym, fill, today, "STOP_HIT"))
-                    continue
-
-            # Time exit
-            if today >= pos.planned_exit_date:
-                fill = float(bar["open"]) * (1 - SLIPPAGE_PCT)
-                to_close.append((sym, fill, today, "TIME_EXIT"))
-
+    def close_positions(to_close):
+        nonlocal cash, realized_pnl, cumulative_costs
         for sym, exit_price, exit_date, reason in to_close:
             pos = open_positions.pop(sym)
             qty = pos.qty
@@ -485,9 +452,9 @@ def _evaluate_strategy(
             risk_per_share = abs(entry_price - stop) if stop else entry_price * 0.02
             r_mult = net / (risk_per_share * qty) if risk_per_share * qty > 0 else 0.0
 
-            cash += entry_price * qty + net  # simplified: cash += proceeds
+            cash += exit_price * qty - _cost_leg(exit_price * qty, "SELL")
             realized_pnl += net
-            cumulative_costs += costs
+            cumulative_costs += _cost_leg(exit_price * qty, "SELL")
 
             closed_trades.append(ClosedTrade(
                 symbol=sym,
@@ -512,13 +479,104 @@ def _evaluate_strategy(
                 holding_days_target=holding_days,
             ))
 
+    for today in study_dates:
+        if kill_triggered:
+            break
+
+        syms_today = sorted([
+            sym for sym, df in enriched_dict.items()
+            if _has_date(df, today)
+        ])
+
+        # Positions with a scheduled open exit or a gap-through stop are sold
+        # before new open fills; never allow a later intraday low to move a time exit.
+        open_exits = []
+        for sym, pos in list(open_positions.items()):
+            if stale_symbols and sym in stale_symbols:
+                pos.is_stale_data = True
+                continue
+            if sym not in enriched_dict or today < pos.entry_date:
+                continue
+            df = enriched_dict[sym]
+            i = _find_date_idx(df, today)
+            if i is None:
+                continue
+            open_price = float(df.iloc[i]["open"])
+            if pos.stop_price is not None and open_price < pos.stop_price:
+                open_exits.append((sym, open_price * (1 - SLIPPAGE_PCT), today, "GAP_THROUGH_STOP"))
+            elif today >= pos.planned_exit_date:
+                open_exits.append((sym, open_price * (1 - SLIPPAGE_PCT), today, "TIME_EXIT"))
+        close_positions(open_exits)
+
+        # Fill yesterday's queued signals at today's actual open. No future entry
+        # may be counted as a position or marked to market on its signal day.
+        for sym, pending in sorted(list(pending_entries.items())):
+            if pending["entry_date"] != today:
+                continue
+            pending_entries.pop(sym)
+            if sym in open_positions or len(open_positions) >= max_positions:
+                continue
+            df = enriched_dict[sym]
+            i = _find_date_idx(df, today)
+            if i is None:
+                continue
+            entry_price = float(df.iloc[i]["open"]) * (1 + SLIPPAGE_PCT)
+            stop_price = entry_price - atr_mult * pending["atr"] if strategy_id != "S04" else None
+            risk_ps = entry_price - stop_price if stop_price is not None else entry_price * 0.02
+            if entry_price <= 0 or risk_ps <= 0 or (stop_price is not None and stop_price <= 0):
+                continue
+            qty = min(int(risk_amount / risk_ps), int(capital * 0.20 / entry_price), int(max(0.0, cash) / entry_price))
+            while qty > 0 and entry_price * qty + _cost_leg(entry_price * qty, "BUY") > cash:
+                qty -= 1
+            if qty <= 0:
+                continue
+            est_costs = _round_trip_cost(entry_price, entry_price, qty)
+            if est_costs / (risk_ps * qty) > 0.25 or entry_price * qty > cash:
+                continue
+            buy_cost = _cost_leg(entry_price * qty, "BUY")
+            cash -= entry_price * qty + buy_cost
+            cumulative_costs += buy_cost
+            open_positions[sym] = OpenPosition(
+                symbol=sym, entry_date=today, entry_price=entry_price, stop_price=stop_price,
+                qty=qty, planned_exit_date=_add_trading_days(today, holding_days, bars_dict),
+                signal_date=pending["signal_date"], reason_text=pending["reason"],
+                signal_context=pending["ctx"],
+                trade_key=make_trade_key(study_id, strategy_id, config_hash, sym, today),
+                strategy_id=strategy_id,
+            )
+
+        # ── 1. Process exits for open positions ───────────────────────────────
+        to_close: List[Tuple[str, float, Any, str]] = []
+        for sym, pos in list(open_positions.items()):
+            if today < pos.entry_date:
+                continue
+            if stale_symbols and sym in stale_symbols:
+                # Per-symbol staleness: do not mark exits as checked on missing session
+                pos.is_stale_data = True
+                continue
+            if sym not in enriched_dict:
+                continue
+            df = enriched_dict[sym]
+            i = _find_date_idx(df, today)
+            if i is None:
+                continue
+
+            pos.days_held += 1
+            bar = df.iloc[i]
+
+            stop = pos.stop_price
+            if stop is not None and float(bar["low"]) <= stop:
+                fill = max(stop, float(bar["low"])) * (1 - SLIPPAGE_PCT)
+                to_close.append((sym, fill, today, "STOP_HIT"))
+        close_positions(to_close)
+
         # ── 2. Check for new entry signals ────────────────────────────────────
         is_latest_bar = (today == study_dates[-1]) if study_dates else False
 
         for sym in syms_today:
-            if sym in open_positions or (stale_symbols and sym in stale_symbols):
+            if sym in open_positions or sym in pending_entries or (stale_symbols and sym in stale_symbols):
                 continue
-            if len(open_positions) >= max_positions:
+            if len(open_positions) + len(pending_entries) + len(tomorrow_orders) >= max_positions:
                 break
             if sym not in signal_dict or sym not in enriched_dict:
                 continue
@@ -530,7 +588,7 @@ def _evaluate_strategy(
                 continue
 
             # Need next bar to fill — check if next bar exists
-            if i + 1 >= len(df):
+            if i + 1 >= len(df) or (data_through_date is not None and df.iloc[i + 1]["date"] > data_through_date):
                 # This is the latest available bar — signal becomes TomorrowOrder
                 if is_latest_bar or today == study_dates[-1]:
                     curr_bar = df.iloc[i]
@@ -540,8 +598,12 @@ def _evaluate_strategy(
                     est_entry = float(curr_bar["close"]) * (1 + SLIPPAGE_PCT)
                     stop_price = est_entry - atr_mult * atr if strategy_id != "S04" else None
                     risk_ps = est_entry - stop_price if stop_price else est_entry * 0.02
-                    research_qty = max(1, int(risk_amount / risk_ps)) if risk_ps > 0 else 1
-                    practical_qty = max(1, int(17500 * (risk_pct / 100.0) / risk_ps)) if risk_ps > 0 else 1
+                    research_qty = min(int(risk_amount / risk_ps), int(capital * 0.20 / est_entry), int(max(0.0, cash) / est_entry)) if risk_ps > 0 and est_entry > 0 else 0
+                    while research_qty > 0 and est_entry * research_qty + _cost_leg(est_entry * research_qty, "BUY") > cash:
+                        research_qty -= 1
+                    if research_qty <= 0:
+                        continue
+                    practical_qty = min(int(17500 * (risk_pct / 100.0) / risk_ps), int(17500 / est_entry)) if risk_ps > 0 else 0
 
                     # Build signal context
                     ctx = _build_signal_context(strategy_id, params, curr_bar)
@@ -577,47 +639,12 @@ def _evaluate_strategy(
             if next_date < study_start:
                 continue
 
-            entry_price = float(next_bar["open"]) * (1 + SLIPPAGE_PCT)
-
             curr_bar = df.iloc[i]
-            atr = float(curr_bar.get("atr14", curr_bar["close"] * 0.02)) or curr_bar["close"] * 0.02
-            if pd.isna(atr) or atr <= 0:
-                atr = curr_bar["close"] * 0.02
-            stop_price = entry_price - atr_mult * atr if strategy_id != "S04" else None
-
-            risk_ps = entry_price - stop_price if stop_price else entry_price * 0.02
-            if risk_ps <= 0:
-                continue
-
-            qty = max(1, int(risk_amount / risk_ps))
-            # Cap at 20% capital
-            if qty * entry_price > capital * 0.20:
-                qty = max(1, int(capital * 0.20 / entry_price))
-
-            # Cost gate
-            est_costs = _round_trip_cost(entry_price, entry_price, qty)
-            if est_costs / (risk_ps * qty) > 0.25:
-                continue
-
-            cash -= entry_price * qty
-            planned_exit = _add_trading_days(next_date, holding_days, bars_dict)
-            tkey = make_trade_key(study_id, strategy_id, config_hash, sym, next_date)
-            ctx = _build_signal_context(strategy_id, params, curr_bar)
-            reason = build_reason_text(strategy_id, params)
-
-            open_positions[sym] = OpenPosition(
-                symbol=sym,
-                entry_date=next_date,
-                entry_price=entry_price,
-                stop_price=stop_price,
-                qty=qty,
-                planned_exit_date=planned_exit,
-                signal_date=today,
-                reason_text=reason,
-                signal_context=ctx,
-                trade_key=tkey,
-                days_held=0,
-            )
+            atr = curr_bar.get("atr14", curr_bar["close"] * 0.02)
+            atr = float(atr) if atr is not None and pd.notna(atr) and float(atr) > 0 else float(curr_bar["close"]) * 0.02
+            pending_entries[sym] = {"entry_date": next_date, "signal_date": today, "atr": atr,
+                                    "ctx": _build_signal_context(strategy_id, params, curr_bar),
+                                    "reason": build_reason_text(strategy_id, params)}
 
         # ── 3. Daily equity snapshot ───────────────────────────────────────────
         invested = 0.0
@@ -630,8 +657,9 @@ def _evaluate_strategy(
                     last_close = float(df.iloc[i]["close"])
                     pos_val = last_close * pos.qty
                     invested += pos.entry_price * pos.qty
-                    unrealized += (last_close - pos.entry_price) * pos.qty - \
-                                  _round_trip_cost(pos.entry_price, last_close, pos.qty)
+                    pos.unrealized_pnl = (last_close - pos.entry_price) * pos.qty - _round_trip_cost(pos.entry_price, last_close, pos.qty)
+                    # Buy cost was paid in cash at entry; count only estimated sell cost in equity.
+                    unrealized += (last_close - pos.entry_price) * pos.qty - _cost_leg(last_close * pos.qty, "SELL")
 
         total_equity = cash + sum(pos.entry_price * pos.qty for pos in open_positions.values()) + unrealized
         if total_equity > peak_equity:
@@ -642,6 +670,8 @@ def _evaluate_strategy(
         # Kill switch check
         if drawdown >= kill_threshold * 100:
             kill_triggered = True
+            tomorrow_orders.clear()
+            pending_entries.clear()
             logger.warning(f"[Lab] Kill switch triggered for study {study_id} strategy {strategy_id}: drawdown {drawdown:.1f}%")
 
         daily_equity.append({
@@ -656,7 +686,7 @@ def _evaluate_strategy(
             "realized_pnl": round(realized_pnl, 2),
             "unrealized_pnl": round(unrealized, 2),
             "open_positions": len(open_positions),
-            "trades_today": len(to_close),
+            "trades_today": len(open_exits) + len(to_close),
             "cumulative_costs": round(cumulative_costs, 2),
         })
 

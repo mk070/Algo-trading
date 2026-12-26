@@ -20,7 +20,7 @@ import {
   X,
   Filter,
 } from 'lucide-react';
-import { API_BASE } from '../api/client';
+import { API_BASE, apiFetch } from '../api/client';
 
 export interface CriterionItem {
   id: string;
@@ -260,7 +260,7 @@ export const FundamentalReport: React.FC<Props> = ({ symbol, market }) => {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch(`${API_BASE}/fundamentals/${encodeURIComponent(symbol)}?market=${market}`);
+      const res = await apiFetch(`${API_BASE}/fundamentals/${encodeURIComponent(symbol)}?market=${market}`);
       if (!res.ok) {
         const txt = await res.text();
         throw new Error(txt.slice(0, 120));

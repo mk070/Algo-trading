@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight,
   CircleDot, FlaskConical, LayoutList, Loader2, Play, RefreshCw, Send, Trophy, XCircle,
@@ -22,7 +22,7 @@ interface LabRun {
   id: string;
   strategy_id: string;
   holding_days: number;
-  status: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED';
+  status: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED' | 'INTERRUPTED';
   progress_pct: number;
   submitted_at: string | null;
   completed_at: string | null;
@@ -115,7 +115,7 @@ const fmtINR = (v: number | null | undefined) =>
 function statusColor(s: string) {
   if (s === 'DONE') return 'text-emerald-400';
   if (s === 'RUNNING') return 'text-amber-400';
-  if (s === 'FAILED') return 'text-red-400';
+  if (s === 'FAILED' || s === 'INTERRUPTED') return 'text-red-400';
   return 'text-slate-400';
 }
 
@@ -131,7 +131,7 @@ const DisclaimerBanner: React.FC = () => (
     <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
     <span>
       <strong>Survivorship Bias Warning:</strong> Backtest on current Nifty stocks may contain survivorship bias —
-      delisted or failed companies are excluded from historical data. Rankings screen ideas only;
+      delisted or failed companies are excluded from historical data. The historical sample gate is not an out-of-sample validation. Rankings screen ideas only;
       forward paper results provide prospective evidence.
     </span>
   </div>
@@ -152,9 +152,9 @@ const BacktestTab: React.FC = () => {
   const [maxPos, setMaxPos] = useState(DEFAULT_MAX_POS);
   const [runningAll, setRunningAll] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setError(null);
     try {
       const [strats, runsData, resData] = await Promise.all([
@@ -167,22 +167,29 @@ const BacktestTab: React.FC = () => {
       setResults(resData);
     } catch (e: any) {
       setError(e.message || 'Failed to load');
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
-  // Poll while any run is pending/running
+  // Depend on the boolean state, not the runs array. Each poll replaces the
+  // array; clearing the previous interval without resetting its ref stopped polling.
+  const hasActiveRuns = runs.some(r => r.status === 'PENDING' || r.status === 'RUNNING');
   useEffect(() => {
-    const hasActive = runs.some(r => r.status === 'PENDING' || r.status === 'RUNNING');
-    if (hasActive && !pollRef.current) {
-      pollRef.current = setInterval(load, 3000);
-    } else if (!hasActive && pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-    return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [runs, load]);
+    if (!hasActiveRuns) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      await load();
+      if (active) timer = setTimeout(tick, 3000);
+    };
+    timer = setTimeout(tick, 3000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [hasActiveRuns, load]);
+
+  const validSettings = Number.isFinite(capital) && capital >= 1000 && Number.isFinite(riskPct) && riskPct >= 0.1 && riskPct <= 5 && Number.isInteger(maxPos) && maxPos >= 1 && maxPos <= 20;
 
   const syncRegistry = async () => {
     setSyncing(true);
@@ -231,7 +238,9 @@ const BacktestTab: React.FC = () => {
   // Map result by strategy+holding
   const resultMap: Record<string, LabResult> = {};
   for (const r of results) {
-    resultMap[`${r.strategy_id}-${r.holding_days}`] = r;
+    const key = `${r.strategy_id}-${r.holding_days}`;
+    const current = resultMap[key];
+    if (!current || String(r.created_at || '') > String(current.created_at || '') || (r.created_at === current.created_at && r.id > current.id)) resultMap[key] = r;
   }
   const runMap: Record<string, LabRun> = {};
   for (const r of runs) {
@@ -291,7 +300,7 @@ const BacktestTab: React.FC = () => {
           <button onClick={syncRegistry} disabled={syncing} className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-sm">
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} /> Sync Registry
           </button>
-          <button onClick={runAll} disabled={runningAll || strategies.length === 0} className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
+          <button onClick={runAll} disabled={runningAll || !validSettings || selectedHolding.length === 0 || !strategies.some(s => s.enabled)} className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
             {runningAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
             Run All
           </button>
@@ -300,6 +309,9 @@ const BacktestTab: React.FC = () => {
 
       {error && <div className="px-4 py-3 rounded-lg bg-red-950/40 border border-red-800/40 text-red-300 text-sm">{error}</div>}
       {loading && strategies.length === 0 && <div className="text-center text-slate-400 py-8"><Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" /> Loading strategies…</div>}
+
+      {!validSettings && <p className="text-sm text-amber-300">Capital must be at least 1,000; risk must be 0.1%-5%; max positions must be a whole number from 1-20.</p>}
+      {!loading && !error && strategies.length === 0 && <p className="text-sm text-slate-400">No registered strategies. Use Sync Registry to load the configured research strategies.</p>}
 
       {/* Strategy grid */}
       <div className="space-y-2">
@@ -321,12 +333,15 @@ const BacktestTab: React.FC = () => {
                     <div key={hd} className="flex flex-col items-center gap-1">
                       <button
                         onClick={() => runStrategy(s.id, hd)}
-                        disabled={!!isRunning || runningId === key}
+                        data-testid={`run-${key}`}
+                        disabled={!s.enabled || !validSettings || !!isRunning || runningId === key}
                         className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium transition-colors ${isRunning ? 'bg-amber-900/50 text-amber-300' : 'bg-slate-700 hover:bg-slate-600 text-white'}`}
                       >
                         {isRunning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
                         {hd}d
                       </button>
+                      {run && <div data-testid={`run-status-${key}`} className={`text-[10px] ${statusColor(run.status)}`} title={run.error_message || undefined}>{run.status}{isRunning ? ` ${run.progress_pct}%` : ''}</div>}
+                      {run?.error_message && (run.status === 'FAILED' || run.status === 'INTERRUPTED') && <p className="text-[10px] text-red-300 max-w-52 break-words">{run.error_message}</p>}
                       {res && (
                         <div className="text-center">
                           <div className={`text-[10px] font-medium ${(res.expectancy_r || 0) > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
@@ -392,9 +407,12 @@ const RankTab: React.FC = () => {
       setRanked(data.ranked || []);
       setDisclaimer(data.disclaimer || '');
       // Auto-select top-5
-      const autoIds = new Set(
-        data.ranked.filter(r => r.auto_selected).map(r => `${r.strategy_id}-${r.holding_days}`)
-      );
+      const best = new Map<string, RankedResult>();
+      for (const r of (data.ranked || []).filter(r => r.auto_selected && r.sample_ok)) {
+        const current = best.get(r.strategy_id);
+        if (!current || (r.median_net_expectancy ?? r.expectancy_r ?? -Infinity) > (current.median_net_expectancy ?? current.expectancy_r ?? -Infinity)) best.set(r.strategy_id, r);
+      }
+      const autoIds = new Set([...best.values()].slice(0, 5).map(r => `${r.strategy_id}-${r.holding_days}`));
       setSelected(autoIds);
     } catch (e: any) {
       setError(e.message);
@@ -409,7 +427,13 @@ const RankTab: React.FC = () => {
     setSelected(prev => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
-      else if (next.size < 5) next.add(key);
+      else {
+        // Paper records are keyed by strategy ID: do not select two holding
+        // horizons of the same strategy for the same study.
+        const sid = key.split('-')[0];
+        for (const existing of next) if (existing.split('-')[0] === sid) next.delete(existing);
+        if (next.size < 5) next.add(key);
+      }
       return next;
     });
   };
@@ -588,6 +612,7 @@ const PaperTab: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [plan, setPlan] = useState<any[]>([]);
   const [planLoading, setPlanLoading] = useState(false);
+  const [refreshDetail, setRefreshDetail] = useState(0);
 
   const loadStudies = useCallback(async () => {
     setLoading(true);
@@ -595,30 +620,33 @@ const PaperTab: React.FC = () => {
     try {
       const data = await fetchJson<StudySummary[]>(`${API_BASE}/lab/study`);
       setStudies(data);
-      if (data.length > 0 && !selectedStudyId) setSelectedStudyId(data[0].id);
+      setSelectedStudyId(current => data.some(study => study.id === current) ? current : (data[0]?.id || null));
     } catch (e: any) {
       setError(e.message);
     } finally {
       setLoading(false);
     }
-  }, [selectedStudyId]);
+  }, []);
 
-  useEffect(() => { loadStudies(); }, []);
+  useEffect(() => { loadStudies(); }, [loadStudies]);
 
   useEffect(() => {
-    if (!selectedStudyId) return;
+    setStudyDetail(null);
+    if (!selectedStudyId) { setDetailLoading(false); return; }
+    const controller = new AbortController();
     setDetailLoading(true);
-    fetchJson<StudyDetail>(`${API_BASE}/lab/study/${selectedStudyId}`)
-      .then(setStudyDetail)
-      .catch(e => setError(e.message))
-      .finally(() => setDetailLoading(false));
-  }, [selectedStudyId]);
+    fetchJson<StudyDetail>(`${API_BASE}/lab/study/${selectedStudyId}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setStudyDetail(value); })
+      .catch(e => { if (!controller.signal.aborted) setError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setDetailLoading(false); });
+    return () => controller.abort();
+  }, [selectedStudyId, refreshDetail]);
 
   useEffect(() => {
     setPlanLoading(true);
     fetchJson<{ items: any[] }>(`${API_BASE}/lab/plan`)
       .then(d => setPlan(d.items || []))
-      .catch(() => {})
+      .catch(e => setError(e.message || 'Could not load the manual plan'))
       .finally(() => setPlanLoading(false));
   }, []);
 
@@ -653,6 +681,7 @@ const PaperTab: React.FC = () => {
       <DisclaimerBanner />
       {error && <div className="px-4 py-3 rounded-lg bg-red-950/40 border border-red-800/40 text-red-300 text-sm">{error}</div>}
 
+      <div className="flex justify-end"><button type="button" onClick={() => { void loadStudies(); setRefreshDetail(n => n + 1); }} className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-sm text-slate-200"><RefreshCw className="w-3.5 h-3.5" /> Refresh paper status</button></div>
       {/* Study selector */}
       {studies.length === 0 ? (
         <div className="text-center py-10 text-slate-400 space-y-2">
@@ -687,7 +716,7 @@ const PaperTab: React.FC = () => {
                   <div>
                     <strong>Stale Market Data Notice:</strong> Market data is through{' '}
                     <span className="font-mono font-bold text-white">{studyDetail.staleness.last_data_date || 'N/A'}</span>{' '}
-                    ({studyDetail.staleness.missed_sessions} missed trading session{studyDetail.staleness.missed_sessions !== 1 ? 's' : ''}). Forward paper evaluation is suspended until market bars are refreshed.
+                    ({studyDetail.staleness.missed_sessions < 0 ? 'no successful evaluation yet' : `${studyDetail.staleness.missed_sessions} missed trading session${studyDetail.staleness.missed_sessions !== 1 ? 's' : ''}`}). Forward paper evaluation is suspended until market bars are refreshed.
                   </div>
                 </div>
               )}

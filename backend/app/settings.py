@@ -10,10 +10,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 CONFIG_DIR = BASE_DIR / "config"
 DATA_DIR = BASE_DIR / "data"
 
-# Ensure local .env file overrides any stale environment variables in running shell sessions
+# Explicit process environment wins over local defaults. Tests never load the
+# user's real .env, even if it enables schedulers or contains live credentials.
 env_file_path = BASE_DIR / ".env"
-if env_file_path.exists():
-    dotenv.load_dotenv(str(env_file_path), override=True)
+_is_test_environment = os.getenv("ENV", "").strip().lower() == "test"
+if env_file_path.exists() and not _is_test_environment:
+    dotenv.load_dotenv(str(env_file_path), override=False)
 
 
 class MarketConfig(BaseModel):
@@ -291,7 +293,7 @@ class AppSettings(BaseSettings):
     fundamentals_config: Dict[str, Any] = Field(default_factory=dict)
 
     model_config = SettingsConfigDict(
-        env_file=str(BASE_DIR / ".env"),
+        env_file=None if _is_test_environment else str(env_file_path),
         env_file_encoding="utf-8",
         extra="ignore",
     )

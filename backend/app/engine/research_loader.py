@@ -115,39 +115,39 @@ PAPER_CACHE_TTL_SECONDS = 600  # 10 minutes
 
 
 def get_indian_paper_universe_symbols() -> List[str]:
-    """Returns canonical list of Indian symbols for forward paper evaluation.
+    """Return the snapshot's Indian equities, using positive market membership.
 
-    Reads symbols from research snapshot manifest if available, fallback to liquid universe.
+    A hard-coded US ticker blacklist missed SPY/^GSPC and index benchmarks.
+    Preserve manifest membership while intersecting with the configured NSE equity universe.
     """
+    import csv
+    import json
+    indian_symbols = set()
+    universe_path = DATA_DIR / "universe" / "research_universe_v1.csv"
+    if universe_path.exists():
+        with universe_path.open(encoding="utf-8-sig", newline="") as f:
+            indian_symbols.update(
+                row["symbol"] for row in csv.DictReader(f)
+                if row.get("market", "").upper() == "IN" and row.get("instrument_type", "EQUITY") == "EQUITY"
+            )
+    # The preregistered CSV is the frozen universe, not a union with the
+    # application's broader, changing scanner universe.
+    if not indian_symbols:
+        try:
+            from app.engine.universe import universe_manager
+            indian_symbols.update(s.symbol for s in universe_manager.load_universe("IN") if s.market == "IN")
+        except Exception as e:
+            logger.warning("[paper_loader] Could not load NSE universe: %s", type(e).__name__)
     manifest_path = DATA_DIR / "research" / "research_snapshot_manifest.json"
     if manifest_path.exists():
         try:
-            import json
-            with open(manifest_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            # Manifest contains both US and IN; filter out obvious US symbols
-            us_known = {
-                "AAPL", "ABBV", "AMD", "AMZN", "AVGO", "BLDR", "BRK.B", "COST",
-                "CRM", "CVX", "DECK", "ELF", "FIX", "FND", "GOOGL", "HD", "HUBB",
-                "IBKR", "ISRG", "LLY", "META", "MSFT", "NVDA", "NVO", "ORCL", "PANW",
-                "PLTR", "PWR", "SMCI", "TSLA", "V", "VRT", "WMT", "BSE:SENSEX"
-            }
-            symbols = [s for s in data.get("symbols", []) if s not in us_known]
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            symbols = indian_symbols.intersection(data.get("symbols", []))
             if symbols:
                 return sorted(symbols)
         except Exception as e:
-            logger.warning(f"[paper_loader] Failed to read manifest symbols: {e}")
-
-    # Fallback to liquid Indian equities
-    try:
-        from app.engine.universe import universe_manager
-        univ = universe_manager.load_universe("IN")
-        if univ:
-            return sorted([s.symbol for s in univ[:100]])
-    except Exception:
-        pass
-
-    return []
+            logger.warning("[paper_loader] Failed reading snapshot manifest: %s", type(e).__name__)
+    return sorted(indian_symbols)[:100]
 
 
 def load_research_bars_for_paper(
@@ -171,21 +171,27 @@ def load_research_bars_for_paper(
     global _paper_bars_cache
     now = datetime.datetime.now(datetime.timezone.utc)
 
+    # Only cache the default full-universe request. Targeted reloads must not
+    # replace the shared full-universe cache or return an unrelated symbol set.
+    cacheable = symbols is None and min_history_bars == 220 and max_sessions == 400
     # 1. Check in-process cache
-    if not force_refresh and _paper_bars_cache["cached_at"] is not None:
+    if cacheable and not force_refresh and _paper_bars_cache["cached_at"] is not None:
         age = (now - _paper_bars_cache["cached_at"]).total_seconds()
         if age < PAPER_CACHE_TTL_SECONDS and _paper_bars_cache["bars_dict"]:
             logger.debug(f"[paper_loader] Using in-process cache ({age:.0f}s old)")
-            return _paper_bars_cache["bars_dict"], _paper_bars_cache["data_through_date"]
+            return dict(_paper_bars_cache["bars_dict"]), _paper_bars_cache["data_through_date"]
 
     bars_dict: Dict[str, pd.DataFrame] = {}
     data_through_date: Optional[datetime.date] = None
 
-    target_symbols = symbols or get_indian_paper_universe_symbols()
+    target_symbols = symbols if symbols is not None else get_indian_paper_universe_symbols()
+    if not target_symbols:
+        return {}, None
 
     # Calculate min_date for ~400 trading sessions (approx 600 calendar days)
-    today = datetime.date.today()
-    min_date = today - datetime.timedelta(days=int(max_sessions * 1.5))
+    from app.engine.calendars import get_last_completed_trading_session
+    end_date = get_last_completed_trading_session("IN")
+    min_date = end_date - datetime.timedelta(days=int(max_sessions * 1.5))
 
     _db = db
     _owns_ctx = False
@@ -218,6 +224,8 @@ def load_research_bars_for_paper(
                 .filter(
                     Instrument.market == "IN",
                     DailyBar.date >= min_date,
+                    DailyBar.date <= end_date,
+                    DailyBar.source.notin_(["synthetic_fixture", "mock", "synthetic_fallback"]),
                 )
             )
             if target_symbols:
@@ -238,7 +246,6 @@ def load_research_bars_for_paper(
                 return {}, None
 
             result_dict: Dict[str, list] = {}
-            max_d: Optional[datetime.date] = None
 
             for r in rows:
                 row_dict = {
@@ -250,8 +257,6 @@ def load_research_bars_for_paper(
                     "volume": float(r.volume or 0),
                 }
                 result_dict.setdefault(r.symbol, []).append(row_dict)
-                if r.date and (max_d is None or r.date > max_d):
-                    max_d = r.date
 
             out: Dict[str, pd.DataFrame] = {}
             for sym, items in result_dict.items():
@@ -261,10 +266,13 @@ def load_research_bars_for_paper(
                 if len(df) >= min_history_bars:
                     out[sym] = df
 
+            # Only retained, evaluation-eligible bars may certify freshness.
+            max_d = max((df["date"].max() for df in out.values()), default=None)
             return out, max_d
 
         except Exception as e:
-            logger.warning(f"[paper_loader] Neon SQL query failed: {e}")
+            logger.warning("[paper_loader] Neon SQL query failed: %s", type(e).__name__)
+            session.rollback()
             return {}, None
 
     if _db is not None:
@@ -288,6 +296,9 @@ def load_research_bars_for_paper(
                     raw["date"] = pd.to_datetime(raw["date"]).dt.date
                 if target_symbols:
                     raw = raw[raw["symbol"].isin(target_symbols)]
+                raw = raw[(raw["date"] >= min_date) & (raw["date"] <= end_date)]
+                if "source" in raw.columns:
+                    raw = raw[~raw["source"].isin(["synthetic_fixture", "mock", "synthetic_fallback"])]
                 for sym, grp in raw.groupby("symbol"):
                     df = grp.sort_values("date").reset_index(drop=True)
                     if len(df) >= min_history_bars:
@@ -300,7 +311,7 @@ def load_research_bars_for_paper(
                 logger.error(f"[paper_loader] Parquet fallback also failed: {e}")
 
     # Update cache
-    if bars_dict:
+    if cacheable and bars_dict:
         _paper_bars_cache = {
             "cached_at": now,
             "bars_dict": bars_dict,
@@ -312,21 +323,9 @@ def load_research_bars_for_paper(
 
 
 def get_paper_data_staleness(data_through_date: Optional[datetime.date]) -> int:
-    """Return number of NSE trading sessions missed since data_through_date.
-
-    Uses calendar weekday approximation (Mon–Fri). Public holidays are not modeled.
-    Returns 0 if data is current, -1 if data_through_date is None.
-    """
+    """Return missed completed NSE sessions; -1 when no data exists."""
     if data_through_date is None:
         return -1
-    today = datetime.date.today()
-    if data_through_date >= today:
-        return 0
-    # Count weekdays between data_through_date and yesterday (inclusive)
-    missed = 0
-    cur = data_through_date + datetime.timedelta(days=1)
-    while cur < today:
-        if cur.weekday() < 5:  # Mon–Fri
-            missed += 1
-        cur += datetime.timedelta(days=1)
-    return missed
+    from app.engine.calendars import get_last_completed_trading_session, get_expected_trading_days
+    last_session = get_last_completed_trading_session("IN")
+    return len(get_expected_trading_days("IN", data_through_date + datetime.timedelta(days=1), last_session))

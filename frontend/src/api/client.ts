@@ -1,27 +1,42 @@
 import { BacktestMetrics, JournalEntry, OpportunityDossier, Position, Signal, TradePlan } from '../types';
 
-const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/+$/, '');
-export const API_BASE = (configuredApiBase && !configuredApiBase.includes('127.0.0.1') && !configuredApiBase.includes('localhost'))
-  ? `${configuredApiBase.endsWith('/api') ? configuredApiBase.slice(0, -4) : configuredApiBase}/api`
-  : (import.meta.env.PROD ? 'https://algo-trading-g9j5.onrender.com/api' : (configuredApiBase ? `${configuredApiBase}/api` : 'http://127.0.0.1:8000/api'));
+export const isLoopbackHost = (hostname: string) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname.toLowerCase());
 
-export async function fetchJson<T = any>(url: string, init?: RequestInit): Promise<T> {
-  // Deliberately session-only: production API credentials must not be compiled
-  // into Vite output or persisted beyond an active browser session.
+export function resolveApiBase(configured: string | undefined, production: boolean, hostname: string): string {
+  // A production build served by the local FastAPI SPA must use its own API,
+  // not a remote URL baked into the hosted build. Vite/Vercel proxy /api when
+  // no explicit base is configured.
+  const base = configured?.trim().replace(/\/+$/, '') || '';
+  const standardLocalBackend = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]):8000(?:\/api)?$/i.test(base);
+  if (isLoopbackHost(hostname) && (production || standardLocalBackend)) return '/api';
+  return base.endsWith('/api') ? base : `${base}/api`;
+}
+
+export const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL, import.meta.env.PROD, window.location.hostname);
+
+export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  // Deliberately session-only: credentials must not be compiled into Vite output.
   const token = sessionStorage.getItem('algo_trading_api_token');
   const headers = new Headers(init?.headers);
   if (token) headers.set('Authorization', `Bearer ${token}`);
   const res = await fetch(url, { ...init, headers });
+  // A delayed 401 from an earlier session must not clear a newly entered token.
+  if (res.status === 401 && token === sessionStorage.getItem('algo_trading_api_token')) {
+    sessionStorage.removeItem('algo_trading_api_token');
+    window.dispatchEvent(new Event('algo_auth_required'));
+  }
+  return res;
+}
+
+export async function fetchJson<T = any>(url: string, init?: RequestInit): Promise<T> {
+  const res = await apiFetch(url, init);
   if (!res.ok) {
-    if (res.status === 401) {
-      sessionStorage.removeItem('algo_trading_api_token');
-      window.dispatchEvent(new Event('algo_auth_required'));
-    }
     const text = await res.text();
     let detail = '';
     try {
       const parsed = JSON.parse(text);
-      detail = parsed.detail || parsed.message || `Server returned ${res.status}`;
+      const rawDetail = parsed.detail || parsed.message || `Server returned ${res.status}`;
+      detail = typeof rawDetail === 'string' ? rawDetail : JSON.stringify(rawDetail);
     } catch {
       if (text.includes('<!DOCTYPE') || text.includes('<html') || text.includes('The page could not be found')) {
         detail = `Backend API unreachable (${res.status} Not Found at ${url}). If hosted on Vercel, please set VITE_API_BASE_URL to your active FastAPI backend server.`;
@@ -271,7 +286,7 @@ export const apiClient = {
       if (symbol) params.append('symbol', symbol);
       if (days) params.append('days', days.toString());
       if (market) params.append('market', market);
-      const res = await fetch(`${API_BASE}/news?${params.toString()}`);
+      const res = await apiFetch(`${API_BASE}/news?${params.toString()}`);
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data) ? data : [];
@@ -282,9 +297,10 @@ export const apiClient = {
 
   async refreshNews(market: string = 'IN') {
     try {
-      const res = await fetch(`${API_BASE}/news/refresh?market=${market}`, {
+      const res = await apiFetch(`${API_BASE}/news/refresh?market=${market}`, {
         method: 'POST',
       });
+      if (!res.ok) throw new Error(`News refresh failed (${res.status})`);
       return await res.json();
     } catch (e) {
       console.error('Error refreshing news:', e);
@@ -294,7 +310,7 @@ export const apiClient = {
 
   async getNewsSourcesHealth() {
     try {
-      const res = await fetch(`${API_BASE}/news/sources/health`);
+      const res = await apiFetch(`${API_BASE}/news/sources/health`);
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data) ? data : [];
@@ -305,7 +321,7 @@ export const apiClient = {
 
   async getMacroCalendar() {
     try {
-      const res = await fetch(`${API_BASE}/news/macro`);
+      const res = await apiFetch(`${API_BASE}/news/macro`);
       if (!res.ok) return null;
       return await res.json();
     } catch {
@@ -315,7 +331,7 @@ export const apiClient = {
 
   async getCoverageGaps() {
     try {
-      const res = await fetch(`${API_BASE}/news/coverage-gaps`);
+      const res = await apiFetch(`${API_BASE}/news/coverage-gaps`);
       if (!res.ok) return [];
       const data = await res.json();
       return Array.isArray(data) ? data : [];
@@ -394,7 +410,8 @@ export const apiClient = {
   },
 
   async exportUniverseCoverageCsv(market: string = 'IN') {
-    const res = await fetch(`${API_BASE}/universe/coverage/export-csv?market=${market}`);
+    const res = await apiFetch(`${API_BASE}/universe/coverage/export-csv?market=${market}`);
+    if (!res.ok) throw new Error(`CSV export failed (${res.status})`);
     return res.blob();
   },
 

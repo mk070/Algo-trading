@@ -3,13 +3,15 @@ import gzip
 import json
 import logging
 import time
+import threading
 from typing import Dict, List, Optional
 from urllib.parse import quote as url_quote
 
 import pandas as pd
 import requests
 
-from app.providers.base import ProviderHealth, Quote, validate_candle_data
+from app.providers.base import ProviderHealth, Quote, as_utc_timestamp, classify_quote_freshness, validate_candle_data
+from app.providers.request_layer import ProviderRateLimitError, rate_limit_delay
 from app.settings import DATA_DIR, settings
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,8 @@ class UpstoxProvider:
         self.instrument_map: Dict[str, str] = {}  # CLEAN_SYMBOL -> NSE_EQ|ISIN
         self.cache_dir = DATA_DIR / "cache" / "upstox"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._instrument_refresh_lock = threading.Lock()
+        self._next_instrument_retry = 0.0
         self._load_cached_instruments()
 
     def is_configured(self) -> bool:
@@ -81,6 +85,12 @@ class UpstoxProvider:
             logger.warning(f"Failed to load cached Upstox instruments: {e}")
 
     def _ensure_instruments(self) -> None:
+        with self._instrument_refresh_lock:
+            self._refresh_instruments_if_needed()
+
+    def _refresh_instruments_if_needed(self) -> None:
+        if time.monotonic() < self._next_instrument_retry:
+            return
         if self.instrument_map:
             cache_file = self.cache_dir / "nse_instruments.json"
             if not cache_file.exists():
@@ -89,6 +99,8 @@ class UpstoxProvider:
             if age_hours < 24.0:
                 return
 
+        # Failed downloads must not block every symbol/quote for another 20 seconds.
+        self._next_instrument_retry = time.monotonic() + 60.0
         try:
             resp = requests.get(UPSTOX_NSE_INSTRUMENTS_URL, timeout=20)
             resp.raise_for_status()
@@ -127,30 +139,15 @@ class UpstoxProvider:
         clean = self._clean_symbol(symbol)
         if clean in INDEX_INSTRUMENT_MAP:
             return INDEX_INSTRUMENT_MAP[clean]
+        if symbol.upper().startswith("BSE:") or symbol.upper().endswith(".BO"):
+            return None
         if not self.instrument_map:
             self._ensure_instruments()
         return self.instrument_map.get(clean)
 
     @staticmethod
-    def _parse_exchange_ts(raw_ts: object, fallback: datetime.datetime) -> datetime.datetime:
-        if not raw_ts:
-            return fallback
-        try:
-            if isinstance(raw_ts, (int, float)):
-                # Upstox timestamps may be in ms or seconds
-                sec = raw_ts / 1000.0 if raw_ts > 1e12 else float(raw_ts)
-                return datetime.datetime.fromtimestamp(sec, tz=datetime.timezone.utc)
-            if isinstance(raw_ts, str):
-                s = raw_ts.strip()
-                if s.isdigit():
-                    val = int(s)
-                    sec = val / 1000.0 if val > 1e12 else float(val)
-                    return datetime.datetime.fromtimestamp(sec, tz=datetime.timezone.utc)
-                dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
-                return dt.astimezone(datetime.timezone.utc) if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
-        except Exception:
-            pass
-        return fallback
+    def _parse_exchange_ts(raw_ts: object) -> Optional[datetime.datetime]:
+        return as_utc_timestamp(raw_ts)
 
     def quotes(self, symbols: List[str], market: str = "IN") -> Dict[str, Quote]:
         quotes_dict: Dict[str, Quote] = {}
@@ -184,6 +181,9 @@ class UpstoxProvider:
                 payload = resp.json()
                 data = payload.get("data") or {}
             except Exception as e:
+                retry_after = rate_limit_delay(e)
+                if retry_after is not None:
+                    raise ProviderRateLimitError(retry_after) from e
                 logger.warning(f"Upstox quotes batch failed: {e}")
                 continue
 
@@ -217,10 +217,11 @@ class UpstoxProvider:
                 bid = float(buys[0]["price"]) if buys and buys[0].get("price") is not None else None
                 ask = float(sells[0]["price"]) if sells and sells[0].get("price") is not None else None
 
-                ex_ts = self._parse_exchange_ts(
-                    item.get("last_trade_time") or item.get("timestamp"),
-                    now,
-                )
+                # A response arrival time is not a trade timestamp. Unknown time
+                # must remain display-only even if the API itself is real-time.
+                now = datetime.datetime.now(datetime.timezone.utc)
+                ex_ts = self._parse_exchange_ts(item.get("last_trade_time") or item.get("timestamp"))
+                freshness = classify_quote_freshness(ex_ts, now, realtime=True)
 
                 for orig_sym in key_to_originals.get(ikey, []):
                     clean_sym = self._clean_symbol(orig_sym)
@@ -229,8 +230,9 @@ class UpstoxProvider:
                         market="IN",
                         price=last_price,
                         provider=self.name,
-                        exchange_ts=ex_ts,
+                        exchange_ts=ex_ts or now,
                         received_ts=now,
+                        freshness=freshness,
                         realtime=True,
                         day_volume=float(item.get("volume") or 0.0),
                         open=float(ohlc.get("open") or last_price),
@@ -244,9 +246,8 @@ class UpstoxProvider:
                         ask=ask,
                         last_price=last_price,
                         source=self.name,
-                        timestamp=ex_ts,
+                        timestamp=ex_ts or now,
                         is_realtime=True,
-                        is_stale=False,
                     )
                     quotes_dict[clean_sym] = q
                     quotes_dict[orig_sym] = q
@@ -308,6 +309,9 @@ class UpstoxProvider:
                     logger.warning(f"Upstox candle validation warnings for {sym}: {candle_warnings}")
                 results[sym] = df
             except Exception as e:
+                retry_after = rate_limit_delay(e)
+                if retry_after is not None:
+                    raise ProviderRateLimitError(retry_after) from e
                 logger.warning(f"Upstox daily_bars failed for {sym}: {e}")
 
         return results

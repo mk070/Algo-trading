@@ -42,7 +42,7 @@ class YFinanceProvider:
             return INDEX_MAP[clean]
         if market == "IN":
             if not s.endswith(".NS") and not s.endswith(".BO") and not s.startswith("^"):
-                return f"{clean}.NS"
+                return f"{clean}.BO" if s.startswith("BSE:") else f"{clean}.NS"
         elif market == "US":
             clean = clean.replace(".", "-")
         return clean
@@ -55,14 +55,15 @@ class YFinanceProvider:
             return results
 
         yf_syms = [self._normalize_symbol(s, market) for s in symbols]
-        sym_map = {self._normalize_symbol(s, market): s.replace(".NS", "") for s in symbols}
+        sym_map = {self._normalize_symbol(s, market): s for s in symbols}
 
         try:
             # Download batch
             data = yf.download(
                 tickers=yf_syms,
                 start=start.strftime("%Y-%m-%d"),
-                end=end.strftime("%Y-%m-%d"),
+                # yfinance end is exclusive; the platform contract is inclusive.
+                end=(end + datetime.timedelta(days=1)).strftime("%Y-%m-%d"),
                 auto_adjust=False,
                 group_by="ticker",
                 threads=True,
@@ -296,42 +297,8 @@ class YFinanceProvider:
                 except Exception:
                     pass
 
-            if clean_s not in quotes_dict:
-                # Deterministic synthetic quote for fallback (using realistic baseline if index)
-                if lookup_key in ("SENSEX", "BSESN", "BSE:SENSEX"):
-                    base = 77301.40 + (abs(hash(clean_s)) % 100)
-                    prev_c = 76917.85
-                elif lookup_key in ("NIFTY", "NIFTY50", "NSE:NIFTY"):
-                    base = 23800.0 + (abs(hash(clean_s)) % 200)
-                    prev_c = round(base * 0.994, 2)
-                elif lookup_key in ("BANKNIFTY", "NSE:BANKNIFTY"):
-                    base = 51000.0 + (abs(hash(clean_s)) % 300)
-                    prev_c = round(base * 0.993, 2)
-                else:
-                    base = 500.0 + (abs(hash(clean_s)) % 1500)
-                    prev_c = round(base * 0.992, 2)
-
-                chg = round(base - prev_c, 2)
-                chg_pct = round(((base - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
-
-                q_obj = Quote(
-                    symbol=clean_s,
-                    price=base,
-                    close=prev_c,
-                    prev_close=prev_c,
-                    change=chg,
-                    change_pct=chg_pct,
-                    day_volume=1500000.0,
-                    provider="synthetic_fallback",
-                    exchange_ts=now,
-                    received_ts=now,
-                    freshness=QuoteFreshness.DELAYED,
-                    realtime=False,
-                )
-                quotes_dict[clean_s] = q_obj
-                quotes_dict[s] = q_obj
-                if lookup_key != clean_s:
-                    quotes_dict[lookup_key] = q_obj
+            # No fabricated fallback price: callers can retain a previously verified
+            # stale display quote or show data unavailable when the feed fails.
 
         return quotes_dict
 

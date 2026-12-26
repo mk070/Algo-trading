@@ -1,5 +1,6 @@
 import datetime
 import logging
+import math
 from typing import Dict, List, Optional
 import pandas as pd
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ from app.providers.base import (
     ProviderHealth,
     Quote,
     QuoteFreshness,
+    classify_quote_freshness,
     validate_candle_data,
 )
 from app.providers.kite_provider import KitePortfolioReader
@@ -56,6 +58,10 @@ class ProviderManager:
         results: Dict[str, pd.DataFrame] = {}
         missing_symbols = list(symbols)
 
+        # Use exchange sessions (not calendar-day proximity) when judging cached bars.
+        from app.engine.calendars import get_expected_trading_days, get_last_completed_trading_session
+        completed_end = min(end, get_last_completed_trading_session(market))
+        expected = set(get_expected_trading_days(market, start, completed_end))
         # 1. Try reading from PostgreSQL cache if DB session is provided
         if db is not None:
             cached_dfs = {}
@@ -79,9 +85,9 @@ class ProviderManager:
                     sym_rows[r.symbol].append(r)
 
                 for sym, s_rows in sym_rows.items():
-                    if s_rows and len(s_rows) >= 20:
-                        latest_cached_date = s_rows[-1].date
-                        if (end - latest_cached_date).days <= 3:
+                    if s_rows and expected:
+                        cached_dates = {row.date for row in s_rows}
+                        if expected.issubset(cached_dates):
                             df = pd.DataFrame(
                                 [
                                     {
@@ -286,70 +292,84 @@ class ProviderManager:
             db.rollback()
             logger.warning(f"Error persisting latest quotes to DB: {e}")
 
+    @staticmethod
+    def _quote_aliases(symbol: str, market: str) -> set[str]:
+        """Map equivalent symbols without treating BSE equity and NSE equity as interchangeable."""
+        key = symbol.strip().upper()
+        if market.upper() != "IN":
+            return {key}
+        clean = key.removeprefix("NSE:").removeprefix("BSE:").removesuffix(".NS").removesuffix(".BO")
+        if clean in {"SENSEX", "BSESN", "^BSESN"}:
+            return {"SENSEX", "BSESN", "^BSESN", "BSE:SENSEX"}
+        if clean in {"NIFTY", "NIFTY50", "^NSEI"}:
+            return {"NIFTY", "NIFTY50", "^NSEI", "NSE:NIFTY"}
+        if clean in {"BANKNIFTY", "^NSEBANK"}:
+            return {"BANKNIFTY", "^NSEBANK", "NSE:BANKNIFTY"}
+        if key.startswith("BSE:") or key.endswith(".BO"):
+            return {f"BSE:{clean}", f"{clean}.BO"}
+        return {clean, f"NSE:{clean}", f"{clean}.NS"}
+
     def get_quotes(
         self,
         symbols: List[str],
         market: str = "IN",
         db: Optional[Session] = None,
     ) -> Dict[str, Quote]:
-        """Fetch quotes enforcing freshness checks, with multi-worker DB synchronization."""
+        """Keep the best display quote, but continue failover until it is decision-eligible."""
+        market = market.upper()
         quotes: Dict[str, Quote] = {}
-        missing = list(symbols)
-        now = datetime.datetime.now(datetime.timezone.utc)
+        requested = list(dict.fromkeys(symbols))
+        ranks = {
+            QuoteFreshness.UNAVAILABLE: 0, QuoteFreshness.STALE: 1,
+            QuoteFreshness.DELAYED: 2, QuoteFreshness.FRESH: 3,
+        }
+        fetched = set()
+        def aware(ts):
+            return ts if ts.tzinfo else ts.replace(tzinfo=datetime.timezone.utc)
 
-        # 1. Multi-worker sync: check shared PostgreSQL latest_quotes table
+        def accept(symbol: str, quote: Quote) -> bool:
+            if quote.provider in {"synthetic_fallback", "mock", "synthetic_fixture"} or not math.isfinite(quote.price) or quote.price <= 0:
+                return False
+            existing = quotes.get(symbol)
+            if existing is not None and (ranks[existing.freshness], aware(existing.exchange_ts)) > (ranks[quote.freshness], aware(quote.exchange_ts)):
+                return False
+            quotes[symbol] = quote
+            return True
+
+        def missing_symbols() -> List[str]:
+            return [s for s in requested if s not in quotes or quotes[s].freshness != QuoteFreshness.FRESH or not quotes[s].realtime]
+
+        # Shared DB quotes are never promoted from delayed/unavailable merely
+        # because their stored receipt-time timestamp is recent.
         if db is not None:
             try:
-                db_quotes = (
-                    db.query(LatestQuote)
-                    .filter(
-                        LatestQuote.symbol.in_(symbols),
-                        LatestQuote.market == market,
-                    )
-                    .all()
-                )
+                db_quotes = db.query(LatestQuote).filter(LatestQuote.symbol.in_(requested), LatestQuote.market == market).all()
+                now = datetime.datetime.now(datetime.timezone.utc)
                 for row in db_quotes:
-                    if row.provider in ('synthetic_fallback', 'mock', 'synthetic_fixture'):
-                        continue
-                    row_ex_ts = row.exchange_ts if row.exchange_ts.tzinfo else row.exchange_ts.replace(tzinfo=datetime.timezone.utc)
-                    age_sec = (now - row_ex_ts).total_seconds()
-                    max_age = 20.0 if row.realtime else 60.0
-                    freshness = QuoteFreshness.FRESH if age_sec <= max_age else QuoteFreshness.STALE
-
-                    prev_c = row.close if (row.close and row.close != row.price) else (row.open if (row.open and row.open != row.price) else row.price)
-                    chg = round(row.price - prev_c, 2) if prev_c > 0 else 0.0
-                    chg_pct = round(((row.price - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
-
-                    q = Quote(
-                        symbol=row.symbol,
-                        market=row.market,
-                        price=row.price,
-                        provider=row.provider,
-                        exchange_ts=row_ex_ts,
-                        received_ts=row.received_ts,
-                        freshness=freshness,
-                        realtime=row.realtime,
-                        day_volume=row.day_volume,
-                        open=row.open,
-                        high=row.high,
-                        low=row.low,
-                        close=row.close,
-                        prev_close=row.close,
-                        change=chg,
-                        change_pct=chg_pct,
-                    )
-                    quotes[row.symbol] = q
-                    if age_sec <= max_age and row.symbol in missing:
-                        missing.remove(row.symbol)
+                    try:
+                        declared = QuoteFreshness(row.freshness)
+                    except (TypeError, ValueError):
+                        declared = QuoteFreshness.UNAVAILABLE
+                    ts = aware(row.exchange_ts)
+                    freshness = classify_quote_freshness(ts, now, bool(row.realtime), declared)
+                    prev_c = row.close or row.open or row.price
+                    accept(row.symbol, Quote(
+                        symbol=row.symbol, market=market, price=row.price, provider=row.provider,
+                        exchange_ts=ts, received_ts=row.received_ts, freshness=freshness,
+                        realtime=row.realtime, day_volume=row.day_volume, open=row.open,
+                        high=row.high, low=row.low, close=row.close, prev_close=prev_c,
+                        change=round(row.price - prev_c, 2) if prev_c > 0 else 0.0,
+                        change_pct=round((row.price - prev_c) * 100.0 / prev_c, 2) if prev_c > 0 else 0.0,
+                    ))
             except Exception as e:
-                logger.warning(f"Error fetching shared quotes from DB: {e}")
+                logger.warning(f"Error fetching shared quotes from DB: {type(e).__name__}")
 
-        if not missing:
-            return quotes
-
-        # 2. Query provider chain guarded by request layer
-        chain = self.get_provider_chain(market)
-        for provider in chain:
+        # 2. Query providers until each requested symbol receives a FRESH real-time
+        # quote. Retain a delayed or stale value for display only if none succeeds.
+        for provider in self.get_provider_chain(market):
+            missing = missing_symbols()
+            if not missing:
+                break
             try:
                 rl = request_layers.get(provider.name)
                 req_key = f"quotes:{provider.name}:{market}:{','.join(sorted(missing))}"
@@ -359,80 +379,46 @@ class ProviderManager:
                     except TypeError:
                         return p.quotes(syms)
 
-                if rl:
-                    res = rl.execute(req_key, _fetch_quotes, ttl_sec=5.0)
-                else:
-                    res = _fetch_quotes()
-
-                for sym, raw_q in res.items():
-                    ts = raw_q.timestamp if raw_q.timestamp.tzinfo else raw_q.timestamp.replace(tzinfo=datetime.timezone.utc)
-                    age_sec = (now - ts).total_seconds()
-                    max_age = 20.0 if raw_q.is_realtime else 60.0
-
-                    if age_sec > max_age:
-                        freshness = QuoteFreshness.STALE
-                    elif not raw_q.is_realtime:
-                        freshness = QuoteFreshness.DELAYED
-                    else:
-                        freshness = QuoteFreshness.FRESH
-
-                    prev_c = raw_q.prev_close or raw_q.close or raw_q.open or raw_q.last_price
-                    chg = raw_q.change if raw_q.change is not None else (round(raw_q.last_price - prev_c, 2) if prev_c > 0 else 0.0)
-                    chg_pct = raw_q.change_pct if raw_q.change_pct is not None else (round(((raw_q.last_price - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0)
-
+                res = rl.execute(req_key, _fetch_quotes, ttl_sec=5.0) if rl else _fetch_quotes()
+                now = datetime.datetime.now(datetime.timezone.utc)
+                for sym in missing:
+                    raw_q = res.get(sym)
+                    if raw_q is None:
+                        aliases = self._quote_aliases(sym, market)
+                        raw_q = next((q for key, q in res.items() if aliases & self._quote_aliases(key, market)), None)
+                    if raw_q is None:
+                        continue
+                    ts = aware(raw_q.exchange_ts)
+                    realtime = raw_q.realtime and raw_q.is_realtime
+                    declared = raw_q.freshness
+                    if raw_q.is_stale and declared == QuoteFreshness.FRESH:
+                        declared = QuoteFreshness.STALE
+                    freshness = classify_quote_freshness(ts, now, realtime, declared)
+                    prev_c = raw_q.prev_close or raw_q.close or raw_q.open or raw_q.price
                     q = Quote(
-                        symbol=sym,
-                        market=market,
-                        price=raw_q.last_price,
-                        provider=raw_q.source or provider.name,
-                        exchange_ts=ts,
-                        received_ts=now,
-                        freshness=freshness,
-                        realtime=raw_q.is_realtime,
-                        day_volume=raw_q.day_volume,
-                        open=raw_q.open,
-                        high=raw_q.high,
-                        low=raw_q.low,
-                        close=raw_q.close or prev_c,
-                        prev_close=prev_c,
-                        change=chg,
-                        change_pct=chg_pct,
-                        bid=raw_q.bid,
-                        ask=raw_q.ask,
+                        symbol=sym, market=market, price=raw_q.price, provider=raw_q.provider or provider.name,
+                        exchange_ts=ts, received_ts=raw_q.received_ts, freshness=freshness,
+                        realtime=realtime, day_volume=raw_q.day_volume, open=raw_q.open, high=raw_q.high,
+                        low=raw_q.low, close=raw_q.close or prev_c, prev_close=prev_c,
+                        change=raw_q.change if raw_q.change is not None else (round(raw_q.price - prev_c, 2) if prev_c > 0 else 0.0),
+                        change_pct=raw_q.change_pct if raw_q.change_pct is not None else (round((raw_q.price - prev_c) * 100.0 / prev_c, 2) if prev_c > 0 else 0.0),
+                        bid=raw_q.bid, ask=raw_q.ask,
                     )
-                    quotes[sym] = q
-                    clean_alias = sym.replace('BSE:', '').replace('NSE:', '').strip().upper()
-                    quotes[clean_alias] = q
-                    if clean_alias in ('SENSEX', 'BSESN'):
-                        quotes['SENSEX'] = q
-                        quotes['BSE:SENSEX'] = q
-                        quotes['BSESN'] = q
-                    elif clean_alias in ('NIFTY', 'NIFTY50'):
-                        quotes['NIFTY'] = q
-                        quotes['NSE:NIFTY'] = q
-                        quotes['NIFTY50'] = q
-                    elif clean_alias in ('BANKNIFTY',):
-                        quotes['BANKNIFTY'] = q
-                        quotes['NSE:BANKNIFTY'] = q
-                    else:
-                        quotes[f'BSE:{clean_alias}'] = q
-                        quotes[f'NSE:{clean_alias}'] = q
-
-                    for candidate in list(missing):
-                        cand_clean = candidate.replace('BSE:', '').replace('NSE:', '').strip().upper()
-                        if candidate in quotes or cand_clean == clean_alias:
-                            missing.remove(candidate)
+                    if accept(sym, q):
+                        fetched.add(sym)
             except Exception as e:
-                logger.warning(f"Provider {provider.name} quote failed: {e}")
+                logger.warning(f"Provider {provider.name} quote failed: {type(e).__name__}")
 
-            if not missing:
-                break
+        # Persist real provider results, not each UI alias or yesterday's DB snapshot.
+        if db is not None and fetched:
+            self.save_latest_quotes_to_db({sym: quotes[sym] for sym in fetched}, market, db)
 
-        # 3. Multi-worker sync: persist newly fetched quotes to PostgreSQL
-        if db is not None and quotes:
-            self.save_latest_quotes_to_db(quotes, market, db)
-
-        return quotes
+        # Keep legacy aliases used by display clients, without crossing exchanges.
+        result = dict(quotes)
+        for sym, q in quotes.items():
+            for alias in self._quote_aliases(sym, market):
+                result.setdefault(alias, q)
+        return result
 
     def get_decision_quotes(
         self,

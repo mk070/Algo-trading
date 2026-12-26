@@ -18,15 +18,17 @@ import { StrategyLabPage } from './pages/StrategyLabPage';
 import { SystemHealthPage } from './pages/SystemHealthPage';
 import { WatchlistPage } from './pages/WatchlistPage';
 import { HeatmapPage } from './pages/HeatmapPage';
-import { API_BASE, apiClient } from './api/client';
+import { API_BASE, apiClient, apiFetch, isLoopbackHost } from './api/client';
 import { RegimeResult } from './types';
 import { isTabVisible, isMarketOpenClient } from './utils/polling';
 
 export const AppContent: React.FC = () => {
   const [apiToken, setApiToken] = useState(() => sessionStorage.getItem('algo_trading_api_token') || '');
   const [tokenDraft, setTokenDraft] = useState('');
+  const [authRequired, setAuthRequired] = useState(import.meta.env.PROD && !isLoopbackHost(window.location.hostname));
+  const [authError, setAuthError] = useState(false);
   useEffect(() => {
-    const onAuthRequired = () => setApiToken('');
+    const onAuthRequired = () => { setAuthRequired(true); setApiToken(''); setAuthError(true); };
     window.addEventListener('algo_auth_required', onAuthRequired);
     return () => window.removeEventListener('algo_auth_required', onAuthRequired);
   }, []);
@@ -37,7 +39,28 @@ export const AppContent: React.FC = () => {
     sessionStorage.setItem('algo_trading_api_token', token);
     setApiToken(token);
     setTokenDraft('');
+    setAuthError(false);
   };
+
+  // Do not mount protected page loaders or the stream behind the login form.
+  // Mounting afresh after authentication also reloads every page's initial data.
+  if (authRequired && !apiToken) return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950 p-5">
+      <form onSubmit={saveApiToken} className="w-full max-w-sm rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+        <ShieldAlert className="mb-3 h-6 w-6 text-amber-400" />
+        <h1 className="text-base font-bold text-slate-100">Private workspace access</h1>
+        <p className="mt-2 text-xs leading-relaxed text-slate-400">Enter the owner API token. It is held only for this browser session and is never included in the frontend build.</p>
+        {authError && <p role="alert" className="mt-2 text-xs text-amber-400">The API requires a valid token. Enter your owner token to retry.</p>}
+        <label className="mt-4 block text-xs font-medium text-slate-300" htmlFor="api-token">API token</label>
+        <input id="api-token" type="password" autoComplete="current-password" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-400" required />
+        <button type="submit" className="mt-4 w-full rounded-lg bg-indigo-500 px-3 py-2 text-xs font-bold text-slate-950">Unlock workspace</button>
+      </form>
+    </div>
+  );
+  return <Workspace key={apiToken || 'anonymous'} />;
+};
+
+const Workspace: React.FC = () => {
   const [currentMarket, setCurrentMarket] = useState<'IN' | 'US'>(() => {
     try {
       const saved = localStorage.getItem('algo_trading_market');
@@ -190,24 +213,28 @@ export const AppContent: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Connect to SSE stream
+  // Connect to SSE and retry boundedly on disconnect, but stop on an auth failure.
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 5000;
     const consumeStream = async () => {
+      let reconnect = true;
       try {
-        const token = sessionStorage.getItem('algo_trading_api_token');
-        const headers = new Headers({ Accept: 'text/event-stream' });
-        if (token) headers.set('Authorization', `Bearer ${token}`);
-        const response = await fetch(`${API_BASE}/stream`, { headers, signal: controller.signal });
+        const response = await apiFetch(`${API_BASE}/stream`, { headers: { Accept: 'text/event-stream' }, signal: controller.signal });
+        if (response.status === 401) { reconnect = false; return; }
         if (!response.ok || !response.body) throw new Error(`Stream unavailable (${response.status})`);
+        if (!active) return;
         setIsStreaming(true);
+        retryDelay = 5000;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
         while (active) {
           const { value, done } = await reader.read();
           if (done) break;
+          if (!active) break;
           buffer += decoder.decode(value, { stream: true });
           const messages = buffer.split(/\r?\n\r?\n/);
           buffer = messages.pop() || '';
@@ -223,12 +250,23 @@ export const AppContent: React.FC = () => {
             } catch { /* ignore heartbeat or malformed event */ }
           }
         }
-      } catch {
-        if (active) setIsStreaming(false);
+      } catch { /* reconnect below unless unmounted */ }
+      finally {
+        if (active) {
+          setIsStreaming(false);
+          if (reconnect) {
+            retryTimer = setTimeout(() => void consumeStream(), retryDelay);
+            retryDelay = Math.min(retryDelay * 2, 30000);
+          }
+        }
       }
     };
     void consumeStream();
-    return () => { active = false; controller.abort(); };
+    return () => {
+      active = false;
+      controller.abort();
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, []);
 
   const handleSelectSymbol = (symbol: string) => {
@@ -237,18 +275,6 @@ export const AppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col lg:flex-row font-sans overflow-x-hidden">
-      {import.meta.env.PROD && !apiToken && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950 p-5">
-          <form onSubmit={saveApiToken} className="w-full max-w-sm rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
-            <ShieldAlert className="mb-3 h-6 w-6 text-amber-400" />
-            <h1 className="text-base font-bold text-slate-100">Private workspace access</h1>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">Enter the owner API token. It is held only for this browser session and is never included in the frontend build.</p>
-            <label className="mt-4 block text-xs font-medium text-slate-300" htmlFor="api-token">API token</label>
-            <input id="api-token" type="password" autoComplete="current-password" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-400" required />
-            <button type="submit" className="mt-4 w-full rounded-lg bg-indigo-500 px-3 py-2 text-xs font-bold text-slate-950">Unlock workspace</button>
-          </form>
-        </div>
-      )}
       {/* Left Sidebar (OpenStock Institutional Layout) */}
       <Sidebar
         currentMarket={currentMarket}

@@ -17,6 +17,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +88,52 @@ def _ensure_worker_started():
             _worker_thread.start()
 
 
+def _load_lab_research_bars():
+    """Load the NSE universe in the frozen research window, with explicit provenance.
+
+    A missing parquet is not permission to silently fetch a mutable live dataset.
+    Explicit database research mode is bounded by the manifest dates and symbols.
+    """
+    from pathlib import Path
+    from app.db import transaction_context
+    from app.settings import DATA_DIR, settings
+    from app.engine.research_loader import get_indian_paper_universe_symbols, load_research_bars
+
+    manifest_path = DATA_DIR / "research" / "research_snapshot_manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        date_min = datetime.date.fromisoformat(manifest["date_min"])
+        date_max = datetime.date.fromisoformat(manifest["date_max"])
+        snapshot_name = Path(manifest["parquet_file"]).name
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise RuntimeError("Research snapshot manifest is missing or invalid; restore it before running Strategy Lab") from e
+    symbols = sorted(set(get_indian_paper_universe_symbols()).intersection(manifest.get("symbols", [])))
+    if not symbols or date_min > date_max:
+        raise RuntimeError("Research manifest has no usable NSE equity universe or date window")
+    source = settings.research_data_source.lower().strip()
+    if source == "parquet":
+        if not (DATA_DIR / "research" / snapshot_name).is_file():
+            raise RuntimeError(f"Frozen research snapshot {snapshot_name} is missing; restore it before backtesting")
+        bars = load_research_bars(symbols, date_min, date_max)
+    elif source in {"db", "database", "postgresql", "neon"}:
+        # RESEARCH_DATA_SOURCE explicitly selected database mode; use one
+        # bounded bulk query, never the unbounded live/forward paper dataset.
+        with transaction_context() as db:
+            bars = load_research_bars(symbols, date_min, date_max, db=db)
+        source = "database_bounded_history_not_frozen_snapshot"
+    else:
+        raise RuntimeError("Unknown RESEARCH_DATA_SOURCE; use parquet or db explicitly")
+    if not bars:
+        raise RuntimeError(f"No NSE historical bars available from configured research source ({source})")
+    return bars, source
+
+
 def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
                  capital: float, risk_pct: float, max_positions: int, config_hash: str):
     """Execute backtest in worker thread and persist results."""
     from app.db import transaction_context
     from app.lab.models_lab import LabRun, LabResult, LabTrade
     from app.lab.engine import run_single_strategy_backtest
-    from app.engine.research_loader import load_research_bars
 
     logger.info(f"[Lab] Starting run {run_id}: {strategy_id} H={holding_days}")
 
@@ -105,10 +145,9 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
             run.started_at = datetime.datetime.now(datetime.timezone.utc)
 
     try:
-        # Load bars from parquet snapshot (never per-symbol Neon queries)
-        bars_dict = load_research_bars(symbols=[], start_date=None, end_date=None)
-        if not bars_dict:
-            raise RuntimeError("No historical bars found. Check parquet snapshot.")
+        bars_dict, research_source = _load_lab_research_bars()
+        date_min = min(pd.to_datetime(frame["date"]).min().date() for frame in bars_dict.values())
+        date_max = max(pd.to_datetime(frame["date"]).max().date() for frame in bars_dict.values())
 
         # Update progress
         with transaction_context() as db:
@@ -116,6 +155,8 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
             if run:
                 run.progress_pct = 15
                 run.universe_symbols = len(bars_dict)
+                run.data_start_date = date_min
+                run.data_end_date = date_max
 
         trades, summary = run_single_strategy_backtest(
             strategy_id=strategy_id,
@@ -126,6 +167,10 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
             risk_pct=risk_pct,
             max_positions=max_positions,
         )
+
+        summary["research_data_source"] = research_source
+        summary["research_date_min"] = str(date_min)
+        summary["research_date_max"] = str(date_max)
 
         # Persist results with explicit primitive type casting
         def _to_float(v):
@@ -209,8 +254,9 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
                     r_multiple=_to_float(t.r_multiple),
                     exit_reason=str(t.exit_reason) if t.exit_reason is not None else None,
                     holding_days_actual=_to_int(t.holding_days_actual),
-                    signal_date=entry_date,
-                    planned_exit_date=exit_date,
+                    signal_date=t.signal_date,
+                    planned_exit_date=t.planned_exit_date,
+                    data_through_date=date_max,
                     reason_text=reason,
                 )
                 db.add(trade_rec)

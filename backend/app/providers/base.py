@@ -12,6 +12,54 @@ class QuoteFreshness(str, Enum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
+def as_utc_timestamp(value: object, naive_tz: Optional[datetime.tzinfo] = None) -> Optional[datetime.datetime]:
+    """Return a verified exchange timestamp; never substitute the receipt time."""
+    if value is None or value == "":
+        return None
+    try:
+        if isinstance(value, datetime.datetime):
+            ts = value
+        elif isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().isdigit()):
+            seconds = float(value)
+            if seconds >= 1e11:
+                seconds /= 1000.0
+            if seconds <= 0:
+                return None
+            ts = datetime.datetime.fromtimestamp(seconds, tz=datetime.timezone.utc)
+        elif isinstance(value, str):
+            ts = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        else:
+            return None
+        if ts.tzinfo is None:
+            if naive_tz is None:
+                return None
+            ts = ts.replace(tzinfo=naive_tz)
+        return ts.astimezone(datetime.timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def classify_quote_freshness(
+    exchange_ts: Optional[datetime.datetime], now: datetime.datetime, realtime: bool,
+    declared: QuoteFreshness = QuoteFreshness.FRESH,
+) -> QuoteFreshness:
+    """Age a quote without promoting stale/unavailable or delayed data to FRESH."""
+    if declared == QuoteFreshness.UNAVAILABLE or exchange_ts is None:
+        return QuoteFreshness.UNAVAILABLE
+    # Legacy providers/DB timestamps use naive UTC.
+    utc = datetime.timezone.utc
+    ex = exchange_ts if exchange_ts.tzinfo else exchange_ts.replace(tzinfo=utc)
+    ref = now if now.tzinfo else now.replace(tzinfo=utc)
+    age = (ref - ex).total_seconds()
+    if age < -5:
+        return QuoteFreshness.UNAVAILABLE
+    if declared == QuoteFreshness.STALE or age > (20 if realtime else 60):
+        return QuoteFreshness.STALE
+    if declared == QuoteFreshness.DELAYED or not realtime:
+        return QuoteFreshness.DELAYED
+    return QuoteFreshness.FRESH
+
+
 class IneligibleQuoteError(ValueError):
     """Raised when an ineligible (stale, delayed, or non-realtime) quote enters the Decision Lane."""
     pass

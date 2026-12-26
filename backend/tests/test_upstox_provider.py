@@ -1,8 +1,19 @@
 import datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.providers.manager import ProviderManager
 from app.providers.upstox_provider import UpstoxProvider
+
+
+@pytest.fixture(autouse=True)
+def isolate_upstox_instrument_cache(tmp_path, monkeypatch):
+    """Keep mocked provider tests independent of the local instrument cache."""
+    monkeypatch.setattr("app.providers.upstox_provider.DATA_DIR", tmp_path)
+    # Provider routing contracts must not depend on global TTL/circuit state
+    # left behind by other tests. The request layer has its own unit tests.
+    monkeypatch.setattr("app.providers.manager.request_layers", {})
 
 
 def test_upstox_configuration_state():
@@ -115,6 +126,7 @@ def test_provider_manager_uses_upstox_primary_and_angelone_fallback():
             "NSE_EQ:INFY": {
                 "instrument_token": "NSE_EQ|INE009A01021",
                 "last_price": 1820.0,
+                "last_trade_time": str(int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)),
                 "volume": 500000,
                 "ohlc": {"open": 1800.0, "high": 1830.0, "low": 1795.0, "close": 1805.0},
             }
@@ -132,6 +144,8 @@ def test_provider_manager_uses_upstox_primary_and_angelone_fallback():
     pm.upstox.quotes = MagicMock(side_effect=RuntimeError("Upstox unavailable"))
     pm.angelone = MagicMock()
     pm.angelone.name = "angelone"
+    pm.yfinance = MagicMock()
+    pm.yfinance.name = "yfinance"
     pm.angelone.quotes.return_value = {
         "TCS": quotes["INFY"].model_copy(update={"symbol": "TCS", "provider": "angelone", "source": "angelone", "price": 3950.0, "last_price": 3950.0})
     }
@@ -139,3 +153,5 @@ def test_provider_manager_uses_upstox_primary_and_angelone_fallback():
     assert "TCS" in fallback_quotes
     assert fallback_quotes["TCS"].provider == "angelone"
     assert fallback_quotes["TCS"].price == 3950.0
+    assert fallback_quotes["TCS"].freshness.value == "FRESH"
+    pm.yfinance.quotes.assert_not_called()

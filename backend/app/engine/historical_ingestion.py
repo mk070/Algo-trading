@@ -11,18 +11,18 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
-from app.engine.calendars import get_expected_trading_days, is_exchange_holiday
+from app.engine.calendars import get_expected_trading_days, get_last_completed_trading_session, is_exchange_holiday
 from app.engine.corporate_actions import apply_verified_corporate_actions
 from app.engine.universe import universe_manager
 from app.models import DailyBar, IngestionCheckpoint, IngestionRun
-from app.providers.alpaca_provider import AlpacaProvider
-from app.providers.angelone_provider import AngelOneProvider
-from app.providers.yfinance_provider import YFinanceProvider
+from app.providers.manager import provider_manager
+from app.providers.request_layer import request_layers
 
 logger = logging.getLogger(__name__)
 
 # Quality precedence tiers: higher tier can overwrite lower tier, but lower cannot overwrite higher
 SOURCE_QUALITY_TIER = {
+    "upstox": 3,
     "angelone": 3,
     "alpaca_iex": 3,
     "alpaca_sip": 4,
@@ -86,9 +86,11 @@ class HistoricalIngestionEngine:
     """
 
     def __init__(self):
-        self.angelone = AngelOneProvider()
-        self.alpaca = AlpacaProvider()
-        self.yfinance = YFinanceProvider()
+        # Share the configured provider sessions with the app instead of logging in twice.
+        self.upstox = provider_manager.upstox
+        self.angelone = provider_manager.angelone
+        self.alpaca = provider_manager.alpaca
+        self.yfinance = provider_manager.yfinance
 
     def get_or_create_run(
         self, db: Session, market: str = "IN", target_sessions: int = 1250, run_id: Optional[str] = None
@@ -159,65 +161,56 @@ class HistoricalIngestionEngine:
         """Fetches historical bars with rate-limiting, retries, and fallback handling.
         Returns: (DataFrame, provider_name, error_message).
         """
-        end_date = datetime.date.today()
-        # Approx 5 years of calendar days to yield ~1,250 trading sessions
-        start_date = end_date - datetime.timedelta(days=int(target_sessions * 1.55))
-
         m = market.upper()
         if m not in ("IN", "NSE", "US"):
             us_set = set(s.symbol for s in universe_manager.load_universe("US"))
             m = "US" if symbol in us_set else "IN"
-
-        if m in ("IN", "NSE"):
-            # 1. Try Angel One SmartAPI (Primary)
-            if self.angelone.is_configured():
-                try:
-                    time.sleep(0.35)  # Enforce 3 req/sec rate limit
-                    bars_dict = self.angelone.daily_bars([symbol], start=start_date, end=end_date)
-                    df = bars_dict.get(symbol)
-                    if df is not None and not df.empty and len(df) >= 50:
-                        # Apply corporate actions split factors if needed
-                        df = self._apply_split_adjustments(df, symbol, market="IN")
-                        return df, "angelone", None
-                except Exception as e:
-                    logger.warning(f"Angel One fetch failed for {symbol}: {e}")
-
-            # 2. Fallback to YFinance
+        m = "IN" if m == "NSE" else m
+        end_date = get_last_completed_trading_session(m)
+        start_date = end_date - datetime.timedelta(days=int(max(1, target_sessions) * 1.55))
+        expected_sessions = set(get_expected_trading_days(m, start_date, end_date))
+        incremental = target_sessions <= 50
+        # An incremental 5/20-session request cannot possibly return 50 daily bars.
+        # Require the latest completed exchange session instead; a historical backfill
+        # still requires sufficiently long primary history.
+        primary_min_bars = min(50, len(expected_sessions)) if not incremental else 1
+        providers = (
+            [(self.upstox, "upstox"), (self.angelone, "angelone"), (self.yfinance, "yfinance")]
+            if m == "IN" else [(self.alpaca, "alpaca_iex"), (self.yfinance, "yfinance")]
+        )
+        reasons = []
+        for provider, source in providers:
+            if source != "yfinance" and not provider.is_configured():
+                continue
             try:
-                time.sleep(0.2)
-                bars_dict = self.yfinance.daily_bars([symbol], start=start_date, end=end_date, market="IN")
+                def fetch():
+                    if source == "angelone":
+                        time.sleep(0.35)
+                        return provider.daily_bars([symbol], start=start_date, end=end_date)
+                    if source == "alpaca_iex":
+                        return provider.daily_bars([symbol], start=start_date, end=end_date, adjustment="split")
+                    if source == "yfinance":
+                        time.sleep(0.2)
+                    return provider.daily_bars([symbol], start=start_date, end=end_date, market=m)
+                req_key = f"daily_bars:{source}:{m}:{symbol}:{start_date}:{end_date}"
+                bars_dict = request_layers[source].execute(req_key, fetch, max_retries=0)
                 df = bars_dict.get(symbol)
-                if df is not None and not df.empty:
-                    df = self._apply_split_adjustments(df, symbol, market="IN")
-                    return df, "yfinance", None
+                if df is None or df.empty or "date" not in df.columns:
+                    reasons.append(f"{source}: no bars")
+                    continue
+                df, _ = validate_ohlcv_dataframe(df, symbol)
+                df = df[df["date"].isin(expected_sessions)].reset_index(drop=True)
+                minimum = 1 if source == "yfinance" else primary_min_bars
+                if len(df) < minimum or (incremental and end_date not in set(df["date"])):
+                    reasons.append(f"{source}: insufficient or stale bars")
+                    continue
+                if source != "alpaca_iex":
+                    df = self._apply_split_adjustments(df, symbol, market=m)
+                return df, source, None
             except Exception as e:
-                logger.error(f"YFinance fallback failed for {symbol}: {e}")
-                return None, "failed", str(e)
-
-        elif m == "US":
-            # 1. Try Alpaca IEX (Primary with split adjustments)
-            if self.alpaca.is_configured():
-                try:
-                    bars_dict = self.alpaca.daily_bars([symbol], start=start_date, end=end_date, adjustment="split")
-                    df = bars_dict.get(symbol)
-                    if df is not None and not df.empty and len(df) >= 50:
-                        return df, "alpaca_iex", None
-                except Exception as e:
-                    logger.warning(f"Alpaca fetch failed for {symbol}: {e}")
-
-            # 2. Fallback to YFinance
-            try:
-                time.sleep(0.2)
-                bars_dict = self.yfinance.daily_bars([symbol], start=start_date, end=end_date, market="US")
-                df = bars_dict.get(symbol)
-                if df is not None and not df.empty:
-                    df = self._apply_split_adjustments(df, symbol, market="US")
-                    return df, "yfinance", None
-            except Exception as e:
-                logger.error(f"YFinance fallback failed for US symbol {symbol}: {e}")
-                return None, "failed", str(e)
-
-        return None, "none", "No provider returned historical bars"
+                logger.warning("Historical fetch failed for %s via %s: %s", symbol, source, type(e).__name__)
+                reasons.append(f"{source}: {type(e).__name__}")
+        return None, "none", "; ".join(reasons) or "No configured provider returned historical bars"
 
     def _apply_split_adjustments(self, df: pd.DataFrame, symbol: str, market: str) -> pd.DataFrame:
         """Calculates and applies consistent split-adjusted OHLC prices across all 4 price points:

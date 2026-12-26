@@ -80,6 +80,8 @@ class LabTradeRecord:
     r_multiple: float
     exit_reason: str
     holding_days_actual: int
+    signal_date: Optional[Any] = None
+    planned_exit_date: Optional[Any] = None
 
 
 def run_single_strategy_backtest(
@@ -92,227 +94,202 @@ def run_single_strategy_backtest(
     max_positions: int = 5,
     stop_atr_mult: float = 1.5,
 ) -> Tuple[List[LabTradeRecord], Dict[str, Any]]:
-    """
-    Run a full backtest for one strategy/holding combination.
+    """Run a deterministic, cash-funded, next-open historical backtest.
 
-    Returns:
-        (trades, summary_dict)
-
-    Rules:
-    - Entry: open of bar[i+1] * (1 + SLIPPAGE_PCT)
-    - Exit on time: open of bar[entry_i + 1 + holding_days] * (1 - SLIPPAGE_PCT)
-      (open of the bar AFTER holding_days bars have been held — conservative)
-    - Stop: if any bar's low after entry falls below stop, exit at stop price
-    - Max positions at any time: max_positions
-    - Risk per trade: risk_pct% of capital
-    - No re-entry in same symbol while in position
-    - Deterministic: sorted by date then symbol
+    Queue signals at the close. On the following available symbol bar, fill
+    at its open without hindsight. A position held for N sessions exits at
+    the open of session N+1; an earlier stop uses the actual gap open or stop
+    level with sell slippage. Buy fees are reserved before any entry fills.
     """
     signal_fn = SIGNAL_FUNCTIONS.get(strategy_id)
     if signal_fn is None:
         raise ValueError(f"Unknown strategy: {strategy_id}")
-
     atr_mult = float(params.get("stop_atr_mult", stop_atr_mult))
+    if not (math.isfinite(capital) and capital > 0 and math.isfinite(risk_pct) and risk_pct > 0 and
+            holding_days > 0 and max_positions > 0 and math.isfinite(atr_mult) and atr_mult > 0):
+        raise ValueError("Invalid backtest sizing or holding parameters")
 
     all_trades: List[LabTradeRecord] = []
-    open_positions: Dict[str, Dict] = {}  # symbol -> position dict
-
-    # Build unified sorted date list
-    all_dates = sorted(set(
-        d for df in bars_dict.values()
-        for d in (df["date"].tolist() if "date" in df.columns else df.index.tolist())
-    ))
-
-    # Pre-compute signals for all symbols
+    open_positions: Dict[str, Dict] = {}
+    pending_entries: Dict[str, Dict] = {}
     signals_dict: Dict[str, pd.Series] = {}
     enriched_dict: Dict[str, pd.DataFrame] = {}
+    rows_by_date: Dict[Any, Dict[str, int]] = {}
+    calendar_dates = set()
 
-    for sym, df in bars_dict.items():
+    # Normalize and order dated bars before any indicator or signal computation.
+    # A DatetimeIndex is supported without losing its dates during reset_index.
+    for sym, raw_df in bars_dict.items():
+        df = raw_df.copy()
+        date_values = df["date"] if "date" in df.columns else pd.Series(df.index, index=df.index)
+        if "date" not in df.columns and not isinstance(df.index, pd.DatetimeIndex):
+            logger.warning("Skipping %s: no dated bars", sym)
+            continue
+        df["date"] = pd.to_datetime(date_values, errors="coerce").dt.date
+        df = df.reset_index(drop=True)  # avoid ambiguity for a date-named index
+        df = df.dropna(subset=["date"]).sort_values("date", kind="stable").drop_duplicates("date", keep="last").reset_index(drop=True)
+        calendar_dates.update(df["date"])
         if len(df) < 50:
             continue
-        df2 = df.copy()
-        if "atr14" not in df2.columns:
-            df2 = add_all_indicators(df2)
-        enriched_dict[sym] = df2.reset_index(drop=True)
+        if "atr14" not in df.columns:
+            df = add_all_indicators(df)
         try:
-            sig = signal_fn(df2, params)
-            signals_dict[sym] = sig.reset_index(drop=True)
+            sig = signal_fn(df, params).reset_index(drop=True)
+            if len(sig) != len(df):
+                raise ValueError("Signal length does not match bar count")
         except Exception as e:
             logger.warning(f"Signal error {strategy_id}/{sym}: {e}")
+            continue
+        enriched_dict[sym] = df
+        signals_dict[sym] = sig
+        for i, d in enumerate(df["date"]):
+            rows_by_date.setdefault(d, {})[sym] = i
 
-    # Risk per trade in INR
+    all_dates = sorted(calendar_dates)
     risk_amount = capital * (risk_pct / 100.0)
+    cash = float(capital)
+    equity_curve: List[float] = []
 
-    # Main loop — iterate date by date
-    date_to_syms: Dict[Any, List[str]] = {}
-    for sym, df in enriched_dict.items():
-        date_col = df["date"] if "date" in df.columns else pd.Series(df.index)
-        for i, d in enumerate(date_col):
-            date_to_syms.setdefault(d, []).append(sym)
+    def positive_price(value: Any) -> Optional[float]:
+        try:
+            price = float(value)
+            return price if math.isfinite(price) and price > 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    def close_position(sym: str, exit_price: float, date: Any, reason: str, days_held: int) -> None:
+        nonlocal cash
+        pos = open_positions.pop(sym)
+        qty, entry_price, stop = pos["qty"], pos["entry_price"], pos["stop_price"]
+        sell_cost = compute_zerodha_cost(exit_price * qty, "SELL")
+        gross = (exit_price - entry_price) * qty
+        costs = pos["buy_cost"] + sell_cost
+        net = gross - costs
+        cash += exit_price * qty - sell_cost
+        r_mult = net / (pos["risk_per_share"] * qty)
+        all_trades.append(LabTradeRecord(
+            symbol=str(sym), strategy_id=str(strategy_id), holding_days_target=int(holding_days),
+            entry_date=pos["entry_date"], entry_price=entry_price, exit_date=date,
+            exit_price=round(exit_price, 4), stop_price=stop, qty=qty,
+            gross_pnl=round(gross, 2), costs=round(costs, 2), net_pnl=round(net, 2),
+            r_multiple=round(r_mult, 4), exit_reason=reason, holding_days_actual=max(1, days_held),
+            signal_date=pos["signal_date"], planned_exit_date=pos["planned_exit_date"],
+        ))
 
     for date_idx, today in enumerate(all_dates):
-        syms_today = sorted(date_to_syms.get(today, []))
+        rows = rows_by_date.get(today, {})
 
-        # 1. Close positions that hit time stop or stop-loss on this bar
-        to_close = []
-        for sym, pos in list(open_positions.items()):
-            if sym not in enriched_dict:
+        # 1. Existing positions that must exit at this session's opening price.
+        # Time exits are at the open, before any intraday stop could occur.
+        for sym, pos in sorted(list(open_positions.items())):
+            if sym not in rows:
+                continue  # missing symbol bar: no fabricated execution
+            bar = enriched_dict[sym].iloc[rows[sym]]
+            op = positive_price(bar["open"])
+            if op is None:
                 continue
-            df = enriched_dict[sym]
-            date_col = df["date"] if "date" in df.columns else pd.Series(df.index)
-            # Find row index for today
-            row_idx = date_col[date_col == today].index
-            if len(row_idx) == 0:
+            stop = pos["stop_price"]
+            held = date_idx - pos["entry_idx"]
+            if stop is not None and op < stop:
+                close_position(sym, op * (1 - SLIPPAGE_PCT), today, "GAP_THROUGH_STOP", held)
+            elif date_idx >= pos["planned_exit_idx"]:
+                close_position(sym, op * (1 - SLIPPAGE_PCT), today, "TIME_EXIT", held)
+
+        # 2. Fill only the entries actually queued on a prior close. Sizing
+        # uses today's open and available cash, never tomorrow's known price.
+        for sym, pending in sorted(list(pending_entries.items())):
+            if pending["entry_date"] != today:
                 continue
-            i = row_idx[0]
-            bar = df.iloc[i]
-
-            days_held = pos.get("days_held", 0) + 1
-            pos["days_held"] = days_held
-
-            stop = pos.get("stop_price")
-            # Check stop hit
-            if stop is not None and bar["low"] <= stop:
-                exit_price = max(stop, bar["low"]) * (1 - SLIPPAGE_PCT)
-                to_close.append((sym, exit_price, today, "STOP_HIT"))
-            elif days_held >= holding_days:
-                # Time stop — exit at open of this bar (conservative: open after holding_days)
-                exit_price = bar["open"] * (1 - SLIPPAGE_PCT)
-                to_close.append((sym, exit_price, today, "TIME_EXIT"))
-
-        for sym, exit_price, exit_date, reason in to_close:
-            pos = open_positions.pop(sym)
-            qty = pos["qty"]
-            entry_price = pos["entry_price"]
-            stop = pos.get("stop_price")
-            gross_pnl = (exit_price - entry_price) * qty
-            costs = compute_round_trip_cost(entry_price, exit_price, qty)
-            net_pnl = gross_pnl - costs
-            risk_per_share = max(abs(entry_price - stop), 0.01) if stop else (entry_price * 0.02)
-            r_mult = net_pnl / (risk_per_share * qty) if risk_per_share > 0 else 0.0
-
-            all_trades.append(LabTradeRecord(
-                symbol=str(sym),
-                strategy_id=str(strategy_id),
-                holding_days_target=int(holding_days),
-                entry_date=pos["entry_date"],
-                entry_price=float(entry_price),
-                exit_date=exit_date,
-                exit_price=round(float(exit_price), 4) if exit_price is not None else None,
-                stop_price=float(stop) if stop is not None else None,
-                qty=int(qty),
-                gross_pnl=round(float(gross_pnl), 2),
-                costs=round(float(costs), 2),
-                net_pnl=round(float(net_pnl), 2),
-                r_multiple=round(float(r_mult), 4),
-                exit_reason=str(reason),
-                holding_days_actual=int(pos.get("days_held", holding_days)),
-            ))
-
-        # 2. Check for new entry signals
-        if len(open_positions) >= max_positions:
-            continue
-
-        for sym in syms_today:
-            if sym in open_positions:
+            pending_entries.pop(sym)
+            if sym in open_positions or len(open_positions) >= max_positions or sym not in rows:
                 continue
-            if len(open_positions) >= max_positions:
-                break
-            if sym not in signals_dict or sym not in enriched_dict:
+            bar = enriched_dict[sym].iloc[rows[sym]]
+            op = positive_price(bar["open"])
+            if op is None:
                 continue
-
-            df = enriched_dict[sym]
-            sig = signals_dict[sym]
-            date_col = df["date"] if "date" in df.columns else pd.Series(df.index)
-            today_rows = date_col[date_col == today].index
-            if len(today_rows) == 0:
+            entry_price = op * (1 + SLIPPAGE_PCT)
+            stop = entry_price - atr_mult * pending["atr"] if strategy_id != "S04" else None
+            risk_per_share = entry_price - stop if stop is not None else entry_price * 0.02
+            if risk_per_share <= 0 or not math.isfinite(risk_per_share) or (stop is not None and stop <= 0):
                 continue
-            i = today_rows[0]
-            if not sig.iloc[i]:
+            # The delivery buy fee is proportional; use the full outlay per
+            # share. A zero-risk/affordability quantity always skips the entry.
+            unit_outlay = entry_price + compute_zerodha_cost(entry_price, "BUY")
+            qty = min(int(risk_amount / risk_per_share), int(capital * 0.20 / entry_price), int(max(cash, 0.0) / unit_outlay))
+            if qty <= 0:
                 continue
-
-            # Need next bar for entry
-            if i + 1 >= len(df):
+            buy_cost = compute_zerodha_cost(entry_price * qty, "BUY")
+            outlay = entry_price * qty + buy_cost
+            if outlay > cash or compute_round_trip_cost(entry_price, entry_price, qty) / (risk_per_share * qty) > 0.25:
                 continue
-
-            next_bar = df.iloc[i + 1]
-            entry_price = float(next_bar["open"]) * (1 + SLIPPAGE_PCT)
-
-            # Compute stop
-            curr_bar = df.iloc[i]
-            atr = curr_bar.get("atr14", entry_price * 0.02)
-            if pd.isna(atr) or atr <= 0:
-                atr = entry_price * 0.02
-            stop_price = entry_price - atr_mult * float(atr)
-
-            # S04: no stop (pure time exit)
-            if strategy_id == "S04":
-                stop_price = None
-
-            # Position sizing
-            risk_per_share = entry_price - stop_price if stop_price else entry_price * 0.02
-            if risk_per_share <= 0:
-                continue
-            qty = max(1, int(risk_amount / risk_per_share))
-            # Cap at 20% of capital
-            max_val = capital * 0.20
-            if qty * entry_price > max_val:
-                qty = max(1, int(max_val / entry_price))
-
-            # Cost check
-            costs_est = compute_round_trip_cost(entry_price, entry_price, qty)
-            cost_in_r = costs_est / (risk_per_share * qty) if risk_per_share * qty > 0 else 999
-            if cost_in_r > 0.25:
-                continue  # cost gate
-
-            entry_date = date_col.iloc[i + 1] if i + 1 < len(date_col) else today
+            cash -= outlay
+            planned_idx = date_idx + holding_days
             open_positions[sym] = {
-                "entry_price": entry_price,
-                "stop_price": stop_price,
-                "qty": qty,
-                "entry_date": entry_date,
-                "days_held": 0,
+                "entry_date": today, "entry_idx": date_idx, "entry_price": entry_price,
+                "signal_date": pending["signal_date"], "stop_price": stop, "qty": qty,
+                "risk_per_share": risk_per_share, "buy_cost": buy_cost,
+                "planned_exit_idx": planned_idx,
+                "planned_exit_date": all_dates[planned_idx] if planned_idx < len(all_dates) else None,
+                "last_mark": op, "last_mark_date": today, "last_mark_idx": date_idx,
             }
 
-    # Close any remaining open positions at last available price
-    for sym, pos in open_positions.items():
-        if sym in enriched_dict:
-            df = enriched_dict[sym]
-            last_row = df.iloc[-1]
-            exit_price = float(last_row["close"]) * (1 - SLIPPAGE_PCT)
-            last_date = last_row["date"] if "date" in last_row else last_row.name
-            qty = pos["qty"]
-            entry_price = pos["entry_price"]
-            stop = pos.get("stop_price")
-            gross_pnl = (exit_price - entry_price) * qty
-            costs = compute_round_trip_cost(entry_price, exit_price, qty)
-            net_pnl = gross_pnl - costs
-            risk_per_share = abs(entry_price - stop) if stop else entry_price * 0.02
-            r_mult = net_pnl / (risk_per_share * qty) if risk_per_share * qty > 0 else 0.0
-            all_trades.append(LabTradeRecord(
-                symbol=str(sym),
-                strategy_id=str(strategy_id),
-                holding_days_target=int(holding_days),
-                entry_date=pos["entry_date"],
-                entry_price=float(entry_price),
-                exit_date=last_date,
-                exit_price=round(float(exit_price), 4) if exit_price is not None else None,
-                stop_price=float(stop) if stop is not None else None,
-                qty=int(qty),
-                gross_pnl=round(float(gross_pnl), 2),
-                costs=round(float(costs), 2),
-                net_pnl=round(float(net_pnl), 2),
-                r_multiple=round(float(r_mult), 4),
-                exit_reason="END_OF_DATA",
-                holding_days_actual=int(pos.get("days_held", 0)),
-            ))
+        # 3. Intraday stops, including on the entry date. Proceeds from these
+        # fills cannot fund opening orders from earlier that same session.
+        for sym, pos in sorted(list(open_positions.items())):
+            if sym not in rows:
+                continue
+            bar = enriched_dict[sym].iloc[rows[sym]]
+            op, low = positive_price(bar["open"]), positive_price(bar["low"])
+            stop = pos["stop_price"]
+            held = date_idx - pos["entry_idx"] + 1
+            if stop is not None and op is not None and op < stop:
+                close_position(sym, op * (1 - SLIPPAGE_PCT), today, "GAP_THROUGH_STOP", held)
+            elif stop is not None and low is not None and low <= stop:
+                close_position(sym, stop * (1 - SLIPPAGE_PCT), today, "STOP_HIT", held)
+            else:
+                mark = positive_price(bar["close"])
+                if mark is not None:
+                    pos["last_mark"], pos["last_mark_date"], pos["last_mark_idx"] = mark, today, date_idx
 
-    # Compute summary stats
-    summary = _compute_summary(all_trades, capital)
+        # 4. At the close, queue eligible signals for their next available bar.
+        # Reserve position slots, but do not inspect the future bar's price.
+        for sym, i in sorted(rows.items()):
+            if len(open_positions) + len(pending_entries) >= max_positions:
+                break
+            if sym in open_positions or sym in pending_entries:
+                continue
+            df, sig = enriched_dict[sym], signals_dict[sym]
+            if i + 1 >= len(df) or pd.isna(sig.iloc[i]) or not bool(sig.iloc[i]):
+                continue
+            curr = df.iloc[i]
+            close = positive_price(curr["close"])
+            if close is None:
+                continue
+            atr = positive_price(curr.get("atr14")) or close * 0.02
+            pending_entries[sym] = {"entry_date": df.iloc[i + 1]["date"], "signal_date": today, "atr": atr}
+
+        # Track the portfolio including open trades and estimated sell costs;
+        # stale symbols retain their last observed mark, never a future mark.
+        marked_value = 0.0
+        for pos in open_positions.values():
+            turnover = pos["last_mark"] * (1 - SLIPPAGE_PCT) * pos["qty"]
+            marked_value += turnover - compute_zerodha_cost(turnover, "SELL")
+        equity_curve.append(cash + marked_value)
+
+    # Backtest-only terminal liquidation, at each holding's last observed mark.
+    # This estimate is not available for new orders earlier in the replay.
+    for sym, pos in sorted(list(open_positions.items())):
+        close_position(sym, pos["last_mark"] * (1 - SLIPPAGE_PCT), pos["last_mark_date"],
+                       "END_OF_DATA", pos["last_mark_idx"] - pos["entry_idx"] + 1)
+    if equity_curve:
+        equity_curve[-1] = cash
+
+    all_trades.sort(key=lambda t: (t.exit_date, t.symbol, t.entry_date))
+    summary = _compute_summary(all_trades, capital, equity_curve, all_dates[0] if all_dates else None, all_dates[-1] if all_dates else None)
     return all_trades, summary
 
 
-def _compute_summary(trades: List[LabTradeRecord], capital: float) -> Dict[str, Any]:
+def _compute_summary(trades: List[LabTradeRecord], capital: float, equity_curve: Optional[List[float]] = None, start_date: Any = None, end_date: Any = None) -> Dict[str, Any]:
     MIN_SAMPLE = 100
     n = len(trades)
     if n == 0:
@@ -331,6 +308,7 @@ def _compute_summary(trades: List[LabTradeRecord], capital: float) -> Dict[str, 
             "total_costs": 0.0,
             "sample_ok": False,
             "sample_label": "INSUFFICIENT_SAMPLE",
+            "sample_scope": "FULL_HISTORY_SCREENING_NOT_OUT_OF_SAMPLE",
             "half1_expectancy": None,
             "half2_expectancy": None,
             "half_consistency": None,
@@ -355,26 +333,18 @@ def _compute_summary(trades: List[LabTradeRecord], capital: float) -> Dict[str, 
     total_pnl = float(np.sum(pnls))
     total_costs = float(np.sum(costs))
 
-    # CAGR estimate
-    dates = sorted([t.entry_date for t in trades if t.entry_date is not None])
-    if len(dates) >= 2:
-        import datetime
-        d0, d1 = dates[0], dates[-1]
-        if hasattr(d0, "toordinal"):
-            years = (d1.toordinal() - d0.toordinal()) / 365.25
-        else:
-            years = 2.0
-        years = max(years, 0.1)
-        final_val = capital + total_pnl
-        cagr_pct = ((final_val / capital) ** (1 / years) - 1) * 100 if capital > 0 else 0.0
+    # CAGR over the actual replay window, not the interval between entries.
+    if start_date is not None and end_date is not None and end_date > start_date and capital > 0:
+        years = max((end_date - start_date).days / 365.25, 0.1)
+        final_val = equity_curve[-1] if equity_curve else capital + total_pnl
+        cagr_pct = ((max(0.0, final_val) / capital) ** (1 / years) - 1) * 100
     else:
         cagr_pct = 0.0
 
-    # Max drawdown (simple, on cumulative PnL)
-    cum = np.cumsum(pnls)
-    peak = np.maximum.accumulate(cum)
-    dd = (cum - peak)
-    max_dd_pct = float(abs(dd.min()) / capital * 100) if capital > 0 else 0.0
+    # Peak-to-trough drawdown includes initial capital and open-position marks.
+    equity = np.asarray([capital, *(equity_curve if equity_curve is not None else (capital + np.cumsum(pnls)))], dtype=float)
+    peak = np.maximum.accumulate(equity)
+    max_dd_pct = float(np.max((peak - equity) / np.maximum(peak, 1e-12)) * 100)
 
     # Sharpe (annualized, rough)
     if n > 1 and np.std(r_mults) > 0:
@@ -409,6 +379,7 @@ def _compute_summary(trades: List[LabTradeRecord], capital: float) -> Dict[str, 
         "total_costs": round(float(total_costs), 2),
         "sample_ok": bool(sample_ok),
         "sample_label": str(sample_label),
+        "sample_scope": "FULL_HISTORY_SCREENING_NOT_OUT_OF_SAMPLE",
         "half1_expectancy": round(float(h1), 4),
         "half2_expectancy": round(float(h2), 4),
         "half_consistency": round(float(half_consistency), 4),

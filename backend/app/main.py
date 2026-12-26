@@ -83,7 +83,14 @@ def verify_token(
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting Swing Trading Intelligence Platform Backend...")
-    init_db()
+    readiness = init_db()
+    app.state.db_readiness = readiness
+    if readiness.get("status") != "HEALTHY":
+        # Keep health/diagnostic endpoints available, but do not start jobs that
+        # can fail or write to an unverified database schema.
+        logger.warning("Database not ready; background jobs paused until restart with reviewed migrations.")
+        yield
+        return
     # Cache instruments in non-blocking background thread on boot so Uvicorn starts immediately
     import threading
     def _async_load_instruments():
@@ -112,33 +119,15 @@ async def lifespan(app: FastAPI):
         def _async_lab_catchup():
             try:
                 from app.db import transaction_context
-                from app.lab.models_lab import LabStudy
-                from app.lab.evaluator import evaluate_study
-                from app.lab.persist import persist_evaluation_result
-                from app.lab.ingest_paper import refresh_indian_paper_bars
-                from app.engine.research_loader import load_research_bars_for_paper
+                from app.api.routes_lab_paper import run_nightly_evaluation
 
-                logger.info("[Lab] Running startup forward paper catch-up: refreshing Indian bars first...")
                 with transaction_context() as db:
-                    refresh_indian_paper_bars(db)
-                    bars_dict, data_through_date = load_research_bars_for_paper(db=db, force_refresh=True)
-
-                    active_studies = db.query(LabStudy).filter(LabStudy.status == "ACTIVE").all()
-                    for study in active_studies:
-                        try:
-                            res = evaluate_study(
-                                study_id=study.id,
-                                db=db,
-                                preloaded_bars=bars_dict,
-                                preloaded_data_through_date=data_through_date,
-                            )
-                            if res.get("status") == "OK":
-                                persist_evaluation_result(study_id=study.id, result=res, db=db)
-                            elif res.get("status") == "STALE_DATA":
-                                logger.warning(f"[Lab] Catchup suspended for {study.id}: data is stale ({res.get('reason')})")
-                        except Exception as study_err:
-                            logger.warning(f"[Lab] Catchup failed for study {study.id}: {study_err}")
-                logger.info("[Lab] Startup forward paper catch-up complete.")
+                    result = run_nightly_evaluation(db=db)
+                if result.get("status") == "OK":
+                    logger.info("[Lab] Startup catch-up complete (%s studies evaluated).", result.get("successful"))
+                else:
+                    logger.warning("[Lab] Startup catch-up status: %s (%s/%s succeeded).",
+                                   result.get("status"), result.get("successful", 0), result.get("evaluated", 0))
             except Exception as catchup_err:
                 logger.warning(f"[Lab] Startup catch-up failed: {catchup_err}")
 
