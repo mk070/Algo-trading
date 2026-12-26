@@ -185,6 +185,8 @@ class AppSettings(BaseSettings):
     )
     database_url_unpooled: Optional[str] = Field(default=None, alias="DATABASE_URL_UNPOOLED")
     research_data_source: str = Field(default="parquet", alias="RESEARCH_DATA_SOURCE")
+    # Independent private local cache; not a Neon table or paper-study universe.
+    nse_discovery_db_path: Optional[str] = Field(default=None, alias="NSE_DISCOVERY_DB_PATH")
 
     # Neon Cloud Services (Auth, Realtime, Branch)
     neon_branch: Optional[str] = Field(default=None, alias="NEON_BRANCH")

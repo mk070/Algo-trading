@@ -277,7 +277,7 @@ function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<
           <span className="text-[11px] text-slate-400">Select a symbol to audit the trade chart.</span>
         </div>
         {holdings.length === 0 ? <EmptyRow>No open paper holdings recorded.</EmptyRow> : (
-          <div className="overflow-x-auto"><table className="w-full text-xs">
+          <div role="region" aria-label="Open paper holdings, scroll horizontally" tabIndex={0} className="overflow-x-auto max-w-full focus-visible:outline focus-visible:outline-indigo-400"><table className="w-full text-xs">
             <thead className="text-slate-400 text-left border-b border-slate-800"><tr>{['Strategy', 'Symbol', 'Quantity', 'Entry date', 'Entry price', 'Stop', 'Unrealized P&L'].map(n => <th className="px-3 py-2 whitespace-nowrap" key={n}>{n}</th>)}</tr></thead>
             <tbody>{holdings.map((h, i) => (
               <tr key={h.id ?? `${h.strategy_id}-${h.symbol}-${i}`}
@@ -297,10 +297,10 @@ function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
           <h2 className="text-sm text-white font-semibold">Next-session recorded signals</h2>
-          <span className="text-xs text-slate-400">Observation only · No broker orders</span>
+          <span className="text-xs text-slate-400">{staleness.is_stale && signals.length ? "Saved historical records · Not current instructions" : "Observation only · No broker orders"}</span>
         </div>
         {signals.length === 0 ? <EmptyRow>No next-session signals recorded.</EmptyRow> : (
-          <div className="overflow-x-auto"><table className="w-full text-xs">
+          <div role="region" aria-label="Recorded paper signals, scroll horizontally" tabIndex={0} className="overflow-x-auto max-w-full focus-visible:outline focus-visible:outline-indigo-400"><table className="w-full text-xs">
             <thead className="text-slate-400 text-left border-b border-slate-800"><tr>{['Strategy', 'Symbol', 'Signal date', 'Planned entry', 'Stop', 'Paper quantity', 'Reason'].map(n => <th className="px-3 py-2 whitespace-nowrap" key={n}>{n}</th>)}</tr></thead>
             <tbody>{signals.map((s, i) => (
               <tr key={`${s.strategy_id}-${s.symbol}-${s.signal_date}-${i}`} className="border-b border-slate-800/60 text-slate-300">
@@ -318,7 +318,7 @@ function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<
           <span className="text-[11px] text-slate-400">Select a trade for observed fills, risk levels and recorded exits.</span>
         </div>
         {trades.length === 0 ? <EmptyRow>No paper fills recorded.</EmptyRow> : (
-          <div className="overflow-x-auto"><table className="w-full text-xs">
+          <div role="region" aria-label="Recent paper trades, scroll horizontally" tabIndex={0} className="overflow-x-auto max-w-full focus-visible:outline focus-visible:outline-indigo-400"><table className="w-full text-xs">
             <thead className="text-slate-400 text-left border-b border-slate-800"><tr>{['Date', 'Strategy', 'Symbol', 'Side', 'Quantity', 'Simulated fill', 'Net P&L', 'Exit reason'].map(n => <th className="px-3 py-2 whitespace-nowrap" key={n}>{n}</th>)}</tr></thead>
             <tbody>{trades.map(t => (
               <tr key={t.id} onClick={t.id != null ? () => openTrade(t) : undefined} className={`border-b border-slate-800/60 text-slate-300 ${t.id != null ? 'cursor-pointer hover:bg-slate-800/50' : ''}`}>
@@ -391,11 +391,12 @@ export const PaperTradingPage: React.FC = () => {
           <h1 className="text-xl font-bold text-white flex items-center gap-2"><FlaskConical className="w-5 h-5 text-indigo-400" /> Paper Trading Lab</h1>
           <p className="text-sm text-slate-400 mt-1">Active Indian swing studies · {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} virtual capital independently per strategy</p>
         </div>
-        <button type="button" onClick={() => setRefresh(n => n + 1)} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-2 text-sm text-slate-200"><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Refresh records</button>
+        <button type="button" onClick={() => setRefresh(n => n + 1)} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-2 min-h-[44px] text-sm text-slate-200"><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Refresh records</button>
       </div>
       <div className="flex flex-wrap gap-2 items-center">
-        <Link to="/strategy-lab" className="inline-flex gap-1.5 items-center rounded-lg bg-indigo-950/50 hover:bg-indigo-900/50 border border-indigo-800 px-3 py-2 text-indigo-200 text-xs font-medium">Manage swing strategies <ArrowRight className="w-3.5 h-3.5" /></Link>
-        <Link to="/fno-signals" className="inline-flex gap-1.5 items-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-2 text-slate-200 text-xs font-medium">F&amp;O paper signals <ArrowRight className="w-3.5 h-3.5" /></Link>
+        <Link to="/strategy-lab" className="inline-flex gap-1.5 items-center rounded-lg bg-indigo-950/50 hover:bg-indigo-900/50 border border-indigo-800 px-3 py-2 min-h-[44px] text-indigo-200 text-xs font-medium">Manage swing strategies <ArrowRight className="w-3.5 h-3.5" /></Link>
+        <Link to="/strategy-lab?tab=paper" className="inline-flex gap-1.5 items-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 min-h-[44px] px-3 py-2 text-slate-200 text-xs font-medium">Review swing paper performance <ArrowRight className="w-3.5 h-3.5" /></Link>
+        <Link to="/fno-signals" className="inline-flex gap-1.5 items-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-3 py-2 min-h-[44px] text-slate-200 text-xs font-medium">F&amp;O paper signals <ArrowRight className="w-3.5 h-3.5" /></Link>
       </div>
       <p className="flex items-start gap-2 bg-slate-900/60 p-3 rounded-lg border border-slate-800 text-xs text-slate-300"><ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0" /> Simulated paper research only. No broker orders or real funds. Market values and performance reflect recorded evaluations, not predictions or guaranteed returns.</p>
       {error && <p role="alert" className="bg-rose-950/40 border border-rose-800 text-rose-300 rounded-lg p-3 text-sm">{error}</p>}

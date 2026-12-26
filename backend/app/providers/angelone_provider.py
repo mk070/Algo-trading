@@ -2,6 +2,7 @@ import datetime
 import importlib
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -370,70 +371,100 @@ class AngelOneProvider:
         return results
 
     def quotes(self, symbols: List[str]) -> Dict[str, Quote]:
+        """Timestamp-bearing full market quotes, <=50 exchange tokens per request."""
         quotes_dict: Dict[str, Quote] = {}
         if not self._ensure_session():
             return quotes_dict
-
+        identities: Dict[tuple, List[str]] = {}
         for sym in symbols:
-            clean_sym, exchange = self._symbol_exchange(sym)
+            _, exchange = self._symbol_exchange(sym)
             token = self.get_token(sym)
-            if not token:
-                continue
-            try:
-                record = self._instrument_record(sym)
-                if clean_sym in ("SENSEX", "BSESN"):
-                    trading_symbol = "SENSEX"
-                elif clean_sym in ("NIFTY", "NIFTY50"):
-                    trading_symbol = "Nifty 50"
-                else:
-                    trading_symbol = record.get("raw_symbol", clean_sym + "-EQ") if record else clean_sym + "-EQ"
-                res = self._paced_api_call("ltp", 0.12, self.smart_api.ltpData, exchange, trading_symbol, token)
+            if token:
+                identities.setdefault((exchange, str(token)), []).append(sym)
+        pairs = list(identities)
+        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
-                if res and res.get("status") and res.get("data"):
-                    d = res["data"]
-                    last_price = float(d.get("ltp", 0.0))
-                    prev_c = float(d.get("close", last_price))
-                    chg = round(last_price - prev_c, 2) if prev_c > 0 else 0.0
-                    chg_pct = round(((last_price - prev_c) / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
-                    now = datetime.datetime.now(datetime.timezone.utc)
-                    ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
-                    raw_ts = d.get("exchTradeTime") or d.get("exchange_timestamp") or d.get("timestamp")
-                    ex_ts = as_utc_timestamp(raw_ts, naive_tz=ist)
-                    if ex_ts is None and isinstance(raw_ts, str):
-                        try:
-                            ex_ts = datetime.datetime.strptime(raw_ts, "%d-%b-%Y %H:%M:%S").replace(tzinfo=ist).astimezone(datetime.timezone.utc)
-                        except ValueError:
-                            pass
-                    q = Quote(
-                        symbol=clean_sym,
-                        last_price=last_price,
-                        price=last_price,
-                        day_volume=0.0,
-                        timestamp=ex_ts or now,
-                        exchange_ts=ex_ts or now,
-                        received_ts=now,
-                        freshness=classify_quote_freshness(ex_ts, now, realtime=True),
-                        source=self.name,
-                        provider=self.name,
-                        is_realtime=True,
-                        realtime=True,
-                        is_stale=False,
-                        open=float(d.get("open", last_price)),
-                        high=float(d.get("high", last_price)),
-                        low=float(d.get("low", last_price)),
-                        close=prev_c,
-                        prev_close=prev_c,
-                        change=chg,
-                        change_pct=chg_pct,
-                    )
-                    quotes_dict[clean_sym] = q
-                    quotes_dict[sym] = q
-                    self.last_quote_time[clean_sym] = now
+        def number(value, *, positive=False):
+            try:
+                n = float(value)
+                return n if math.isfinite(n) and (not positive or n > 0) else None
+            except (TypeError, ValueError, OverflowError):
+                return None
+
+        def parse_timestamp(value):
+            ts = as_utc_timestamp(value, naive_tz=ist)
+            if ts is not None:
+                return ts
+            if isinstance(value, str):
+                try:
+                    return datetime.datetime.strptime(value, "%d-%b-%Y %H:%M:%S").replace(tzinfo=ist).astimezone(datetime.timezone.utc)
+                except ValueError:
+                    pass
+            return None
+
+        for i in range(0, len(pairs), 50):
+            batch = pairs[i:i+50]
+            exchange_tokens = {}
+            for exchange, token in batch:
+                exchange_tokens.setdefault(exchange, []).append(token)
+            try:
+                response = self._paced_api_call("full_quote", 1.1, self.smart_api.getMarketData, "FULL", exchange_tokens)
+                if not response or not response.get("status"):
+                    continue
+                data = response.get("data") or {}
+                fetched = data.get("fetched") or []
+                mapped = {}
+                duplicates = set()
+                for item in fetched:
+                    if not isinstance(item, dict):
+                        continue
+                    identity = (str(item.get("exchange")), str(item.get("symbolToken")))
+                    if identity in mapped and mapped[identity] != item:
+                        duplicates.add(identity)
+                    mapped[identity] = item
+                now = datetime.datetime.now(datetime.timezone.utc)
+                for identity in batch:
+                    d = mapped.get(identity, {})
+                    if identity in duplicates:
+                        continue
+                    price = number(d.get("ltp"), positive=True)
+                    if price is None:
+                        continue
+                    chg = number(d.get("netChange"))
+                    prev_c = number(price - chg, positive=True) if chg is not None else number(d.get("close"), positive=True)
+                    if chg is None and prev_c is not None:
+                        chg = round(price - prev_c, 2)
+                    chg_pct = number(d.get("percentChange"))
+                    if chg_pct is None and chg is not None and prev_c:
+                        chg_pct = round(chg / prev_c * 100, 2)
+                    # A current response/feed heartbeat cannot make an old last trade fresh.
+                    ex_ts = parse_timestamp(d.get("exchTradeTime") or d.get("exchange_timestamp"))
+                    # Some non-traded indices report a Unix-epoch placeholder.
+                    if ex_ts is not None and ex_ts.year < 2000:
+                        ex_ts = None
+                    depth = d.get("depth") or {}
+                    buys, sells = depth.get("buy") or [], depth.get("sell") or []
+                    bid = number(buys[0].get("price"), positive=True) if buys else None
+                    ask = number(sells[0].get("price"), positive=True) if sells else None
+                    for sym in identities[identity]:
+                        clean_sym, _ = self._symbol_exchange(sym)
+                        q = Quote(symbol=clean_sym, price=price, provider=self.name,
+                                  market="IN", exchange_ts=ex_ts or now, received_ts=now,
+                                  freshness=classify_quote_freshness(ex_ts, now, realtime=True),
+                                  realtime=True, day_volume=number(d.get("tradeVolume")) or 0.0,
+                                  open=number(d.get("open"), positive=True), high=number(d.get("high"), positive=True),
+                                  low=number(d.get("low"), positive=True), close=prev_c, prev_close=prev_c,
+                                  change=chg, change_pct=chg_pct, bid=bid, ask=ask)
+                        # Original qualified symbols retain their exact identity.
+                        quotes_dict[sym] = q
+                        if identity[0] == "NSE":
+                            quotes_dict.setdefault(clean_sym, q)
+                        if ex_ts is not None:
+                            self.last_quote_time[clean_sym] = ex_ts
             except ProviderRateLimitError:
                 raise
             except Exception as e:
-                logger.error(f"Failed to fetch Angel One quote for {sym}: {type(e).__name__}")
-
+                logger.warning("Angel One full quote batch failed: %s", type(e).__name__)
         return quotes_dict
 
     def health(self) -> ProviderHealth:

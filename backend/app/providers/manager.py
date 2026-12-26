@@ -269,7 +269,7 @@ class ProviderManager:
                     existing.open = q.open
                     existing.high = q.high
                     existing.low = q.low
-                    existing.close = q.prev_close or q.close
+                    existing.close = q.prev_close
                 else:
                     new_q = LatestQuote(
                         symbol=sym,
@@ -284,7 +284,7 @@ class ProviderManager:
                         open=q.open,
                         high=q.high,
                         low=q.low,
-                        close=q.prev_close or q.close,
+                        close=q.prev_close,
                     )
                     db.add(new_q)
             db.commit()
@@ -324,6 +324,13 @@ class ProviderManager:
             QuoteFreshness.DELAYED: 2, QuoteFreshness.FRESH: 3,
         }
         fetched = set()
+        def display_rank(quote):
+            # Fresh realtime broker quotes always win. If neither is eligible
+            # for decisions, retain a verified Upstox/Angel last trade instead
+            # of replacing it with a delayed Yahoo receipt-time snapshot.
+            if market == "IN" and quote.provider in {"upstox", "angelone"} and quote.realtime and quote.freshness == QuoteFreshness.STALE:
+                return 2.5
+            return ranks[quote.freshness]
         def aware(ts):
             return ts if ts.tzinfo else ts.replace(tzinfo=datetime.timezone.utc)
 
@@ -331,7 +338,7 @@ class ProviderManager:
             if quote.provider in {"synthetic_fallback", "mock", "synthetic_fixture"} or not math.isfinite(quote.price) or quote.price <= 0:
                 return False
             existing = quotes.get(symbol)
-            if existing is not None and (ranks[existing.freshness], aware(existing.exchange_ts)) > (ranks[quote.freshness], aware(quote.exchange_ts)):
+            if existing is not None and (display_rank(existing), aware(existing.exchange_ts)) > (display_rank(quote), aware(quote.exchange_ts)):
                 return False
             quotes[symbol] = quote
             return True
@@ -352,14 +359,14 @@ class ProviderManager:
                         declared = QuoteFreshness.UNAVAILABLE
                     ts = aware(row.exchange_ts)
                     freshness = classify_quote_freshness(ts, now, bool(row.realtime), declared)
-                    prev_c = row.close or row.open or row.price
+                    prev_c = row.close if row.close and row.close > 0 else None
                     accept(row.symbol, Quote(
                         symbol=row.symbol, market=market, price=row.price, provider=row.provider,
                         exchange_ts=ts, received_ts=row.received_ts, freshness=freshness,
                         realtime=row.realtime, day_volume=row.day_volume, open=row.open,
                         high=row.high, low=row.low, close=row.close, prev_close=prev_c,
-                        change=round(row.price - prev_c, 2) if prev_c > 0 else 0.0,
-                        change_pct=round((row.price - prev_c) * 100.0 / prev_c, 2) if prev_c > 0 else 0.0,
+                        change=round(row.price - prev_c, 2) if prev_c is not None else None,
+                        change_pct=round((row.price - prev_c) * 100.0 / prev_c, 2) if prev_c is not None else None,
                     ))
             except Exception as e:
                 logger.warning(f"Error fetching shared quotes from DB: {type(e).__name__}")
@@ -370,6 +377,12 @@ class ProviderManager:
             missing = missing_symbols()
             if not missing:
                 break
+            if market == "IN" and provider.name == "yfinance":
+                # A delayed public quote cannot improve a genuine broker last
+                # trade. Avoid unnecessary public requests for those symbols.
+                missing = [sym for sym in missing if sym not in quotes or display_rank(quotes[sym]) < 2.5]
+                if not missing:
+                    continue
             try:
                 rl = request_layers.get(provider.name)
                 req_key = f"quotes:{provider.name}:{market}:{','.join(sorted(missing))}"
@@ -394,14 +407,14 @@ class ProviderManager:
                     if raw_q.is_stale and declared == QuoteFreshness.FRESH:
                         declared = QuoteFreshness.STALE
                     freshness = classify_quote_freshness(ts, now, realtime, declared)
-                    prev_c = raw_q.prev_close or raw_q.close or raw_q.open or raw_q.price
+                    prev_c = raw_q.prev_close if raw_q.prev_close and raw_q.prev_close > 0 else None
                     q = Quote(
                         symbol=sym, market=market, price=raw_q.price, provider=raw_q.provider or provider.name,
                         exchange_ts=ts, received_ts=raw_q.received_ts, freshness=freshness,
                         realtime=realtime, day_volume=raw_q.day_volume, open=raw_q.open, high=raw_q.high,
-                        low=raw_q.low, close=raw_q.close or prev_c, prev_close=prev_c,
-                        change=raw_q.change if raw_q.change is not None else (round(raw_q.price - prev_c, 2) if prev_c > 0 else 0.0),
-                        change_pct=raw_q.change_pct if raw_q.change_pct is not None else (round((raw_q.price - prev_c) * 100.0 / prev_c, 2) if prev_c > 0 else 0.0),
+                        low=raw_q.low, close=raw_q.close, prev_close=prev_c,
+                        change=raw_q.change if raw_q.change is not None else (round(raw_q.price - prev_c, 2) if prev_c is not None else None),
+                        change_pct=raw_q.change_pct if raw_q.change_pct is not None else (round((raw_q.price - prev_c) * 100.0 / prev_c, 2) if prev_c is not None else None),
                         bid=raw_q.bid, ask=raw_q.ask,
                     )
                     if accept(sym, q):

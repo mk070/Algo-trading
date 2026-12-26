@@ -61,6 +61,9 @@ export const SystemHealthPage: React.FC = () => {
         </button>
       </div>
 
+      {/* Independent private NSE discovery census; not the frozen Strategy Lab universe. */}
+      <UniverseCoveragePanel market="IN" />
+
       {/* Provider Health Cards */}
       <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
         <h2 className="text-sm font-bold text-slate-100">Scanner lead time · last 60 sessions</h2>

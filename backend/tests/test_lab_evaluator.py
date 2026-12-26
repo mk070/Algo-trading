@@ -102,15 +102,16 @@ def test_build_reason_text_all_strategies():
 
 # ─── 3. Staleness Calculation ────────────────────────────────────────────────
 
-def test_paper_data_staleness():
-    today = datetime.date.today()
-    assert get_paper_data_staleness(today) == 0
+def test_paper_data_staleness(monkeypatch):
+    # Anchor to an actual completed exchange session, independent of the
+    # machine's midnight, weekends, and Christmas holiday.
+    last_session = datetime.date(2026, 12, 24)
+    monkeypatch.setattr("app.engine.calendars.get_last_completed_trading_session", lambda market: last_session)
+    assert get_paper_data_staleness(datetime.date(2026, 12, 27)) == 0
+    assert get_paper_data_staleness(last_session) == 0
     assert get_paper_data_staleness(None) == -1
-
-    # 10 days ago should yield at least 6 missed weekdays
-    past = today - datetime.timedelta(days=10)
-    staleness = get_paper_data_staleness(past)
-    assert staleness >= 6
+    # Dec 18 and Dec 21-24; weekends and Christmas are not missing bars.
+    assert get_paper_data_staleness(datetime.date(2026, 12, 17)) == 5
 
 
 # ─── 4. Non-Liquidating Evaluator Behavior ───────────────────────────────────

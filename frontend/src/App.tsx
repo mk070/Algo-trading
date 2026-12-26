@@ -6,7 +6,7 @@ import { Topbar, WorkspaceTab } from './components/Topbar';
 import { QuickSearchModal } from './components/QuickSearchModal';
 import { CustomAlertsModal } from './components/CustomAlertsModal';
 import { ChartModal } from './components/ChartModal';
-import { ALL_NAV_ITEMS } from './components/navItems';
+import { ALL_NAV_ITEMS, matchesNavItem, workspaceTabId } from './components/navItems';
 import { BacktestsPage } from './pages/BacktestsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { JournalPage } from './pages/JournalPage';
@@ -85,65 +85,61 @@ const Workspace: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // OpenStock Workspace Tabs
+  // Preserve the selected Strategy Lab view and subtab in each workspace tab.
   const [activeTabs, setActiveTabs] = useState<WorkspaceTab[]>([
-    { id: 'overview', label: 'Overview', to: '/' },
-    { id: 'watchlist', label: 'Watchlist', to: '/watchlist' },
-    { id: 'heatmap', label: 'Market Heatmap', to: '/heatmap' },
+    { id: 'overview', label: 'Overview & scanner', to: '/' },
+    { id: 'watchlist', label: 'Watchlist & quotes', to: '/watchlist' },
   ]);
   const [activeTabId, setActiveTabId] = useState<string>('overview');
 
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Sync route changes with workspace tabs
   useEffect(() => {
-    const path = location.pathname;
-    if (path === '/') {
-      setActiveTabId('overview');
-    } else if (path === '/watchlist') {
-      setActiveTabId('watchlist');
-    } else {
-      const match = ALL_NAV_ITEMS.find((n) => n.to === path);
-      if (match) {
-        const tabId = match.to.replace('/', '');
-        setActiveTabs((prev) => {
-          if (!prev.some((t) => t.id === tabId)) {
-            return [...prev, { id: tabId, label: match.label, to: match.to, closable: true }];
-          }
-          return prev;
-        });
-        setActiveTabId(tabId);
-      }
-    }
-  }, [location.pathname]);
+    const match = ALL_NAV_ITEMS.find(item => matchesNavItem(item, location.pathname, location.search));
+    if (!match) return;
+    const id = workspaceTabId(match);
+    const to = location.pathname + location.search;
+    setActiveTabs(previous => {
+      const existing = previous.find(tab => tab.id === id);
+      if (existing) return existing.to === to ? previous : previous.map(tab => tab.id === id ? { ...tab, to } : tab);
+      return [...previous, { id, label: match.label, to, closable: true }];
+    });
+    setActiveTabId(id);
+    setGlobalChartSymbol(null);
+    setIsMobileMenuOpen(false);
+  }, [location.pathname, location.search]);
 
   const handleSelectTab = (tabId: string) => {
+    const tab = activeTabs.find(t => t.id === tabId);
+    if (!tab) return;
     setActiveTabId(tabId);
-    const tab = activeTabs.find((t) => t.id === tabId);
-    if (tab?.to) {
+    if (tab.to) {
+      setGlobalChartSymbol(null);
       navigate(tab.to);
-    } else if (tab?.symbol) {
+    } else if (tab.symbol) {
       setGlobalChartSymbol(tab.symbol);
     }
   };
 
+  const closeGlobalChart = () => {
+    setGlobalChartSymbol(null);
+    const current = ALL_NAV_ITEMS.find(item => matchesNavItem(item, location.pathname, location.search));
+    if (current) setActiveTabId(workspaceTabId(current));
+  };
+
   const handleCloseTab = (tabId: string) => {
-    setActiveTabs((prev) => {
-      const next = prev.filter((t) => t.id !== tabId);
-      if (activeTabId === tabId) {
-        const last = next[next.length - 1];
-        if (last) {
-          setActiveTabId(last.id);
-          if (last.to) navigate(last.to);
-          else if (last.symbol) setGlobalChartSymbol(last.symbol);
-        }
-      }
-      return next;
-    });
-    if (globalChartSymbol && tabId === `chart-${globalChartSymbol}`) {
+    const next = activeTabs.filter(tab => tab.id !== tabId);
+    setActiveTabs(next);
+    if (activeTabId !== tabId) return;
+    const current = ALL_NAV_ITEMS.find(item => matchesNavItem(item, location.pathname, location.search));
+    const fallback = next.find(tab => current && tab.id === workspaceTabId(current)) || next[next.length - 1];
+    if (!fallback) return;
+    if (fallback.to) {
       setGlobalChartSymbol(null);
-    }
+      navigate(fallback.to);
+    } else if (fallback.symbol) setGlobalChartSymbol(fallback.symbol);
+    setActiveTabId(fallback.id);
   };
 
   const handleOpenChartTab = (symbol: string) => {
@@ -275,7 +271,8 @@ const Workspace: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col lg:flex-row font-sans overflow-x-hidden">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col lg:flex-row font-sans overflow-x-clip">
+      <a href="#workspace-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[80] focus:bg-indigo-600 focus:text-white focus:p-3 focus:rounded-md">Skip to workspace content</a>
       {/* Left Sidebar (OpenStock Institutional Layout) */}
       <Sidebar
         currentMarket={currentMarket}
@@ -287,7 +284,7 @@ const Workspace: React.FC = () => {
       />
 
       {/* Main Terminal Shell */}
-      <div className="flex-1 flex flex-col min-w-0 w-full overflow-x-hidden">
+      <div className="flex-1 flex flex-col min-w-0 w-full">
         {/* Sticky Topbar with Workspace Tabs & Market Controls */}
         <Topbar
           currentMarket={currentMarket}
@@ -299,6 +296,7 @@ const Workspace: React.FC = () => {
           onOpenSearch={() => setIsSearchOpen(true)}
           onOpenCustomAlerts={() => setIsCustomAlertsOpen(true)}
           onToggleMobileMenu={() => setIsMobileMenuOpen(true)}
+          isMobileMenuOpen={isMobileMenuOpen}
           activeTabs={activeTabs}
           activeTabId={activeTabId}
           onSelectTab={handleSelectTab}
@@ -319,7 +317,7 @@ const Workspace: React.FC = () => {
         {/* Interactive Candlestick Chart Modal */}
         <ChartModal
           isOpen={Boolean(globalChartSymbol)}
-          onClose={() => setGlobalChartSymbol(null)}
+          onClose={closeGlobalChart}
           symbol={globalChartSymbol}
           market={currentMarket}
         />
@@ -351,10 +349,12 @@ const Workspace: React.FC = () => {
           </div>
         )}
 
+        {/* Lab routes are India-only; the header market selector controls market data views. */}
+        {["/strategy-lab", "/paper-trading", "/fno-signals"].includes(location.pathname) && <div className="px-3 sm:px-4 lg:px-6 pt-3 text-xs text-slate-400"><span className="rounded-md bg-indigo-950/50 border border-indigo-900 px-2 py-1 text-indigo-200">India-only paper workspace</span></div>}
         {/* Primary Page Content Canvas */}
-        <main className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 lg:p-6 min-w-0">
+        <main id="workspace-content" tabIndex={-1} className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 lg:p-6 min-w-0">
           <Routes>
-            <Route path="/" element={<DashboardPage currentMarket={currentMarket} onMarketChange={handleMarketChange} />} />
+            <Route path="/" element={<DashboardPage key={currentMarket} currentMarket={currentMarket} onMarketChange={handleMarketChange} />} />
             <Route path="/watchlist" element={<WatchlistPage currentMarket={currentMarket} />} />
             <Route path="/heatmap" element={<HeatmapPage currentMarket={currentMarket} onMarketChange={handleMarketChange} />} />
             <Route path="/positions" element={<PositionsPage currentMarket={currentMarket} />} />

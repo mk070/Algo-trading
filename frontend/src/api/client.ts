@@ -434,8 +434,10 @@ export const apiClient = {
     return fetchJson(`${API_BASE}/value-radar?market=${market}`);
   },
 
-  async getUniverseCoverage(market: string = 'IN') {
-    return fetchJson(`${API_BASE}/universe/coverage?market=${market}`);
+  async getUniverseCoverage(market: string = 'IN', options: { limit?: number; offset?: number; status?: string } = {}) {
+    const query = new URLSearchParams({ market, limit: String(options.limit ?? 100), offset: String(options.offset ?? 0) });
+    if (options.status && options.status !== 'ALL') query.set('status', options.status);
+    return fetchJson(`${API_BASE}/universe/coverage?${query.toString()}`);
   },
 
   async exportUniverseCoverageCsv(market: string = 'IN') {

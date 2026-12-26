@@ -307,7 +307,7 @@ const BacktestTab: React.FC = () => {
             className="w-16 px-2 py-1.5 rounded bg-slate-800 border border-slate-700 text-white text-sm"
           />
         </div>
-        <div className="flex gap-2 ml-auto">
+        <div className="flex flex-wrap gap-2 w-full sm:w-auto sm:ml-auto">
           <button onClick={syncRegistry} disabled={syncing} className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-sm">
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} /> Sync Registry
           </button>
@@ -328,13 +328,13 @@ const BacktestTab: React.FC = () => {
       <div className="space-y-2">
         {strategies.map(s => (
           <div key={s.id} className="rounded-lg bg-slate-900/60 border border-slate-800 overflow-hidden">
-            <div className="flex items-center gap-3 px-4 py-3">
+            <div className="grid grid-cols-[2rem_minmax(0,1fr)] sm:flex items-start sm:items-center gap-3 px-3 sm:px-4 py-3">
               <span className="text-xs font-mono text-indigo-400 w-8 flex-shrink-0">{s.id}</span>
               <div className="flex-1 min-w-0">
-                <div className="font-medium text-sm text-white truncate">{s.name}</div>
-                <div className="text-xs text-slate-400 truncate">{s.description?.split('\n')[0] || ''}</div>
+                <div className="font-medium text-sm text-white break-words">{s.name}</div>
+                <div className="text-xs text-slate-400 break-words">{s.description?.split('\n')[0] || ''}</div>
               </div>
-              <div className="flex gap-2 flex-wrap justify-end">
+              <div className="col-span-2 flex gap-2 flex-wrap justify-start sm:justify-end min-w-0">
                 {selectedHolding.map(hd => {
                   const key = `${s.id}-${hd}`;
                   const run = runMap[key];
@@ -346,7 +346,7 @@ const BacktestTab: React.FC = () => {
                         onClick={() => runStrategy(s.id, hd)}
                         data-testid={`run-${key}`}
                         disabled={!s.enabled || !validSettings || !!isRunning || runningId === key}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium transition-colors ${isRunning ? 'bg-amber-900/50 text-amber-300' : 'bg-slate-700 hover:bg-slate-600 text-white'}`}
+                        className={`flex items-center gap-1 px-2.5 py-1 min-h-[44px] rounded text-xs font-medium transition-colors ${isRunning ? 'bg-amber-900/50 text-amber-300' : 'bg-slate-700 hover:bg-slate-600 text-white'}`}
                       >
                         {isRunning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
                         {hd}d
@@ -501,7 +501,7 @@ const RankTab: React.FC = () => {
       <div className="text-sm text-slate-400">Ranking compares {formatVirtualCapital(DEFAULT_CAPITAL)} per strategy only. {disclaimer}</div>
 
       {/* Sort control */}
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex items-center flex-wrap gap-2 text-sm">
         <span className="text-slate-400">Sort by:</span>
         {['rank', 'expectancy', 'trades', 'cagr'].map(f => (
           <button key={f} onClick={() => setSortField(f)}
@@ -513,7 +513,7 @@ const RankTab: React.FC = () => {
       </div>
 
       {/* Results table */}
-      <div className="overflow-x-auto rounded-lg border border-slate-800">
+      <div role="region" aria-label="Ranked strategy results, scroll horizontally" tabIndex={0} className="overflow-x-auto rounded-lg border border-slate-800 max-w-full focus-visible:outline focus-visible:outline-indigo-400">
         <table className="w-full text-sm text-slate-200">
           <thead>
             <tr className="border-b border-slate-800 bg-slate-900/80 text-xs text-slate-400">
@@ -593,7 +593,7 @@ const RankTab: React.FC = () => {
               className="w-full px-3 py-2 rounded bg-slate-800 border border-slate-700 text-white text-sm" />
           </div>
         </div>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-sm text-slate-400">
             {selected.size > 0 ? (
               <span>Selected: {[...selected].join(', ')} · {formatVirtualCapital(DEFAULT_CAPITAL)} independent virtual capital each (not pooled)</span>
@@ -788,13 +788,13 @@ const PaperTab: React.FC = () => {
                 const lastRow = dailyRows[dailyRows.length - 1];
                 return (
                   <div key={sid} className="rounded-lg bg-slate-900/60 border border-slate-800 overflow-hidden">
-                    <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
                       <div>
                         <span className="text-indigo-400 font-mono text-sm mr-2">{sid}</span>
                         <span className="text-white text-sm">{entry.holding_days}d hold</span>
                       </div>
                       {lastRow && (
-                        <div className="flex gap-4 text-sm">
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
                           <span className="text-slate-400">Equity: <span className="text-white">{fmtINR(lastRow.total_equity)}</span></span>
                           <span className={lastRow.cumulative_return_pct >= 0 ? 'text-emerald-400' : 'text-red-400'}>
                             {fmtPct(lastRow.cumulative_return_pct)}
@@ -843,7 +843,7 @@ const PaperTab: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
                     <h3 className="font-semibold text-sm text-white">Recent Paper Trades</h3><span className="text-[11px] text-slate-400">Select a symbol to audit its saved trade.</span>
                   </div>
-                  <div className="overflow-x-auto">
+                  <div role="region" aria-label="Recent paper trades, scroll horizontally" tabIndex={0} className="overflow-x-auto max-w-full focus-visible:outline focus-visible:outline-indigo-400">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="border-b border-slate-800 text-slate-400">
@@ -865,7 +865,7 @@ const PaperTab: React.FC = () => {
                             <td className="px-3 py-2 text-slate-400">{t.exec_date}</td>
                             <td className="px-3 py-2 text-indigo-400 font-mono">{t.strategy_id}</td>
                             <td className="px-3 py-2 text-white font-medium">{t.id != null
-                              ? <button type="button" className="inline-flex items-center gap-1.5 text-indigo-300 hover:text-indigo-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 rounded"
+                              ? <button type="button" className="inline-flex items-center gap-1.5 min-h-[44px] text-indigo-300 hover:text-indigo-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 rounded"
                                   aria-label={`View ${t.side} paper trade chart for ${t.symbol}, ${t.strategy_id}, ${t.exec_date}`}
                                   onClick={event => {event.stopPropagation();openPaperTradeChart(t);}}>
                                   <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />{t.symbol}
@@ -891,7 +891,7 @@ const PaperTab: React.FC = () => {
 
       {/* Today's Manual Plan */}
       <div className="rounded-lg bg-slate-900/60 border border-slate-800 overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <span className="font-semibold text-sm text-white">Today's Manual Trading Plan</span>
           <span className="text-xs text-orange-400 flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" /> Manual execution only. No broker orders.</span>
         </div>
@@ -900,7 +900,8 @@ const PaperTab: React.FC = () => {
         ) : plan.length === 0 ? (
           <div className="px-4 py-6 text-center text-slate-500 text-sm">No plan items for today. Items are added by the system when signals trigger.</div>
         ) : (
-          <table className="w-full text-sm">
+          <div role="region" aria-label="Manual trading plan, scroll horizontally" tabIndex={0} className="overflow-x-auto max-w-full focus-visible:outline focus-visible:outline-indigo-400">
+          <table className="w-full min-w-[640px] text-sm">
             <thead>
               <tr className="border-b border-slate-800 text-xs text-slate-400">
                 <th className="px-3 py-2 text-left">Strategy</th>
@@ -930,8 +931,8 @@ const PaperTab: React.FC = () => {
                   <td className="px-3 py-2.5 text-center">
                     {item.status === 'PENDING' && (
                       <div className="flex items-center gap-2 justify-center">
-                        <button onClick={() => { const p = prompt('Fill price?'); const q = prompt('Qty?'); if (p && q) executeItem(item.id, parseFloat(p), parseInt(q)); }} className="text-xs px-2 py-1 rounded bg-emerald-800 hover:bg-emerald-700 text-white">Execute</button>
-                        <button onClick={() => skipItem(item.id)} className="text-xs px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-300">Skip</button>
+                        <button onClick={() => { const p = prompt('Fill price?'); const q = prompt('Qty?'); if (p && q) executeItem(item.id, parseFloat(p), parseInt(q)); }} className="text-xs px-3 py-1 min-h-[44px] rounded bg-emerald-800 hover:bg-emerald-700 text-white">Execute</button>
+                        <button onClick={() => skipItem(item.id)} className="text-xs px-3 py-1 min-h-[44px] rounded bg-slate-700 hover:bg-slate-600 text-slate-300">Skip</button>
                       </div>
                     )}
                   </td>
@@ -939,6 +940,7 @@ const PaperTab: React.FC = () => {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
       {chart && <ChartModal isOpen onClose={() => setChart(null)} symbol={chart.symbol} market="IN" tradeContext={chart.context} />}
@@ -977,17 +979,18 @@ export const StrategyLabPage: React.FC = () => {
       </div>
 
       <div role="group" aria-label="Strategy market" className="flex gap-2">
-        <button aria-pressed={!fno} onClick={() => setSearchParams({ tab })} className={`px-4 py-2 rounded-lg text-sm font-semibold ${!fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>Swing</button>
-        <button aria-pressed={fno} onClick={() => setSearchParams({ market: 'fno', tab })} className={`px-4 py-2 rounded-lg text-sm font-semibold ${fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>F&O</button>
+        <button aria-pressed={!fno} onClick={() => setSearchParams({ tab })} className={`px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold ${!fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>Swing</button>
+        <button aria-pressed={fno} onClick={() => setSearchParams({ market: 'fno', tab })} className={`px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold ${fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>F&O</button>
       </div>
       {fno ? <FnoStrategyLab /> : <>
       {/* Tabs */}
-      <div className="flex gap-1 p-1 rounded-lg bg-slate-900/60 border border-slate-800 w-fit">
+      <div role="group" aria-label="Swing Strategy Lab views" className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1 p-1 rounded-lg bg-slate-900/60 border border-slate-800 w-full sm:w-fit max-w-full">
         {TABS.map(t => (
           <button
             key={t.id}
             onClick={() => setSearchParams({ tab: t.id })}
-            className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors
+            aria-pressed={tab === t.id}
+            className={`flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2 min-h-[44px] rounded-md text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400
               ${tab === t.id ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
           >
             {t.icon}

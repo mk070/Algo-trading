@@ -17,7 +17,7 @@ export interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
-  badge?: string;
+  description?: string;
 }
 
 export interface NavGroup {
@@ -25,39 +25,58 @@ export interface NavGroup {
   items: NavItem[];
 }
 
+// Strategy configuration and paper results remain separate routes/views, not duplicate screens.
 export const NAV_GROUPS: NavGroup[] = [
   {
-    group: 'Markets',
+    group: 'Market workspace',
     items: [
-      { to: '/', label: 'Overview', icon: Compass },
-      { to: '/watchlist', label: 'Watchlist & Live', icon: Clock },
-      { to: '/heatmap', label: 'Market Heatmap', icon: LayoutGrid },
+      { to: '/', label: 'Overview & scanner', icon: Compass, description: 'Stock opportunities and market overview' },
+      { to: '/watchlist', label: 'Watchlist & quotes', icon: Clock },
+      { to: '/heatmap', label: 'Market heatmap', icon: LayoutGrid },
+      { to: '/news', label: 'News & disclosures', icon: Newspaper },
     ],
   },
   {
-    group: 'Portfolio',
+    group: 'Swing trading',
     items: [
-      { to: '/positions', label: 'Positions & Valuation', icon: BarChart2 },
-      { to: '/paper-trading', label: 'Paper Trading Lab', icon: FlaskConical },
-      { to: '/journal', label: 'Journal & Stats', icon: BookOpen },
+      { to: '/strategy-lab', label: 'Swing strategies', icon: FlaskConical, description: 'Configure, backtest and activate swing strategies' },
+      { to: '/paper-trading', label: 'Swing paper trading', icon: LineChart, description: 'Paper balances, fills and performance' },
     ],
   },
   {
-    group: 'Research',
+    group: 'F&O trading',
     items: [
-      { to: '/strategy-lab', label: 'Strategy Lab', icon: FlaskConical },
-      { to: '/fno-signals', label: 'F&O Paper Signals', icon: LineChart },
-      { to: '/backtests', label: 'Backtests', icon: Activity },
-      { to: '/news', label: 'News & Sentiment', icon: Newspaper },
+      { to: '/strategy-lab?market=fno', label: 'F&O strategies', icon: FlaskConical, description: 'Configure and test intraday F&O strategies' },
+      { to: '/fno-signals', label: 'F&O paper signals', icon: LineChart, description: 'Live-data paper signals and simulated results' },
     ],
   },
   {
-    group: 'System',
+    group: 'Review & portfolio',
     items: [
+      { to: '/journal', label: 'Trade journal', icon: BookOpen },
+      { to: '/backtests', label: 'Backtest results', icon: Activity },
+      { to: '/positions', label: 'Broker portfolio', icon: BarChart2 },
+    ],
+  },
+  {
+    group: 'Workspace settings',
+    items: [
+      { to: '/system', label: 'System health', icon: ShieldCheck },
       { to: '/settings', label: 'Settings', icon: Settings },
-      { to: '/system', label: 'System Health', icon: ShieldCheck },
     ],
   },
 ];
 
 export const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+
+export function matchesNavItem(item: NavItem, pathname: string, search = '') {
+  const [path, query] = item.to.split('?');
+  if (pathname !== path) return false;
+  if (path === '/strategy-lab') return (new URLSearchParams(search).get('market') === 'fno') === Boolean(query);
+  return true;
+}
+
+export function workspaceTabId(item: NavItem) {
+  if (item.to === '/') return 'overview';
+  return item.to === '/strategy-lab?market=fno' ? 'strategy-lab-fno' : item.to.slice(1);
+}

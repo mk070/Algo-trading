@@ -2,6 +2,7 @@ import datetime
 import gzip
 import json
 import logging
+import math
 import time
 import threading
 from typing import Dict, List, Optional
@@ -172,7 +173,7 @@ class UpstoxProvider:
             batch = all_keys[i : i + 500]
             try:
                 resp = requests.get(
-                    f"{UPSTOX_BASE_URL}/market-quote/quotes",
+                    "https://api.upstox.com/v3/market-quote/quotes",
                     params={"instrument_key": ",".join(batch)},
                     headers=self._headers(),
                     timeout=10,
@@ -206,10 +207,21 @@ class UpstoxProvider:
                     continue
 
                 ohlc = item.get("ohlc") or {}
-                prev_c = float(ohlc.get("close") or last_price)
-                net_chg = item.get("net_change")
-                chg = float(net_chg) if net_chg is not None else (round(last_price - prev_c, 2) if prev_c > 0 else 0.0)
-                chg_pct = round((chg / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
+                def actual_number(value, *, positive=False):
+                    try:
+                        number = float(value)
+                        return number if math.isfinite(number) and (not positive or number > 0) else None
+                    except (ValueError, TypeError, OverflowError):
+                        return None
+                # V3 explicitly separates previous session close from current OHLC close.
+                # The provider's net_change gives a prior close even for some indices.
+                chg = actual_number(item.get("net_change"))
+                prev_c = actual_number(item.get("prev_close_price"), positive=True)
+                if prev_c is None and chg is not None:
+                    prev_c = actual_number(last_price - chg, positive=True)
+                if chg is None and prev_c is not None:
+                    chg = round(last_price - prev_c, 2)
+                chg_pct = round(chg / prev_c * 100.0, 2) if chg is not None and prev_c else None
 
                 depth = item.get("depth") or {}
                 buys = depth.get("buy") or []
@@ -220,7 +232,8 @@ class UpstoxProvider:
                 # A response arrival time is not a trade timestamp. Unknown time
                 # must remain display-only even if the API itself is real-time.
                 now = datetime.datetime.now(datetime.timezone.utc)
-                ex_ts = self._parse_exchange_ts(item.get("last_trade_time") or item.get("timestamp"))
+                # V3 timestamp is response generation time, not last trade time.
+                ex_ts = self._parse_exchange_ts(item.get("last_trade_time"))
                 freshness = classify_quote_freshness(ex_ts, now, realtime=True)
 
                 for orig_sym in key_to_originals.get(ikey, []):
@@ -235,10 +248,10 @@ class UpstoxProvider:
                         freshness=freshness,
                         realtime=True,
                         day_volume=float(item.get("volume") or 0.0),
-                        open=float(ohlc.get("open") or last_price),
-                        high=float(ohlc.get("high") or last_price),
-                        low=float(ohlc.get("low") or last_price),
-                        close=prev_c,
+                        open=actual_number(ohlc.get("open"), positive=True),
+                        high=actual_number(ohlc.get("high"), positive=True),
+                        low=actual_number(ohlc.get("low"), positive=True),
+                        close=actual_number(ohlc.get("close"), positive=True),
                         prev_close=prev_c,
                         change=chg,
                         change_pct=chg_pct,

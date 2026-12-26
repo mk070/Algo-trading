@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, RefreshCw, ShieldAlert, CheckCircle2, AlertTriangle, Layers, Database } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../api/client';
 
 interface UniverseCoverageProps {
@@ -11,22 +12,35 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
   const [loading, setLoading] = useState<boolean>(true);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [downloading, setDownloading] = useState<boolean>(false);
+  const [page, setPage] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const requestId = useRef(0);
+  const pageSize = 100;
 
   const fetchCoverage = async () => {
+    const id = ++requestId.current;
     try {
       setLoading(true);
-      const res = await apiClient.getUniverseCoverage(market);
-      setData(res);
+      setError(null);
+      const res = await apiClient.getUniverseCoverage(market, { limit: pageSize, offset: page * pageSize, status: statusFilter });
+      if (id === requestId.current) setData(res);
     } catch (e) {
-      console.error('Failed to load universe coverage:', e);
+      if (id === requestId.current) setError(`Coverage unavailable: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchCoverage();
+    setPage(0);
+    setStatusFilter('ALL');
+    setData(null);
   }, [market]);
+
+  useEffect(() => {
+    fetchCoverage();
+    return () => { requestId.current += 1; };
+  }, [market, page, statusFilter]);
 
   const handleDownloadCsv = async () => {
     try {
@@ -57,9 +71,13 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
   }
 
   const items = data?.items || [];
-  const filteredItems = statusFilter === 'ALL'
-    ? items
-    : items.filter((it: any) => it.status === statusFilter);
+  const totalItems = data?.pagination?.total_items ?? items.length;
+  const totalListed = data?.total_listed ?? 0;
+  const statusKeys = ['ALL', ...Object.keys(data?.status_counts || {})];
+  const discovery = data?.coverage_mode === 'NSE_DISCOVERY';
+  const coverageState = data?.coverage_state;
+  const startItem = totalItems > 0 ? page * pageSize + 1 : 0;
+  const endItem = Math.min((page + 1) * pageSize, totalItems);
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5 shadow-lg flex flex-col gap-5">
@@ -68,13 +86,13 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
         <div>
           <div className="flex items-center gap-2">
             <Database className="w-5 h-5 text-indigo-400" />
-            <h2 className="text-base font-bold text-white">Full-Universe Coverage Audit</h2>
+            <h2 className="text-base font-bold text-white">{discovery ? "NSE Discovery Coverage" : "Full-Universe Coverage Audit"}</h2>
             <span className="rounded bg-indigo-950 border border-indigo-800 px-2 py-0.5 text-[10px] font-mono text-indigo-300">
               {market === 'IN' ? 'NSE EQUITIES' : 'US EQUITIES'}
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Transparent census: every listed instrument evaluated with explicit status. Never drop silently.
+            Cached exchange-identity census. Unscanned, stale and excluded securities are reported separately.
           </p>
         </div>
 
@@ -85,7 +103,7 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            Refresh cached audit
           </button>
           <button
             onClick={handleDownloadCsv}
@@ -97,6 +115,18 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
           </button>
         </div>
       </div>
+
+      {error && <div role="alert" className="rounded-lg border border-rose-800/70 bg-rose-950/30 p-3 text-xs text-rose-200">{error}</div>}
+      {discovery && (
+        <div className="rounded-lg border border-slate-700 bg-slate-950/60 p-3 text-xs text-slate-300 space-y-1">
+          <p className="font-semibold text-indigo-300">Discovery status: {coverageState?.replace(/_/g, ' ')} · Completed NSE session {data?.target_session || 'unknown'}</p>
+          <p>{data?.master ? `Master fetched ${data.master.fetched_at}; ${data.master.raw_eq_rows} raw EQ records, ${data.equities_eligible} regular eligible identities.` : 'No official master cache on this instance. The owner’s private local discovery cache is not synced to hosted/mobile Render yet; this panel does not trigger provider requests.'}</p>
+          {data?.master_detail && <p className="text-amber-300">{data.master_detail}</p>}
+          {(coverageState === 'PARTIAL' || coverageState === 'MASTER_STALE') && <p className="text-amber-300">Current coverage is incomplete. Stale/unscanned records are not qualifying candidates.</p>}
+          <p>Qualified = research filters passed, not a strategy signal or order. Corporate-action validation needs further source verification.</p>
+          <p>Local/manual discovery only. The frozen paper-study universe remains separate and unchanged; see <Link to="/strategy-lab" className="text-indigo-300 underline">Strategy Lab paper coverage</Link>.</p>
+        </div>
+      )}
 
       {/* Pipeline Stage Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
@@ -128,14 +158,14 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {['ALL', 'SCANNED', 'NO_DATA', 'INSUFFICIENT_HISTORY (<252 bars)', 'ILLIQUID', 'PRICE_FLOOR', 'VOLATILITY_CAP', 'SERIES_EXCLUDED'].map((stKey) => {
+          {statusKeys.map((stKey) => {
             const count = stKey === 'ALL'
-              ? items.length
+              ? totalListed
               : (data?.status_counts?.[stKey] || 0);
             return (
               <button
                 key={stKey}
-                onClick={() => setStatusFilter(stKey)}
+                onClick={() => { setStatusFilter(stKey); setPage(0); }}
                 className={`px-2 py-1 rounded text-[10px] font-mono transition-colors ${
                   statusFilter === stKey
                     ? 'bg-indigo-600 text-white font-bold'
@@ -165,11 +195,12 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60 font-mono">
-            {filteredItems.slice(0, 100).map((it: any) => (
-              <tr key={it.symbol} className="hover:bg-slate-800/40 transition-colors">
+            {items.map((it: any) => (
+              <tr key={it.identity || it.symbol} className="hover:bg-slate-800/40 transition-colors">
                 <td className="px-3 py-2 font-bold text-slate-100 font-sans">
                   {it.symbol}
-                  <span className="ml-1 text-[9px] text-slate-500 font-mono">({it.series})</span>
+                  <span className="ml-1 text-[9px] text-slate-500 font-mono">({it.series}{it.security_type ? `/${it.security_type}` : ''})</span>
+                  {it.isin && <span className="block text-[9px] text-slate-500 font-mono">{it.isin}</span>}
                 </td>
                 <td className="px-3 py-2">
                   <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
@@ -184,9 +215,9 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
                 </td>
                 <td className="px-3 py-2">
                   <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                    it.status === 'SCANNED'
+                    (it.status === 'SCANNED' || it.status === 'QUALIFIED')
                       ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                      : it.status === 'NO_DATA'
+                      : ['NO_DATA', 'UNSCANNED', 'STALE_DATA', 'MASTER_STALE'].includes(it.status)
                       ? 'bg-slate-800 text-slate-400'
                       : it.status.includes('INSUFFICIENT')
                       ? 'bg-amber-950 text-amber-300 border border-amber-800'
@@ -209,17 +240,20 @@ export const UniverseCoveragePanel: React.FC<UniverseCoverageProps> = ({ market 
                 </td>
                 <td className="px-3 py-2 font-sans text-[11px] text-slate-400 max-w-xs truncate" title={it.reason}>
                   {it.reason}
+                  {it.latest_session && <span className="block text-[9px] text-slate-500">Bars through {it.latest_session}</span>}
+                  {it.corporate_action_status && <span className="block text-[9px] text-slate-500">{it.corporate_action_status.replace(/_/g, ' ')}</span>}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {filteredItems.length > 100 && (
-        <p className="text-[10px] text-slate-500 font-mono text-center">
-          Showing first 100 of {filteredItems.length} records. Download CSV to inspect all entries.
-        </p>
-      )}
+      {totalItems === 0 && !loading && <p className="text-xs text-slate-500 text-center">No matching cached records.</p>}
+      <div className="flex items-center justify-between text-xs text-slate-400">
+        <button disabled={page === 0 || loading} onClick={() => setPage(p => Math.max(0, p - 1))} className="rounded border border-slate-700 px-3 py-1 disabled:opacity-40">Previous</button>
+        <span className="font-mono">{startItem}–{endItem} of {totalItems} records</span>
+        <button disabled={loading || endItem >= totalItems} onClick={() => setPage(p => p + 1)} className="rounded border border-slate-700 px-3 py-1 disabled:opacity-40">Next</button>
+      </div>
     </div>
   );
 };

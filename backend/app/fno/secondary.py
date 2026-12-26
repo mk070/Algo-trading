@@ -306,7 +306,7 @@ class AngelOneFNOSecondary:
             base["identity_matches"] = len(matches)
             if len(matches) != len(contracts):
                 return {**base, "status": "IDENTITY_MISMATCH", "reason": "ANGELONE_CONTRACT_IDENTITY_NOT_VERIFIED"}
-            data = self._market_call(provider._paced_api_call, "fno_full_quote", 1.1,
+            data = self._market_call(provider._paced_api_call, "full_quote", 1.1,
                                      provider.smart_api.getMarketData, "FULL",
                                      {"NSE": [INDEX_TOKEN], "NFO": sorted(matches)})
             if not isinstance(data, dict) or not isinstance(data.get("fetched"), list):

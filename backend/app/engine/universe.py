@@ -340,6 +340,12 @@ class UniverseManager:
         Listed -> has data -> enough history -> liquid -> passes filters -> scanned.
         Every single instrument is assigned exactly one status.
         """
+        if market.upper() == "IN" and data_map is None:
+            # The old no-data_map path marked every symbol NO_DATA without querying
+            # anything. The independent NSE audit reports actual cached attempts or
+            # explicit UNSCANNED/STALE status; do not alter the legacy planner universe.
+            from app.engine.nse_discovery_store import DiscoveryStore
+            return DiscoveryStore().report(limit=None)
         all_master = self.parse_master_scrip_list(market=market)
         if not all_master:
             # Fallback
@@ -450,9 +456,12 @@ class UniverseManager:
         import io, csv
         output = io.StringIO()
         writer = csv.writer(output)
-        writer.writerow(["symbol", "name", "series", "tier", "status", "reason", "last_price", "avg_turnover_20d", "atr_pct", "bars_count"])
+        is_discovery = coverage_dict.get("coverage_mode") == "NSE_DISCOVERY"
+        base_fields = ["symbol", "name", "series", "tier", "status", "reason", "last_price", "avg_turnover_20d", "atr_pct", "bars_count"]
+        discovery_fields = ["identity", "isin", "provider_key", "security_type", "result_target_session", "latest_session", "corporate_action_status", "is_affordable", "qualified"]
+        writer.writerow(base_fields + (discovery_fields if is_discovery else []))
         for item in coverage_dict.get("items", []):
-            writer.writerow([
+            fields = [
                 item.get("symbol"),
                 item.get("name"),
                 item.get("series"),
@@ -463,7 +472,12 @@ class UniverseManager:
                 item.get("avg_turnover") or "",
                 item.get("atr_pct") or "",
                 item.get("bars_count") or 0,
-            ])
+            ]
+            if is_discovery:
+                fields.extend(item.get(field, "") for field in discovery_fields)
+            # Provider/master strings are untrusted; prevent spreadsheet formula injection.
+            safe_fields = ["'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v for v in fields]
+            writer.writerow(safe_fields)
         return output.getvalue()
 
     def refresh_instrument_master(self, market: str = "IN", db: Optional[Session] = None) -> Dict[str, Any]:

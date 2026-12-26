@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -14,6 +14,7 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import { AiResearchCard } from '../components/AiResearchCard';
 import { CandleChart } from '../components/CandleChart';
@@ -30,6 +31,13 @@ interface DashboardPageProps {
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onMarketChange }) => {
   const [plan, setPlan] = useState<TradePlan | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [valueError, setValueError] = useState(false);
+  const [valueLoading, setValueLoading] = useState(true);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const mounted = useRef(false);
+  const planRequest = useRef(0);
+  const valueRequest = useRef(0);
   const [valueIdeas, setValueIdeas] = useState<any[]>([]);
   const [valueRadarSummary, setValueRadarSummary] = useState<any>(null);
   const [valueRadarExplanation, setValueRadarExplanation] = useState<string>('');
@@ -40,12 +48,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       setValueIdeas(res);
       setValueRadarSummary(null);
       setValueRadarExplanation('');
-    } else if (res && res.ideas) {
+    } else if (res && Array.isArray(res.ideas)) {
       setValueIdeas(res.ideas);
       setValueRadarSummary(res.summary);
-      setValueRadarExplanation(res.explanation);
+      setValueRadarExplanation(typeof res.explanation === 'string' ? res.explanation : '');
     } else {
-      setValueIdeas([]);
+      throw new Error('Unknown Value Radar response');
     }
   };
   const [loading, setLoading] = useState(true);
@@ -55,68 +63,98 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   const [oppFilter, setOppFilter] = useState<'ALL' | 'SETUPS' | 'APPROACHING' | 'BLOCKED' | 'HELD' | 'TREND' | 'FUNDAMENTALS' | 'NEWS' | 'RISK' | 'PASS' | 'PRE_BREAKOUT'>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
-  const fetchPlan = async (isSilent = false) => {
+  const validatePlan = (data: TradePlan) => {
+    if (!data || data.market !== currentMarket || !data.regime || !Array.isArray(data.signals)) throw new Error('Invalid trade plan response');
+    return data;
+  };
+
+  const fetchValueRadar = async () => {
+    const request = ++valueRequest.current;
+    setValueLoading(true);
+    setValueError(false);
     try {
-      if (!isSilent) setLoading(true);
-      const data = await apiClient.getTradePlan(currentMarket);
+      const res = await apiClient.getValueRadar(currentMarket);
+      if (!mounted.current || request !== valueRequest.current) return;
+      updateValueRadar(res);
+    } catch {
+      if (!mounted.current || request !== valueRequest.current) return;
+      setValueIdeas([]);
+      setValueRadarSummary(null);
+      setValueRadarExplanation('');
+      setValueError(true);
+    } finally {
+      if (mounted.current && request === valueRequest.current) setValueLoading(false);
+    }
+  };
+
+  const fetchPlan = async (isSilent = false) => {
+    const request = ++planRequest.current;
+    if (!isSilent) setLoading(true);
+    setPlanError(null);
+    void fetchValueRadar();
+    try {
+      const data = validatePlan(await apiClient.getTradePlan(currentMarket));
+      if (!mounted.current || request !== planRequest.current) return;
       setPlan(data);
       setLastUpdated(new Date());
-      apiClient.getValueRadar(currentMarket).then(updateValueRadar).catch(() => setValueIdeas([]));
-    } catch (e) {
-      console.error('Error fetching trade plan:', e);
+    } catch {
+      if (!mounted.current || request !== planRequest.current) return;
+      setPlan(null);
+      setLastUpdated(null);
+      setPlanError('Trade plan unavailable. Market coverage could not be verified.');
     } finally {
-      if (!isSilent) setLoading(false);
+      if (mounted.current && request === planRequest.current) setLoading(false);
     }
   };
 
   const handleRunScan = async () => {
     try {
       setScanning(true);
+      setScanError(null);
       const res = await apiClient.runScan(currentMarket);
+      if (!mounted.current) return;
       if (res && typeof res === 'object' && 'signals' in res) {
-        setPlan(res as TradePlan);
+        planRequest.current++;
+        setPlan(validatePlan(res as TradePlan));
+        setLoading(false);
+        setPlanError(null);
         setLastUpdated(new Date());
-        apiClient.getValueRadar(currentMarket).then(updateValueRadar).catch(() => setValueIdeas([]));
+        void fetchValueRadar();
         return;
       }
-
-      // Poll /scan/status until background scan finishes (max ~3 minutes)
-      const maxAttempts = 60;
-      for (let i = 0; i < maxAttempts; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+      for (let i = 0; i < 60 && mounted.current; i++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        if (!mounted.current) return;
         const statusRes = await apiClient.getScanStatus(currentMarket);
+        if (!mounted.current) return;
         if (statusRes.status === 'COMPLETED') {
           await fetchPlan(true);
-          break;
+          return;
         }
-        if (statusRes.status === 'FAILED') {
-          throw new Error(statusRes.error || 'Background scan failed');
-        }
+        if (statusRes.status === 'FAILED') throw new Error('Background scan failed');
       }
-    } catch (e) {
-      console.error('Error running scan:', e);
+      if (mounted.current) setScanError('Scan is not yet confirmed complete. Refresh the trade plan to check again.');
+    } catch {
+      if (mounted.current) setScanError('Scan could not be confirmed. No new scan result is being claimed.');
     } finally {
-      setScanning(false);
+      if (mounted.current) setScanning(false);
     }
   };
 
   useEffect(() => {
-    fetchPlan(false);
-    // 60s auto-refresh for trade plan setups (paused when tab hidden or outside market hours)
+    mounted.current = true;
+    void fetchPlan(false);
     const interval = setInterval(() => {
-      if (isTabVisible() && isMarketOpenClient(currentMarket)) {
-        fetchPlan(true);
-      }
+      if (isTabVisible() && isMarketOpenClient(currentMarket)) void fetchPlan(true);
     }, 60000);
-
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isMarketOpenClient(currentMarket)) {
-        fetchPlan(true);
-      }
+      if (document.visibilityState === 'visible' && isMarketOpenClient(currentMarket)) void fetchPlan(true);
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-
     return () => {
+      mounted.current = false;
+      planRequest.current++;
+      valueRequest.current++;
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
@@ -165,7 +203,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   ];
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5 min-w-0">
+      <div>
+        <h1 className="text-xl sm:text-2xl font-bold text-white">Trading workspace</h1>
+        <p className="mt-1 text-xs sm:text-sm text-slate-400">Review market setups, configure strategies, and follow live-data paper results. No automated broker orders.</p>
+      </div>
+      <nav aria-label="Paper workflow shortcuts" className="grid grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-3">
+        {[
+          { to: '/strategy-lab', label: 'Swing strategies', detail: 'Configure & test', icon: Activity },
+          { to: '/strategy-lab?tab=paper', label: 'Swing paper results', detail: 'Review study performance', icon: BarChart3 },
+          { to: '/strategy-lab?market=fno', label: 'F&O strategies', detail: 'Configure & test', icon: Layers },
+          { to: '/fno-signals', label: 'F&O paper signals', detail: 'Monitor live-data signals', icon: Eye },
+        ].map(item => <Link key={item.to} to={item.to} className="block min-w-0 min-h-[76px] rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400">
+          <span className="flex items-start gap-1.5 text-xs sm:text-sm font-semibold text-indigo-200"><item.icon className="w-4 h-4 shrink-0" />{item.label}</span>
+          <span className="block mt-1.5 text-[11px] leading-snug text-slate-400">{item.detail}</span>
+        </Link>)}
+      </nav>
       {/* Top Banner: Market Regime & Overview */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
@@ -182,22 +235,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
                   : 'bg-rose-950 text-rose-400 border border-rose-800'
               }`}
             >
-              {plan?.regime.status || 'CHECKING...'}
+              {plan?.regime.status || (loading ? 'CHECKING...' : 'UNAVAILABLE')}
             </span>
           </div>
           <p className="text-sm text-slate-300 font-medium">
-            {plan?.regime.detail || 'Evaluating market trend conditions...'}
+            {plan?.regime.detail || (loading ? 'Evaluating market trend conditions...' : 'Market regime could not be verified.')}
           </p>
           {plan?.regime && (
-            <div className="flex items-center gap-4 text-xs font-mono text-slate-400 mt-2">
-              <span>Close: <strong className="text-white">{plan.regime.last_close != null && Number.isFinite(plan.regime.last_close) ? plan.regime.last_close.toFixed(2) : 'Unavailable'}</strong></span>
-              <span>50 SMA: <strong className="text-blue-400">{plan.regime.sma50 != null && Number.isFinite(plan.regime.sma50) ? plan.regime.sma50.toFixed(2) : 'Unavailable'}</strong></span>
-              <span>200 SMA: <strong className="text-purple-400">{plan.regime.sma200 != null && Number.isFinite(plan.regime.sma200) ? plan.regime.sma200.toFixed(2) : 'Unavailable'}</strong></span>
+            <div className="flex flex-wrap items-center gap-2 sm:gap-4 text-xs font-mono text-slate-400 mt-2">
+              <span>Close: <strong className="text-white">{plan.regime.last_close > 0 && Number.isFinite(plan.regime.last_close) ? plan.regime.last_close.toFixed(2) : 'Unavailable'}</strong></span>
+              <span>50 SMA: <strong className="text-blue-400">{plan.regime.sma50 > 0 && Number.isFinite(plan.regime.sma50) ? plan.regime.sma50.toFixed(2) : 'Unavailable'}</strong></span>
+              <span>200 SMA: <strong className="text-purple-400">{plan.regime.sma200 > 0 && Number.isFinite(plan.regime.sma200) ? plan.regime.sma200.toFixed(2) : 'Unavailable'}</strong></span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {lastUpdated && (
             <span className="text-[11px] text-slate-400 font-mono">
               Updated: {lastUpdated.toLocaleTimeString()}
@@ -223,6 +276,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         </div>
       </div>
 
+      {scanError && <div role="alert" className="rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-xs text-amber-300">{scanError}</div>}
       {/* Warnings Banner if any */}
       {plan?.data_warnings && plan.data_warnings.length > 0 && (
         <div className="bg-amber-950/40 border border-amber-800/80 rounded-xl p-4 text-xs text-amber-300 flex items-start gap-3">
@@ -300,8 +354,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       </div>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-        <div className="flex items-center justify-between"><div><h2 className="text-sm font-bold text-slate-100">Value Radar <span className="ml-1 rounded border border-amber-800 px-1.5 py-0.5 text-[9px] text-amber-300">RESEARCH IDEA</span></h2><p className="mt-1 text-[10px] text-slate-500">Cheap stocks can stay cheap. Every idea still goes through the normal pipeline and risk checks.</p></div><span className="font-mono text-xs text-slate-400">{valueIdeas.length} ideas</span></div>
-        {valueIdeas.length ? (
+        <div className="flex items-center justify-between"><div><h2 className="text-sm font-bold text-slate-100">Value Radar <span className="ml-1 rounded border border-amber-800 px-1.5 py-0.5 text-[9px] text-amber-300">RESEARCH IDEA</span></h2><p className="mt-1 text-[10px] text-slate-500">Cheap stocks can stay cheap. Every idea still goes through the normal pipeline and risk checks.</p></div><span className="font-mono text-xs text-slate-400">{valueLoading ? 'Checking…' : valueError ? 'Unavailable' : `${valueIdeas.length} ideas`}</span></div>
+        {valueLoading ? <p role="status" className="mt-3 text-xs text-slate-400">Checking stored research ideas…</p>
+          : valueError ? <div role="alert" className="mt-3 text-xs text-amber-300">Value Radar unavailable. <button onClick={() => void fetchValueRadar()} className="underline min-h-[44px] px-2">Retry research</button></div>
+          : valueIdeas.length ? (
           <div className="mt-3 flex flex-wrap gap-2">
             {valueIdeas.map((idea) => (
               <div key={idea.symbol} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 hover:border-amber-700/80 transition-all">
@@ -310,7 +366,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
                   <span className="rounded bg-amber-950/80 border border-amber-800/60 px-1 text-[9px] text-amber-300 font-mono">VALUE_RADAR</span>
                 </div>
                 <div className="mt-1.5 text-[10px] space-y-0.5">
-                  <span className="block text-slate-400">{idea.stabilizing} · Quality {idea.quality?.status || 'OK'}</span>
+                  <span className="block text-slate-400">{idea.stabilizing} · Quality {idea.quality?.status || 'Unknown'}</span>
                   {idea.is_cyclical && <span className="block text-amber-400/90 font-medium">⚠️ Cyclical peak risk</span>}
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-2 pt-1 border-t border-slate-800/60">
@@ -354,14 +410,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
           <div>
             <h2 className="text-lg font-bold text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-indigo-400" />
-              Today's Ranked Trade Plan ({actionableSignals.length} Setups)
+              Ranked Trade Plan {plan ? `(${actionableSignals.length} setups)` : ''}
             </h2>
             <p className="text-xs text-slate-400">
               Screened from {plan?.universe_size ?? 'unknown'} constituents ({plan?.passed_filters ?? 'unknown'} passed liquidity & data filters).
             </p>
           </div>
           <span className="text-xs text-slate-500 font-mono">
-            Session: {plan?.session_date || 'Today'}
+            Session: {plan?.session_date || 'Unavailable'}
           </span>
         </div>
 
@@ -371,6 +427,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
               <div key={i} className="h-64 bg-slate-900/50 border border-slate-800 rounded-xl animate-pulse"></div>
             ))}
           </div>
+        ) : planError || !plan ? (
+          <div role="alert" className="rounded-xl border border-amber-800/70 bg-amber-950/20 p-4 text-sm text-amber-300">{planError || 'Trade plan unavailable.'} <button onClick={() => void fetchPlan(false)} className="min-h-[44px] px-2 underline">Retry trade plan</button></div>
         ) : actionableSignals.length === 0 ? (
           <div className="bg-slate-900/60 border border-slate-800/80 rounded-xl p-8 text-center flex flex-col items-center justify-center gap-2">
             <Shield className="w-9 h-9 text-amber-500/80 mb-1" />
@@ -443,7 +501,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
             </div>
 
             {/* Filter Tabs */}
-            <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs font-semibold">
+            <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs font-semibold">
               <button
                 onClick={() => setOppFilter('ALL')}
                 className={`px-2.5 py-1 rounded transition-colors ${oppFilter === 'ALL' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}

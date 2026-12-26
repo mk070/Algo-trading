@@ -155,3 +155,55 @@ def test_smartapi_sdk_raw_headers_and_auth_response_never_reach_handlers(caplog)
     assert "instrument token mismatch" in caplog.text
     for secret in ("secret-jwt", "secret-key", "secret-pin", "987654", "secret-response", "secret-refresh", "another-secret"):
         assert secret not in caplog.text
+
+
+def test_official_stale_last_trade_preferred_to_delayed_yahoo_but_not_tradeable():
+    pm = ProviderManager()
+    primary = make_provider("upstox", make_quote("upstox", age=3600))
+    delayed = make_provider("yfinance", make_quote("yfinance", freshness=QuoteFreshness.DELAYED, realtime=False))
+    with patch.object(pm, "get_provider_chain", return_value=[primary, delayed]):
+        q = pm.get_quotes(["TCS"])["TCS"]
+    assert q.provider == "upstox"
+    assert q.freshness == QuoteFreshness.STALE
+    delayed.quotes.assert_not_called()
+    with pytest.raises(IneligibleQuoteError):
+        q.to_decision_quote()
+
+
+def test_upstox_v3_previous_close_and_no_receipt_time_promotion():
+    p = UpstoxProvider(token="test")
+    p.instrument_map = {"TCS": "NSE_EQ|TEST"}
+    now = datetime.datetime.now(datetime.timezone.utc)
+    response = MagicMock()
+    response.json.return_value = {"data": {"NSE_EQ:TCS": {
+        "instrument_token": "NSE_EQ|TEST", "last_price": 98,
+        "timestamp": now.isoformat(), "last_trade_time": str(int((now-datetime.timedelta(days=1)).timestamp()*1000)),
+        "prev_close_price": 100, "net_change": -2, "ohlc": {"close": 98}}}}
+    with patch("app.providers.upstox_provider.requests.get", return_value=response) as request:
+        q = p.quotes(["TCS"])["TCS"]
+    assert "/v3/market-quote/quotes" in request.call_args.args[0]
+    assert q.prev_close == 100 and q.close == 98 and q.change_pct == -2
+    assert q.open is None and q.high is None and q.low is None
+    assert q.freshness == QuoteFreshness.STALE
+    del response.json.return_value["data"]["NSE_EQ:TCS"]["last_trade_time"]
+    with patch("app.providers.upstox_provider.requests.get", return_value=response):
+        assert p.quotes(["TCS"])["TCS"].freshness == QuoteFreshness.UNAVAILABLE
+
+
+def test_angel_full_market_quotes_exact_identity_and_timestamp():
+    p = AngelOneProvider()
+    p.instrument_map = {"NSE:TCS": {"token":"42","exch_seg":"NSE"}, "BSE:TCS": {"token":"42","exch_seg":"BSE"}}
+    p.smart_api = MagicMock()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    p.smart_api.getMarketData.return_value = {"status":True,"data":{"fetched":[
+        {"exchange":"NSE","symbolToken":"42","ltp":98,"netChange":-2,"exchTradeTime":now.isoformat(),"tradeVolume":123},
+        {"exchange":"BSE","symbolToken":"42","ltp":101,"exchFeedTime":now.isoformat()},
+        {"exchange":"NFO","symbolToken":"42","ltp":999,"exchTradeTime":now.isoformat()}
+    ]}}
+    with patch.object(p, "_ensure_session", return_value=True):
+        quotes = p.quotes(["TCS","BSE:TCS"])
+    p.smart_api.getMarketData.assert_called_once_with("FULL", {"NSE":["42"],"BSE":["42"]})
+    assert quotes["TCS"].price == 98 and quotes["TCS"].prev_close == 100
+    assert quotes["TCS"].day_volume == 123 and quotes["TCS"].freshness == QuoteFreshness.FRESH
+    assert quotes["BSE:TCS"].price == 101
+    assert quotes["BSE:TCS"].freshness == QuoteFreshness.UNAVAILABLE

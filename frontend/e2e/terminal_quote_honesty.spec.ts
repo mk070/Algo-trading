@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const fixtureClock = new Date('2026-12-28T05:00:00.000Z');
 
-async function setup(page: Page, mode: 'missing' | 'partial') {
+async function setup(page: Page, mode: 'missing' | 'partial' | 'closed') {
   await page.clock.setFixedTime(fixtureClock);
   let fail = false;
   await page.route(url => !['localhost', '127.0.0.1'].includes(url.hostname), route => route.abort());
@@ -11,7 +11,7 @@ async function setup(page: Page, mode: 'missing' | 'partial') {
     if (url.pathname === '/api/quotes') {
       if (fail) return route.fulfill({ status: 503, json: { detail: 'Feed offline' } });
       if (mode === 'missing' || url.searchParams.get('market') === 'US') return route.fulfill({ json: {} });
-      const quote = { market: 'IN', provider: 'upstox', exchange_ts: '2026-12-28T04:59:55Z', realtime: true, freshness: 'FRESH' };
+      const quote = { market: 'IN', provider: 'upstox', exchange_ts: mode==='closed' ? '2026-12-24T10:29:43Z' : '2026-12-28T04:59:55Z', realtime: true, freshness: mode==='closed' ? 'STALE' : 'FRESH', market_session_open: mode!=='closed' };
       return route.fulfill({ json: {
         RELIANCE: { ...quote, price: 1234.56, prev_close: 1200, change: 34.56, change_pct: 2.88 },
         TCS: { ...quote, price: 987.65, exchange_ts: '2026-12-24T10:00:00Z', change_pct: -1.23 },
@@ -79,4 +79,15 @@ test('market switch retains US selector but never displays stale India prices in
   await expect(page.getByTestId('market-pulse-SPY')).toContainText('UNAVAILABLE');
   await expect(page.getByTestId('market-pulse-SPY')).not.toContainText('1,234.56');
   await expect(page.getByTestId('market-pulse-SPY')).not.toContainText('768.18');
+});
+
+test('closed exchange retains the verified broker last price without a live label', async ({page}) => {
+  await setup(page,'closed');
+  await page.goto('/');
+  const reliance=page.getByTestId('market-pulse-RELIANCE');
+  await expect(reliance).toContainText('MARKET CLOSED');
+  await expect(reliance).toContainText('upstox');
+  await expect(reliance).toContainText('1,234.56');
+  await expect(reliance).not.toContainText('FRESH');
+  await expect(page.getByTestId('market-pulse-feed')).toContainText('Market closed');
 });

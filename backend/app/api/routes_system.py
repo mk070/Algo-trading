@@ -4,7 +4,7 @@ import json
 import logging
 import math
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 import pandas as pd
 from pydantic import BaseModel
@@ -172,11 +172,14 @@ def get_regime(
 
 
 @router.get("/quotes")
-def get_quotes(symbols: str = Query(..., description="Comma-separated symbols"), market: str = "IN"):
-    """Fetch live or cached quotes with freshness and staleness flags."""
+def get_quotes(response: Response, symbols: str = Query(..., description="Comma-separated symbols"), market: str = "IN"):
+    """Fetch quotes with actual source timestamps and exchange-calendar status."""
+    response.headers["Cache-Control"] = "private, no-store"
+    market = market.upper()
     sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
     quotes = provider_manager.get_quotes(sym_list, market=market)
-    return {s: q.model_dump() for s, q in quotes.items()}
+    market_session_open = is_market_open(market)
+    return {s: {**q.model_dump(), "market_session_open": market_session_open} for s, q in quotes.items()}
 
 
 @router.get("/bars/{symbol}")
