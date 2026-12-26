@@ -49,6 +49,7 @@ export interface FnoPosition {
 export interface FnoAccount {
   strategy_id: string;
   strategy_name?: string;
+  enabled?: boolean;
   initial_capital?: number | null;
   cash?: number | null;
   equity?: number | null;

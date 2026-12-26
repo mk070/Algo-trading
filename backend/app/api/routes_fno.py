@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, StrictBool
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
@@ -189,3 +190,26 @@ def run_paper(response: Response, db: Session = Depends(get_db)) -> Dict[str, An
         logger.warning("F&O paper evaluation failed closed (%s)", type(exc).__name__)
         return {**data, "status": "DATA_UNAVAILABLE", "reason": "Paper evaluation could not complete."}
     return _augment(result, _now())
+
+
+class StrategySelection(BaseModel):
+    enabled: StrictBool
+
+
+@router.put("/strategies/{strategy_id}")
+def select_strategy(strategy_id: str, selection: StrategySelection, response: Response, db: Session = Depends(get_db)):
+    _no_cache(response)
+    from app.fno.service import configure_strategy
+    try:
+        return configure_strategy(db, strategy_id, selection.enabled)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown reviewed strategy template.")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/history")
+def historical_strategy_replay(response: Response, day: Optional[dt.date] = None):
+    _no_cache(response)
+    from app.fno.replay import historical_replay
+    return historical_replay(_now(), day)

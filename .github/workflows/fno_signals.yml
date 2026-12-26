@@ -109,7 +109,9 @@ jobs:
           result = json.loads(Path('/tmp/fno_readiness.json').read_text())
           reason = result.get('reason')
           print('Readiness:', result.get('status'), 'reason:', reason, 'schema:', result.get('schema_status'),
-                'calendar open:', result.get('calendar_open'), 'provider configured:', result.get('provider_configured'))
+                'calendar open:', result.get('calendar_open'), 'provider configured:', result.get('provider_configured'),
+                'Telegram enabled:', result.get('telegram_enabled'), 'Telegram configured:', result.get('telegram_configured'),
+                'global alerts enabled:', result.get('alerts_enabled'))
           want_run = os.environ.get('RUN_PAPER') == 'true'
           ready = result.get('status') == 'READY'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:

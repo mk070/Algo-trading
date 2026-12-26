@@ -186,3 +186,23 @@ def test_telegram_claim_after_commit_and_dedup_across_repeated_run(mem_db, enabl
     assert mem_db.query(Alert).filter(Alert.delivered_telegram == True).count() == 2
     service.run_paper_signals(mem_db, _snapshot(), BASE)
     assert len(sent) == 2
+
+
+def test_template_pause_preserves_account_and_prevents_new_signal(mem_db, enable):
+    sid = next(iter(engine.STRATEGIES))
+    assert service.configure_strategy(mem_db, sid, False)["enabled"] is False
+    result = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    account = next(a for a in result["accounts"] if a["strategy_id"] == sid)
+    assert account["enabled"] is False and account["cash"] == 20000
+    assert account["pending_signal"] is None
+    assert all(e["strategy_id"] != sid for e in result["events"])
+    assert service.configure_strategy(mem_db, sid, True)["enabled"] is True
+    with pytest.raises(KeyError):
+        service.configure_strategy(mem_db, "unreviewed", True)
+
+
+def test_pause_with_unresolved_pending_signal_is_rejected(mem_db, enable):
+    sid = next(iter(engine.STRATEGIES))
+    service.run_paper_signals(mem_db, _snapshot(), BASE)
+    with pytest.raises(ValueError):
+        service.configure_strategy(mem_db, sid, False)

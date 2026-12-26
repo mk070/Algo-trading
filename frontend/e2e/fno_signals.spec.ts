@@ -120,3 +120,28 @@ test('Angel One candle fallback and historical cross-check remain diagnostics on
   await expect(page.getByText('No recorded paper activity yet.', { exact: false })).toBeVisible();
   expect(posts).toBe(0);
 });
+
+
+test('Strategy Lab F&O toggle loads historical replay and reviewed templates', async ({ page }) => {
+  let paused = false;
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path === '/api/fno/strategies/FIXTURE_BREAKOUT') {
+      expect(route.request().method()).toBe('PUT');
+      expect(route.request().postDataJSON()).toEqual({enabled:false});
+      paused = true;
+      return route.fulfill({json:{enabled:false}});
+    }
+    if(path === '/api/fno/status') return route.fulfill({json:{...observed, accounts:[{...observed.accounts[0], enabled:!paused}]}});
+    if(path === '/api/fno/history') return route.fulfill({json:{status:'READY',reason:'Fixture historical bars only',session_date:'2026-12-24',source:'upstox',candles:[{timestamp:'2026-12-24T04:00:00Z',close:25000}],strategies:[]}});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/strategy-lab?market=fno');
+  await expect(page.getByRole('button',{name:'F&O',exact:true})).toHaveAttribute('aria-pressed','true');
+  await page.getByRole('button',{name:'Pause strategy'}).click();
+  await expect(page.getByRole('button',{name:'Add strategy'})).toBeVisible();
+  await page.getByRole('button',{name:'Replay latest session'}).click();
+  await expect(page.getByText('Fixture historical bars only',{exact:false})).toBeVisible();
+  await page.getByRole('button',{name:'Swing',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Swing',exact:true})).toHaveAttribute('aria-pressed','true');
+});

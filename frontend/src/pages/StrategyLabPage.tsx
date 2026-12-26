@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { fetchJson, API_BASE } from '../api/client';
 import { TradeCardList } from '../components/TradeCardList';
+import { FnoSignalsPage } from './FnoSignalsPage';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -941,6 +942,7 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
 
 export const StrategyLabPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const fno = searchParams.get('market') === 'fno';
   const requestedTab = searchParams.get('tab');
   const tab: TabId = TABS.some(t => t.id === requestedTab) ? requestedTab as TabId : 'backtest';
 
@@ -953,10 +955,15 @@ export const StrategyLabPage: React.FC = () => {
           Strategy Lab
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          Backtest 10 swing strategies on historical Indian NSE data, rank by evidence, and track forward paper performance. New runs and studies use {formatVirtualCapital(DEFAULT_CAPITAL)} virtual starting capital independently for each strategy.
+          {fno ? 'Indian F&O strategies, historical replay and live-market observations. No broker execution.' : <>Backtest 10 swing strategies on historical Indian NSE data, rank by evidence, and track forward paper performance. New runs and studies use {formatVirtualCapital(DEFAULT_CAPITAL)} virtual starting capital independently for each strategy.</>}
         </p>
       </div>
 
+      <div role="group" aria-label="Strategy market" className="flex gap-2">
+        <button aria-pressed={!fno} onClick={() => setSearchParams({ tab })} className={`px-4 py-2 rounded-lg text-sm font-semibold ${!fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>Swing</button>
+        <button aria-pressed={fno} onClick={() => setSearchParams({ market: 'fno', tab })} className={`px-4 py-2 rounded-lg text-sm font-semibold ${fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>F&O</button>
+      </div>
+      {fno ? <FnoSignalsPage /> : <>
       {/* Tabs */}
       <div className="flex gap-1 p-1 rounded-lg bg-slate-900/60 border border-slate-800 w-fit">
         {TABS.map(t => (
@@ -979,6 +986,7 @@ export const StrategyLabPage: React.FC = () => {
         {tab === 'paper' && <PaperTab />}
         {tab === 'cards' && <TradeCardList />}
       </div>
+      </>}
     </div>
   );
 };

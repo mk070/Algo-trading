@@ -60,7 +60,7 @@ def _config() -> dict:
 def _account(sid: str, name: str, initialized: bool) -> dict:
     capital = VIRTUAL_CAPITAL_INR if initialized else None
     return {"strategy_id": sid, "strategy_name": name, "initial_capital": VIRTUAL_CAPITAL_INR,
-            "cash": capital, "equity": capital, "worst_case_equity": capital, "realized_pnl": 0.0 if initialized else None,
+            "enabled": True, "cash": capital, "equity": capital, "worst_case_equity": capital, "realized_pnl": 0.0 if initialized else None,
             "open_position": None, "pending_signal": None, "last_status": "NO_SIGNAL" if initialized else "NOT_STARTED",
             "last_reason": "No candidate observed", "candidate_session": None}
 
@@ -119,6 +119,8 @@ def _recent_events(db: Session, limit: int = 50) -> list:
 def _response(data: Optional[dict], events: list, now: dt.datetime, *, status: Optional[str] = None, reason: Optional[str] = None, storage_available: bool = True) -> dict:
     enabled = _enabled()
     accounts = list((data or {}).get("accounts", {}).values()) if data else [_account(sid, name, False) for sid, name in STRATEGIES.items()]
+    for acc in accounts:
+        acc.setdefault("enabled", True)
     # GET is read-only: derive stale/overnight display without mutating the ledger.
     day = now.astimezone(IST).date().isoformat()
     local_time = now.astimezone(IST).time()
@@ -191,6 +193,27 @@ def get_paper_status(db: Session, now: Any = None) -> dict:
         db.rollback()
         logger.warning("F&O state unavailable (%s)", type(e).__name__)
         return _response(None, [], at, status="DATA_UNAVAILABLE", reason="Paper state storage not ready; no account or trade created", storage_available=False)
+
+
+def configure_strategy(db: Session, sid: str, enabled: bool) -> dict:
+    """Select a reviewed strategy template; retain its account and history."""
+    if sid not in STRATEGIES:
+        raise KeyError(sid)
+    row, state = _locked_state(db)
+    account = state["accounts"][sid]
+    if not enabled and (account.get("open_position") or account.get("pending_signal")):
+        db.rollback()
+        raise ValueError("Cannot pause a strategy while its simulated position or signal is open.")
+    account["enabled"] = enabled
+    if not enabled:
+        account.update(last_status="PAUSED", last_reason="Paused by owner; no new signals")
+        state["candidates"] = [c for c in state["candidates"] if c.get("strategy_id") != sid]
+    elif account.get("last_status") == "PAUSED":
+        account.update(last_status="NO_SIGNAL", last_reason="Enabled; awaiting next market observation")
+    row.value_json = _json(state)
+    row.updated_at = aware_time()
+    db.commit()
+    return {"strategy_id": sid, "enabled": enabled}
 
 
 def _event_id(strategy: str, kind: str, signal_key: str) -> str:
@@ -452,6 +475,11 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
                 _process_open(db, acc, snapshot, at)
             elif acc.get("pending_signal"):
                 _process_pending(db, acc, snapshot, verdict, at)
+            elif not acc.get("enabled", True):
+                acc.update(last_status="PAUSED", last_reason="Paused by owner; no new signals")
+                if candidate:
+                    candidate.clear()
+                    candidate.update(strategy_id=acc["strategy_id"], strategy_name=acc["strategy_name"], status="PAUSED", reason=acc["last_reason"])
             elif verdict["status"] == "READY":
                 if candidate:
                     _new_candidate(db, acc, candidate, at)

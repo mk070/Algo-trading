@@ -4,6 +4,7 @@ import {
   Loader2, Play, RefreshCw, ShieldCheck, Wallet,
 } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { FnoHistoricalReplay } from './FnoHistoricalReplay';
 import type { FnoAccount, FnoCandidate, FnoContract, FnoEvent, FnoStatus } from '../types/fno';
 
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -141,6 +142,7 @@ export function FnoSignalsPage() {
   const [runResult, setRunResult] = useState<FnoStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -193,12 +195,12 @@ export function FnoSignalsPage() {
     </header>
 
     <div className="flex items-start gap-3 rounded-xl border border-indigo-800/50 bg-indigo-950/25 p-4"><ShieldCheck className="w-5 h-5 text-indigo-300 flex-shrink-0" /><div><p className="text-sm font-semibold text-indigo-200">Paper only — no broker orders or real funds</p><p className="text-xs text-slate-400 mt-1 leading-relaxed">The module uses read-only market observations and separate virtual accounts. It will reject stale data or contracts beyond the risk budget, and never replace missing prices with synthetic fills. A no-signal session is a valid outcome.</p></div></div>
-    {error && <div role="alert" className="rounded-lg border border-red-800/60 bg-red-950/30 text-sm text-red-300 p-3">{error}</div>}
+    {error && <div role="alert" className="rounded-lg border border-red-800/60 bg-red-950/30 text-sm text-red-300 p-3">{error === 'Not Found' ? 'F&O API is not available on this backend version. Update or restart the local backend, or open the deployed app.' : error}</div>}
     {runResult && <div role="status" className="rounded-lg border border-slate-700 bg-slate-900/60 p-3 flex items-start gap-3"><StatusBadge status={runResult.status} /><div className="text-xs text-slate-300"><b>Requested paper evaluation</b>{runResult.reason && <p className="text-slate-400 mt-1">{runResult.reason}</p>}</div></div>}
     {loading && !data && <div className="py-10 text-center text-sm text-slate-400"><Loader2 className="w-5 h-5 animate-spin mx-auto mb-2" /> Loading persisted F&O data…</div>}
 
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3" aria-label="F&O market and provider status">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><Clock3 className="w-4 h-4 text-indigo-400" /> Market & data status</h2><StatusBadge status={data?.status || 'DATA_UNAVAILABLE'} /></div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><Clock3 className="w-4 h-4 text-indigo-400" /> Market & data status</h2><StatusBadge status={data?.status || (error ? 'API_UNAVAILABLE' : 'LOADING')} /></div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <Metric name="Regular NSE session" value={label(data?.market_state || 'UNKNOWN')} hint={data?.session_date ? `${data.session_date} · IST` : 'Calendar not checked yet'} />
         <Metric name="Recorded option data source" value={providerName(data?.source)} hint={data?.provider_configured === true ? 'Primary option-chain and executable quote provider configured' : data?.provider_configured === false ? 'Primary provider not configured' : 'Configuration unknown'} />
@@ -228,6 +230,8 @@ export function FnoSignalsPage() {
     </section>
 
     <section className="space-y-3"><div className="flex items-center gap-2"><Wallet className="w-4 h-4 text-indigo-400" /><h2 className="font-semibold text-sm text-white">Independent virtual accounts</h2></div>
+      <p className="text-xs text-slate-400">Add or pause reviewed F&O strategy templates below. New custom algorithms require a separately tested implementation.</p>
+      {accounts.map(a => <div key={a.strategy_id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2"><span className="text-sm text-slate-200">{a.strategy_name || a.strategy_id}</span><button disabled={saving || running || !!a.open_position || !!a.pending_signal} onClick={async () => { setSaving(true); setError(null); try { await apiClient.setFnoStrategy(a.strategy_id, a.enabled === false); await load(); } catch (err) { setError(err instanceof Error ? err.message : 'Could not save strategy'); } finally { setSaving(false); } }} className="rounded-md px-3 py-1.5 bg-slate-800 text-xs text-white disabled:opacity-40">{a.enabled === false ? 'Add strategy' : 'Pause strategy'}</button></div>)}
       <p className="text-xs text-slate-400">Configured starting capital: {money(defaultCapital)} per experimental strategy. Separate balances, not pooled with swing trading or real money.</p>
       {accounts.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{accounts.map(account => <AccountCard key={account.strategy_id} account={account} defaultCapital={defaultCapital} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 text-center py-8 text-sm text-slate-500">No paper account state initialized yet. Actual cash and equity will appear only from saved observations.</div>}
     </section>
@@ -236,6 +240,7 @@ export function FnoSignalsPage() {
       {candidates.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{candidates.map((candidate, i) => <CandidateCard key={`${candidate.strategy_id}-${i}`} candidate={candidate} budget={budget} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 p-6 text-sm text-slate-400 flex items-start gap-3"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" /><div><b className="text-slate-200">{data?.status === 'NO_ELIGIBLE_CONTRACT' ? 'NO ELIGIBLE CONTRACT' : data?.status === 'MARKET_CLOSED' ? 'MARKET CLOSED' : 'No eligible recorded setup yet'}</b><p className="text-xs text-slate-500 mt-1">No candidate price, option lot or simulated trade is shown until verified data supports it.</p></div></div>}
     </section>
 
+    <FnoHistoricalReplay showLatest={data?.calendar_open === false} />
     <EventHistory events={events} />
 
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><h2 className="text-sm text-white font-semibold flex items-center gap-2"><BookOpen className="w-4 h-4 text-indigo-400" /> F&O basics</h2>

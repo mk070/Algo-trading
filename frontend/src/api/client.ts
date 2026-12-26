@@ -125,6 +125,9 @@ export const apiClient = {
     return fetchJson<FnoStatus>(`${API_BASE}/fno/status`, { signal });
   },
 
+  async setFnoStrategy(id: string, enabled: boolean) {
+    return fetchJson(`${API_BASE}/fno/strategies/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
+  },
   async runFnoPaper(): Promise<FnoStatus> {
     return fetchJson<FnoStatus>(`${API_BASE}/fno/run`, { method: 'POST' });
   },

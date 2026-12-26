@@ -34,7 +34,7 @@ def service(monkeypatch):
     return status, run
 
 
-@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST")])
+@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/strategies/test", "PUT")])
 def test_all_fno_routes_require_owner_token_even_in_development(service, path, method):
     client = TestClient(app)
     for headers in ({}, {"Authorization": "Bearer wrong-token"}):
