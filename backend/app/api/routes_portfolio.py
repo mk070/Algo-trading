@@ -108,9 +108,13 @@ def get_portfolio_status():
 @router.post("/portfolio/sync")
 def sync_portfolio_now(db: Session = Depends(get_db)):
     """Executes an immediate read-only sync of holdings, positions, and funds from Kite Personal."""
+    if not provider_manager.kite.is_authenticated():
+        raise HTTPException(status_code=409, detail="Kite not connected; no broker snapshot was recorded.")
     holdings = provider_manager.kite.holdings()
     positions = provider_manager.kite.positions()
     funds = provider_manager.kite.funds()
+    if funds.get("source") != "kite_personal":
+        raise HTTPException(status_code=503, detail="Broker funds unavailable; no broker snapshot was recorded.")
 
     # Save broker snapshot to DB
     now = datetime.datetime.utcnow()
@@ -135,6 +139,8 @@ def sync_portfolio_now(db: Session = Depends(get_db)):
 @router.get("/portfolio/holdings")
 def get_holdings():
     """Returns synced holdings from Kite Personal."""
+    if not provider_manager.kite.is_authenticated():
+        raise HTTPException(status_code=409, detail="Kite is not connected.")
     return provider_manager.kite.holdings()
 
 
@@ -142,10 +148,17 @@ def get_holdings():
 def get_portfolio_valuation():
     """Calculates live portfolio valuation comparing Broker-Reported vs Angel One Calculated P&L,
     including Zerodha available cash balance and total account equity."""
+    is_auth = provider_manager.kite.is_authenticated()
+    if not is_auth:
+        return {"summary": {"is_authenticated": False, "as_of": None, "status": "NOT_CONNECTED",
+                            "total_invested": None, "available_cash": None, "total_account_equity": None,
+                            "broker_reported_value": None, "calculated_live_value": None, "calculated_live_pnl": None},
+                "holdings": []}
     holdings = provider_manager.kite.holdings()
     funds = provider_manager.kite.funds()
-    available_cash = float(funds.get("available_cash", 0.0))
-    is_auth = provider_manager.kite.is_authenticated()
+    if funds.get("source") != "kite_personal":
+        raise HTTPException(status_code=503, detail="Broker funds unavailable; valuation not verified.")
+    available_cash = float(funds["available_cash"])
 
     symbols = [h["tradingsymbol"] for h in holdings]
     quotes = provider_manager.get_quotes(symbols, market="IN")
@@ -234,6 +247,8 @@ def track_holding_as_swing(
 ):
     """Enables swing trading tracking for an existing broker holding."""
     clean_sym = symbol.strip().upper()
+    if not provider_manager.kite.is_authenticated():
+        raise HTTPException(status_code=409, detail="Connect Kite before tracking a real broker holding.")
     holdings = provider_manager.kite.holdings()
     matched = next((h for h in holdings if h["tradingsymbol"] == clean_sym), None)
     if not matched:

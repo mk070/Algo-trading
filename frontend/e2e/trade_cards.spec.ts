@@ -284,7 +284,7 @@ test.describe('Strategy Lab — Reusable Trade Cards & Click-to-Chart E2E', () =
     // Verify status badges
     await expect(page.getByText('WIN').first()).toBeVisible();
     await expect(page.getByText('LOSS').first()).toBeVisible();
-    await expect(page.getByText('OPEN').first()).toBeVisible();
+    await expect(page.getByText('ENTRY RECORDED').first()).toBeVisible();
 
     // Verify card footers show "Data through:"
     await expect(page.getByText('Data through:').first()).toBeVisible();
@@ -431,7 +431,7 @@ test.describe('Strategy Lab — Reusable Trade Cards & Click-to-Chart E2E', () =
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify([
-            { id: 'study_stale_1', name: 'Forward Study — Momentum', status: 'ACTIVE', start_date: '2026-10-01', capital: 500000, kill_switch_triggered: false },
+            { id: 'study_stale_1', name: 'Forward Study — Momentum', status: 'ACTIVE', start_date: '2026-10-01', capital: 20000, is_test: false, kill_switch_triggered: false },
           ]),
         });
       } else {
@@ -448,7 +448,7 @@ test.describe('Strategy Lab — Reusable Trade Cards & Click-to-Chart E2E', () =
           name: 'Forward Study — Momentum',
           status: 'ACTIVE',
           start_date: '2026-10-01',
-          capital: 500000,
+          capital: 20000, is_test: false,
           kill_switch_triggered: false,
           data_through_date: '2026-11-18',
           last_evaluated_at: '2026-11-18T10:30:00Z',
@@ -471,8 +471,7 @@ test.describe('Strategy Lab — Reusable Trade Cards & Click-to-Chart E2E', () =
       });
     });
 
-    await page.goto('/strategy-lab');
-    await page.getByRole('button', { name: /Paper & Manual Promotion/i }).click();
+    await page.goto('/strategy-lab?tab=paper');
 
     // Verify Stale Data Notice banner is visible
     const banner = page.getByText(/Stale Market Data Notice:/i);

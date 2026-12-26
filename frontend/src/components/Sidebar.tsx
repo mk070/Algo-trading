@@ -15,6 +15,50 @@ import { NAV_GROUPS } from './navItems';
 import { apiClient } from '../api/client';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 
+/** Display lane: never replace absent market fields with illustrative numbers. */
+export function finiteQuoteNumber(value: unknown, positive = false): number | null {
+  if ((typeof value !== 'number' && typeof value !== 'string') || (typeof value === 'string' && !value.trim())) return null;
+  const result = Number(value);
+  return Number.isFinite(result) && (!positive || result > 0) ? result : null;
+}
+
+export function readDisplayQuote(raw: any, market: 'IN' | 'US', now: number, failed = false) {
+  const provider = typeof raw?.provider === 'string' && raw.provider.trim() ? raw.provider : (typeof raw?.source === 'string' && raw.source.trim() ? raw.source : null);
+  const timestamp = typeof raw?.exchange_ts === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/.test(raw.exchange_ts) ? Date.parse(raw.exchange_ts) : NaN;
+  const age = (now - timestamp) / 1000;
+  const realtime = raw?.realtime === true && raw?.is_realtime !== false;
+  const declared = String(raw?.freshness || '').toUpperCase();
+  const valid = raw && (!raw.market || raw.market === market) && !['mock', 'synthetic_fallback', 'synthetic_fixture'].includes(String(provider).toLowerCase()) && declared !== 'UNAVAILABLE' && (!Number.isFinite(timestamp) || age >= -5);
+  const price = valid ? finiteQuoteNumber(raw.price ?? raw.last_price, true) : null;
+  let freshness = 'UNAVAILABLE';
+  if (price !== null) {
+    if (!Number.isFinite(timestamp) || !provider) freshness = 'UNVERIFIED';
+    else if (failed || declared === 'STALE' || age > (realtime ? 20 : 60)) freshness = 'STALE';
+    else if (!realtime || declared === 'DELAYED') freshness = 'DELAYED';
+    else if (declared === 'FRESH') freshness = 'FRESH';
+    else freshness = 'UNVERIFIED';
+  }
+  const actual = (v: unknown, positive = false) => price !== null ? finiteQuoteNumber(v, positive) : null;
+  const asOf = price !== null && Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString('en-IN', {
+    timeZone: market === 'IN' ? 'Asia/Kolkata' : 'America/New_York',
+    day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+  }) + (market === 'IN' ? ' IST' : ' ET') : 'Exchange time unavailable';
+  return {
+    price, open: actual(raw?.open, true), high: actual(raw?.high, true), low: actual(raw?.low, true),
+    prev: actual(raw?.prev_close, true), change: actual(raw?.change), pct: actual(raw?.change_pct),
+    provider: price !== null ? (provider || 'Source unavailable') : null, asOf, freshness,
+  };
+}
+export function quoteNumber(n: number | null, market: 'IN' | 'US') {
+  return n === null ? '—' : n.toLocaleString(market === 'IN' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+export function signedQuote(n: number | null, market: 'IN' | 'US', percent = false) {
+  return n === null ? '—' : `${n > 0 ? '+' : ''}${quoteNumber(n, market)}${percent ? '%' : ''}`;
+}
+export function quoteTone(n: number | null) {
+  return n === null || n === 0 ? 'text-slate-400' : n > 0 ? 'text-emerald-400' : 'text-rose-400';
+}
+
 interface SidebarProps {
   currentMarket: 'IN' | 'US';
   onOpenSearch: () => void;
@@ -30,51 +74,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectStock,
   isMobileOpen = false,
   onCloseMobile,
-  feedStatus = 'LIVE',
+  feedStatus = 'UNKNOWN',
 }) => {
   const location = useLocation();
-  const [liveQuotes, setLiveQuotes] = useState<Record<string, any>>({});
+  const [snapshot, setSnapshot] = useState<{ market: 'IN' | 'US'; quotes: Record<string, any>; failed: boolean } | null>(null);
+  const [clock, setClock] = useState(Date.now());
+  const [brokerStatus, setBrokerStatus] = useState<{ configured?: boolean; authenticated?: boolean; token_expiry?: string | null } | null>(null);
 
   const defaultPinned = currentMarket === 'IN'
     ? [
-        { symbol: 'TMPV', name: 'Tata Motors PV', price: 276.70, close: 276.70 },
-        { symbol: 'RELIANCE', name: 'Reliance Ind.', price: 1307.90, close: 1300.00 },
-        { symbol: 'TCS', name: 'Tata Consultancy', price: 2499.10, close: 2483.60 },
-        { symbol: 'HDFCBANK', name: 'HDFC Bank Ltd', price: 725.50, close: 700.00 },
+        { symbol: 'TMPV', name: 'Tata Motors PV' },
+        { symbol: 'RELIANCE', name: 'Reliance Ind.' },
+        { symbol: 'TCS', name: 'Tata Consultancy' },
+        { symbol: 'HDFCBANK', name: 'HDFC Bank Ltd' },
       ]
     : [
-        { symbol: 'SPY', name: 'S&P 500 ETF', price: 766.51, close: 760.11 },
-        { symbol: 'QQQ', name: 'Invesco QQQ', price: 693.82, close: 690.49 },
-        { symbol: 'NVDA', name: 'NVIDIA Corp', price: 201.75, close: 198.50 },
-        { symbol: 'AAPL', name: 'Apple Inc', price: 352.44, close: 341.88 },
+        { symbol: 'SPY', name: 'S&P 500 ETF' },
+        { symbol: 'QQQ', name: 'Invesco QQQ' },
+        { symbol: 'NVDA', name: 'NVIDIA Corp' },
+        { symbol: 'AAPL', name: 'Apple Inc' },
       ];
 
-  // Fetch live quotes for pinned stocks (15s polling, paused when tab hidden or outside market hours)
+  // Fetch once even outside the regular session for last verified quotes.
+  // Do not poll repeatedly while the market is closed; age any displayed quotes locally.
   useEffect(() => {
     let isMounted = true;
+    let busy = false;
     const fetchPinnedQuotes = async () => {
-      if (!isTabVisible() || !isMarketOpenClient(currentMarket)) return;
+      if (!isTabVisible() || busy) return;
+      busy = true;
       try {
-        const symbols = defaultPinned.map((s) => s.symbol);
-        const data = await apiClient.getQuotes(symbols, currentMarket);
-        if (isMounted && data && typeof data === 'object') {
-          setLiveQuotes(data);
-        }
-      } catch (err) {
-        // Silently keep default prices on network error
+        const data = await apiClient.getQuotes(defaultPinned.map(s => s.symbol), currentMarket);
+        if (isMounted) setSnapshot({ market: currentMarket, quotes: data && typeof data === 'object' && !Array.isArray(data) ? data : {}, failed: false });
+      } catch {
+        if (isMounted) setSnapshot(prev => ({ market: currentMarket, quotes: prev?.market === currentMarket ? prev.quotes : {}, failed: true }));
+      } finally {
+        busy = false;
+        if (isMounted) setClock(Date.now());
       }
     };
-
     fetchPinnedQuotes();
-    const interval = setInterval(fetchPinnedQuotes, 15000);
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isMarketOpenClient(currentMarket)) {
-        fetchPinnedQuotes();
+    const interval = setInterval(() => {
+      if (isTabVisible()) {
+        setClock(Date.now());
+        if (isMarketOpenClient(currentMarket)) fetchPinnedQuotes();
       }
+    }, 15000);
+    const onVisibilityChange = () => {
+      if (isTabVisible()) { setClock(Date.now()); if (isMarketOpenClient(currentMarket)) fetchPinnedQuotes(); }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-
     return () => {
       isMounted = false;
       clearInterval(interval);
@@ -82,22 +131,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [currentMarket]);
 
+  useEffect(() => {
+    let mounted = true;
+    apiClient.getPortfolioStatus().then(data => {
+      if (mounted && data && typeof data === 'object' && !Array.isArray(data)) setBrokerStatus(data);
+    }).catch(() => { if (mounted) setBrokerStatus(null); });
+    return () => { mounted = false; };
+  }, []);
+  const expiration = brokerStatus?.token_expiry ? Date.parse(brokerStatus.token_expiry) : NaN;
+  const brokerConnected = brokerStatus?.configured === true && brokerStatus?.authenticated === true && (!Number.isFinite(expiration) || expiration > clock);
+  const brokerLabel = brokerConnected ? 'Read-only connected' : brokerStatus?.configured === false ? 'Not configured' : brokerStatus?.configured === true && brokerStatus.authenticated === false ? 'Reconnect required' : Number.isFinite(expiration) && expiration <= clock ? 'Session expired' : 'Status unavailable';
+
   const currencySymbol = currentMarket === 'IN' ? '₹' : '$';
-
-  const pinnedStocks = defaultPinned.map((item) => {
-    const q = liveQuotes[item.symbol] || liveQuotes[item.symbol.toUpperCase()];
-    const currentPrice = q ? Number(q.price || q.last_price || item.price) : item.price;
-    const prevClose = q ? Number(q.prev_close || q.close || q.open || item.close) : item.close;
-    const chgVal = q && q.change !== undefined && q.change !== null ? Number(q.change) : (currentPrice - prevClose);
-    const pctVal = q && q.change_pct !== undefined && q.change_pct !== null ? Number(q.change_pct) : (prevClose > 0 ? (chgVal / prevClose) * 100 : 0);
-    const isPos = chgVal >= 0;
-
+  const liveQuotes = snapshot?.market === currentMarket ? snapshot.quotes : {};
+  const pinnedStocks = defaultPinned.map(item => {
+    const q = readDisplayQuote(liveQuotes[item.symbol], currentMarket, clock, snapshot?.market === currentMarket && snapshot.failed);
     return {
-      symbol: item.symbol,
-      name: item.name,
-      price: `${currencySymbol}${currentPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      chg: `${isPos ? '+' : ''}${pctVal.toFixed(2)}%`,
-      isPos,
+      ...item,
+      price: q.price === null ? '—' : currencySymbol + quoteNumber(q.price, currentMarket),
+      chg: signedQuote(q.pct, currentMarket, true), changeValue: q.pct,
+      freshness: q.freshness, asOf: q.asOf, provider: q.provider,
     };
   });
 
@@ -215,13 +268,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="font-mono text-[11px] font-semibold text-slate-200 block leading-none">
                     {s.price}
                   </span>
-                  <span
-                    className={`font-mono text-[10px] ${
-                      s.isPos ? 'text-emerald-400' : 'text-rose-400'
-                    }`}
-                  >
-                    {s.chg}
+                  <span className={`font-mono text-[10px] ${quoteTone(s.changeValue)}`}>{s.chg}</span>
+                  <span data-testid={`pinned-quote-status-${s.symbol}`} className={`text-[9px] block ${s.freshness === 'FRESH' ? 'text-emerald-400' : 'text-amber-300'}`} title={s.provider ? `${s.provider} · ${s.asOf}` : 'No verified quote received'}>
+                    {s.freshness}
                   </span>
+                  {s.provider && <span className="text-[9px] text-slate-500 block leading-tight">{s.provider} · {s.asOf}</span>}
                 </div>
               </button>
             ))}
@@ -238,11 +289,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-200 leading-tight truncate">
-                madhan (SBV367)
+                Zerodha portfolio
               </div>
-              <div className="text-[10px] text-emerald-400 flex items-center gap-1 font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
-                Zerodha Connected
+              <div className={`text-[10px] flex items-center gap-1 font-medium ${brokerConnected ? "text-emerald-400" : "text-slate-400"}`}>
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${brokerConnected ? "bg-emerald-400" : "bg-slate-500"}`}></span>
+                {brokerLabel}
               </div>
             </div>
           </div>
@@ -255,7 +306,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 feedStatus === 'LIVE' ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'
               }`}
             ></span>
-            Angel One: {feedStatus}
+            Workspace stream: {feedStatus === 'LIVE' ? 'connected' : 'not connected'}
           </span>
           <span className="text-slate-500">v2.4</span>
         </div>

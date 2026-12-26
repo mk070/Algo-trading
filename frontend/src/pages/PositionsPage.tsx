@@ -28,18 +28,20 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
   const [positions, setPositions] = useState<Position[]>([]);
   const [valuation, setValuation] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [valuationUnavailable, setValuationUnavailable] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [exitModalPos, setExitModalPos] = useState<Position | null>(null);
 
   const loadData = async () => {
     try {
       setLoading(true);
-      const [posData, valData] = await Promise.all([
+      const [posData, valData] = await Promise.allSettled([
         apiClient.getPositions('OPEN', currentMarket),
         apiClient.getPortfolioValuation(),
       ]);
-      setPositions(posData || []);
-      setValuation(valData);
+      if (posData.status === "fulfilled") setPositions(posData.value || []);
+      if (valData.status === "fulfilled") { setValuation(valData.value); setValuationUnavailable(false); }
+      else { setValuation(null); setValuationUnavailable(true); }
     } catch (e) {
       console.error('Error loading positions & valuation:', e);
     } finally {
@@ -150,7 +152,7 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
-              <strong>Zerodha Kite Session Expired / Not Authenticated Today:</strong> Showing demo fallback holdings (₹47,505). Connect your Zerodha session to fetch your real live holdings and newly added funds.
+              <strong>Zerodha Kite Session Expired / Not Authenticated Today:</strong> Broker holdings and funds are unavailable. Connect your Zerodha session to view your real account; no estimated fallback balance is displayed.
             </span>
           </div>
           <button
@@ -163,7 +165,8 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
       )}
 
       {/* Portfolio Valuation Cards (Provenance Highlight) */}
-      {valuation && valuation.summary && (
+      {valuationUnavailable && <div role="alert" className="rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-xs text-amber-200">Broker valuation unavailable. No fallback holdings or cash amount shown.</div>}
+      {valuation?.summary?.is_authenticated === true && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl">
             <span className="text-xs text-slate-400 block mb-1">Capital in Stocks (Holdings)</span>
@@ -171,7 +174,7 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
               ₹{(valuation.summary.total_invested ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
             <span className="text-[10px] text-slate-500 block mt-1">
-              {valuation.summary.is_authenticated ? 'Source: Zerodha Personal' : 'Demo / Fallback Holdings'}
+              Source: Zerodha Personal
             </span>
           </div>
 
@@ -184,7 +187,7 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
               ₹{(valuation.summary.available_cash ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
             <span className="text-[10px] text-slate-500 block mt-1">
-              {valuation.summary.is_authenticated ? 'Live Zerodha Equity Margin' : 'Fallback Cash Allocation'}
+              Zerodha Equity Margin
             </span>
           </div>
 
@@ -283,14 +286,14 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <h2 className="text-sm font-bold text-white flex items-center gap-2">
             <Wallet className="w-4 h-4 text-emerald-400" />
-            Zerodha Kite Holdings ({valuation?.holdings?.length || 0})
+            Zerodha Kite Holdings {valuation?.summary?.is_authenticated === true ? `(${valuation.holdings?.length ?? 0})` : '(unavailable)'}
           </h2>
           <span className="text-xs text-slate-400">
             {valuation?.summary?.is_authenticated ? `Connected as ${valuation.summary.user_id || 'User'}` : 'Not connected'}
           </span>
         </div>
 
-        {!valuation?.holdings || valuation.holdings.length === 0 ? (
+        {valuation?.summary?.is_authenticated !== true || !valuation?.holdings || valuation.holdings.length === 0 ? (
           <div className="p-8 text-center text-slate-400 text-xs">
             {valuation?.summary?.is_authenticated ? (
               <div className="flex flex-col items-center gap-1.5">

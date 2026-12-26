@@ -229,3 +229,54 @@ test('strategy count and unresolved paper observations disable configuration con
   await expect(page.getByTestId('fno-lab-strategy-LOCK_0').getByRole('button',{name:'Pause strategy'})).toBeDisabled();
   await expect(page.getByTestId('fno-lab-strategy-LOCK_1').getByRole('button',{name:'Edit strategy'})).toBeDisabled();
 });
+
+
+test('F&O open paper position and events open exact option chart; expired history stays unavailable', async ({page}) => {
+  const calls:{method:string;path:string;query:string}[] = [];
+  const position = {signal_key:'fixture-position',contract,quantity:75,entry_price:20.25,entered_at:'2026-12-28T04:01:00Z',planned_exit_at:'2026-12-28T04:31:00Z',status:'OPEN'};
+  const expiredContract = {...contract,instrument_key:'FIXTURE_EXPIRED',expiry:'2026-12-24'};
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    const req=route.request();
+    const url=new URL(req.url());
+    calls.push({method:req.method(),path:url.pathname,query:url.search});
+    if(url.pathname === '/api/fno/status') return route.fulfill({json:{
+      ...observed,
+      accounts:[{...observed.accounts[0],open_position:position}],
+      recent_events:[...observed.recent_events,{event_id:'fixture-expired',strategy_id:'FIXTURE_BREAKOUT',event_type:'EXIT',
+        observed_at:'2026-12-24T04:31:00Z',contract:expiredContract,quantity:75,price:23.25,net_pnl:100,reason:'Recorded time exit'}],
+    }});
+    if(url.pathname === '/api/fno/positions/FIXTURE_BREAKOUT/chart') {
+      expect(url.searchParams.get('signal_key')).toBe('fixture-position');
+      return route.fulfill({json:{
+        symbol:'NIFTY 25000 CE',timeframe:'15m',
+        bars:[{time:1798430400,open:20,high:21,low:19,close:20.25,volume:75},
+          {time:1798431300,open:20.25,high:22,low:20,close:21,volume:150}],
+        markers:[{date:'2026-12-28T04:01:00Z',price:20.25,type:'BUY',label:'Recorded entry',color:'#34d399'}],
+        segments:[],trade_info:{entry_date:position.entered_at,entry_price:20.25,exit_date:null,exit_price:null,
+          stop_price:null,target_price:null,planned_exit_date:position.planned_exit_at},
+        history:{status:'READY',source:'upstox_option',price_basis:'raw_option',has_more:false,next_before:null}
+      }});
+    }
+    if(url.pathname === '/api/fno/events/fixture-expired/chart') return route.fulfill({json:{
+      symbol:'NIFTY 25000 CE',timeframe:'15m',bars:[],markers:[],segments:[],
+      trade_info:{entry_price:20.25,entry_date:'2026-12-24T04:01:00Z',exit_price:23.25,exit_date:'2026-12-24T04:31:00Z',target_price:null},
+      history:{status:'DATA_UNAVAILABLE',source:'upstox_option',price_basis:'raw_option',note:'Contract expired; free expired option candles are unavailable. Recorded paper execution retained.',has_more:false,next_before:null}
+    }});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/fno-signals');
+  await page.getByRole('button',{name:'View open option position chart for Fixture breakout'}).click();
+  await expect(page.getByText('TRADE VIEW')).toBeVisible();
+  await expect.poll(() => calls.filter(c=>c.path==='/api/fno/positions/FIXTURE_BREAKOUT/chart').length).toBeGreaterThan(0);
+  await expect(page.locator('[data-testid="chart-ready"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('TRADE VIEW')).toHaveCount(0);
+  await page.getByRole('button',{name:/View EXIT option event chart for FIXTURE_BREAKOUT/}).click();
+  await expect(page.getByText('TRADE VIEW')).toBeVisible();
+  await expect.poll(() => calls.filter(c=>c.path==='/api/fno/events/fixture-expired/chart').length).toBeGreaterThan(0);
+  await expect(page.getByTestId('trade-recorded-details').getByText('Contract expired; free expired option candles are unavailable. Recorded paper execution retained.',{exact:false})).toBeVisible();
+  await expect(page.getByText('No verified candles for this recorded trade.')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Open in TradingView'})).toHaveCount(0);
+  expect(calls.filter(c=>c.path.startsWith('/api/bars/'))).toEqual([]);
+  expect(calls.filter(c=>c.method!=='GET')).toEqual([]);
+});

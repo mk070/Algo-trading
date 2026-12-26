@@ -8,7 +8,7 @@ export interface TimeframeOption {
 }
 
 export const TV_TIMEFRAMES: TimeframeOption[] = [
-  { label: '1m', interval: '1', description: '1 Minute (Ultra Low Latency)' },
+  { label: '1m', interval: '1', description: '1 Minute' },
   { label: '3m', interval: '3', description: '3 Minutes' },
   { label: '5m', interval: '5', description: '5 Minutes' },
   { label: '15m', interval: '15', description: '15 Minutes (Standard Intraday)' },
@@ -34,7 +34,7 @@ interface TradingViewRealtimeChartProps {
  *
  * Key constraints:
  * - TradingView EXTERNAL embed blocks NSE:* ("symbol is only on TradingView").
- * - BSE:* symbols are allowed for Indian equities in external embeds.
+ * - Exchange-qualified symbols stay unchanged. Availability and delay depend on TradingView.
  * - Indices: BSE:SENSEX works; NIFTY -> NSE:NIFTY also generally works.
  * - US: NASDAQ:SYMBOL for most tech; NYSE for banking/consumer; AMEX for ETFs.
  */
@@ -47,8 +47,8 @@ function resolveTVSymbol(raw: string, mkt: 'IN' | 'US'): string {
     if (clean === 'SENSEX' || clean === 'BSESN') return 'BSE:SENSEX';
     if (clean === 'NIFTY' || clean === 'NIFTY50') return 'NSE:NIFTY';
     if (clean === 'BANKNIFTY') return 'NSE:BANKNIFTY';
-    // Equities - always use BSE prefix because TradingView embed widget blocks NSE equities with a popup
-    return `BSE:${clean}`;
+    // Never silently replace the requested NSE stock with a BSE feed.
+    return s.startsWith('BSE:') ? `BSE:${clean}` : `NSE:${clean}`;
   }
 
   // Already qualified for US (e.g. NASDAQ:AAPL, NYSE:JPM, AMEX:SPY)
@@ -113,7 +113,7 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
     const copyright = document.createElement('div');
     copyright.className = 'tradingview-widget-copyright';
     copyright.style.cssText = 'font-size:10px;color:#6b7280;text-align:right;padding:2px 8px;';
-    copyright.innerHTML = '<a href="https://www.tradingview.com/" rel="noopener" target="_blank" style="color:#6b7280;">TradingView Live Feed</a>';
+    copyright.innerHTML = '<a href="https://www.tradingview.com/" rel="noopener" target="_blank" style="color:#6b7280;">TradingView external reference</a>';
     wrapper.appendChild(copyright);
 
     const script = document.createElement('script');
@@ -168,20 +168,20 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
       <div className="flex-shrink-0 px-3 sm:px-4 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap text-xs">
         <div className="flex items-center gap-2 font-mono flex-wrap">
           <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+            <span className="absolute inline-flex h-full w-full rounded-full bg-slate-500 opacity-75" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
           </span>
           <span className="font-bold text-white tracking-wide">{tvSymbol}</span>
           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-800 uppercase tracking-wider flex items-center gap-1">
             <Zap className="w-3 h-3 text-emerald-400" />
-            LIVE REAL-TIME FEED
+            EXTERNAL CHART
           </span>
           <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-mono">
             {currentTfOption.description}
           </span>
           {market === 'IN' && tvSymbol.startsWith('BSE:') && (
             <span className="text-[10px] text-slate-500 hidden md:inline">
-              BSE feed &middot; NSE external embed restricted by TV
+              BSE reference (not NSE)
             </span>
           )}
         </div>
@@ -190,7 +190,7 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
           <button
             onClick={() => setReloadKey((k) => k + 1)}
             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
-            title="Force reconnect live feed without page reload"
+            title="Reload external chart"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
@@ -234,8 +234,8 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
         </div>
 
         <div className="text-[10px] font-mono text-emerald-400 shrink-0 hidden md:flex items-center gap-1 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-900/50">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          <span>Real-time Ticking</span>
+          <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
+          <span>Feed subject to exchange availability</span>
         </div>
       </div>
 

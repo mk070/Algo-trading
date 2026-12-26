@@ -99,7 +99,14 @@ def persist_evaluation_result(
             # Already recorded — idempotent: skip
             continue
 
-        signal_ctx = json.dumps(trade.signal_context) if trade.signal_context else None
+        # Preserve the exact entry that the evaluator used; a SELL row alone
+        # cannot reconstruct the original entry date or full-precision price.
+        audit = {
+            "entry_date": str(trade.entry_date),
+            "entry_price": trade.entry_price,
+            "target_price": None,  # current Swing Lab strategies use a time exit
+        }
+        signal_ctx = json.dumps({**(trade.signal_context or {}), "paper_execution_audit": audit})
         rec = LabPaperTrade(
             study_id=study_id,
             strategy_id=trade.strategy_id,
@@ -253,6 +260,16 @@ def persist_evaluation_result(
         open_count=total_open,
         equity_row_count=total_daily,
         error_detail=error_detail,
+        notes=json.dumps({"paper_open_execution_audit": [{
+            "strategy_id": pos.strategy_id,
+            "symbol": pos.symbol,
+            "entry_date": str(pos.entry_date),
+            "entry_price": pos.entry_price,
+            "signal_date": str(pos.signal_date) if pos.signal_date else None,
+            "planned_exit_date": str(pos.planned_exit_date) if pos.planned_exit_date else None,
+            "reason_text": pos.reason_text,
+            "target_price": None,
+        } for pos in open_positions]}),
     )
     db.add(eval_rec)
 

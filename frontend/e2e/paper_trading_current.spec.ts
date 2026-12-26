@@ -14,6 +14,7 @@ const fixture = {
 
 async function setup(page: import('@playwright/test').Page, variant: 'empty' | 'recorded' | 'error' = 'empty') {
   const calls: string[] = [];
+  await page.route(url => !['localhost', '127.0.0.1'].includes(url.hostname), route => route.abort());
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -23,11 +24,16 @@ async function setup(page: import('@playwright/test').Page, variant: 'empty' | '
       return route.fulfill({ json: [
         {...current, id: 'legacy', name: 'Old research ₹70,500', capital: 70500, legacy_capital: true},
         {...current, id: 'paused', name: 'Old paused strategy', status: 'PAUSED'},
-        {...current, id: 'rehearsal', name: 'Rehearsal only'},
+        {...current, id: 'rehearsal', name: 'Rehearsal only', is_test:true},
         current,
       ] });
     }
     if (path === '/api/lab/study/rehearsal/paper') return route.fulfill({json: {...fixture, study: {...fixture.study, id: 'rehearsal', name: 'Rehearsal only', is_test: true}}});
+    if (path === '/api/lab/study/current-study') return route.fulfill({json: {
+      ...fixture.study, strategies:fixture.strategies, daily:[], holdings:[],
+      recent_trades:variant === 'recorded' ? [{id:1,strategy_id:'S01',symbol:'OTHER',side:'SELL',qty:1,exec_date:'2026-12-29',fill_price:150,realized_pnl:12.34,exit_reason:'test'}] : [],
+      promotion_checklists:{},disclaimer:'Fixture paper research',
+    }});
     if (path === '/api/lab/study/current-study/paper') {
       if (variant === 'recorded') {
         return route.fulfill({json: {
@@ -35,11 +41,27 @@ async function setup(page: import('@playwright/test').Page, variant: 'empty' | '
           last_evaluation_id: 'eval-1', last_evaluated_at: '2026-12-29T12:00:00Z', data_through_date: '2026-12-29',
           staleness: {last_data_date: '2026-12-29', missed_sessions: 0, is_stale: false, status: 'DONE', stale_symbols: []},
           daily: [{strategy_id:'S01',date:'2026-12-29',total_equity:20123.45,cumulative_return_pct:0.62,drawdown_pct:-0.1,realized_pnl:12.34,unrealized_pnl:111.11}],
-          holdings: [{strategy_id:'S01',symbol:'FIXTURE',qty:3,entry_date:'2026-12-29',entry_price:100,stop_price:95,unrealized_pnl:5,is_stale_data:false}],
+          holdings: [{id:42,strategy_id:'S01',symbol:'FIXTURE',qty:3,entry_date:'2026-12-29',entry_price:100,stop_price:95,unrealized_pnl:5,is_stale_data:false}],
           recent_trades: [{id:1,strategy_id:'S01',symbol:'OTHER',side:'SELL',qty:1,exec_date:'2026-12-29',fill_price:150,net_pnl:12.34,exit_reason:'test'}],
         }});
       }
       return route.fulfill({json:fixture});
+    }
+    if (path === '/api/lab/trade/holding/42/chart' || path === '/api/lab/trade/paper/1/chart') {
+      const holding = path.includes('/holding/');
+      return route.fulfill({json: {
+        symbol: holding ? 'FIXTURE' : 'OTHER', timeframe:'1d',
+        bars:[{ time:'2026-12-28',open:99,high:105,low:98,close:101,volume:100 },
+          {time:'2026-12-29',open:101,high:106,low:100,close:104,volume:110}],
+        markers: holding ? [{date:'2026-12-29',price:100,type:'BUY',label:'Recorded entry',color:'#34d399'}]
+          : [{date:'2026-12-29',price:150,type:'SELL',label:'Recorded exit',color:'#60a5fa'}],
+        segments:[], trade_info: {
+          entry_date: holding ? '2026-12-29' : null, entry_price:holding ? 100 : null,
+          exit_date: holding ? null : '2026-12-29',exit_price:holding ? null : 150,
+          stop_price:holding ? 95 : null,target_price:null,planned_exit_date:null,
+        },
+        history:{status:'READY',source:'fixture',first_time:'2026-12-28',last_time:'2026-12-29',has_more:false,next_before:null}
+      }});
     }
     if (path === '/api/lab/strategies') return route.fulfill({json:[{id:'S01',name:'Pullback'},{id:'S05',name:'Momentum'}]});
     if (path === '/api/stream') return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
@@ -85,4 +107,37 @@ test('Paper Trading Lab reports unavailable current studies without fabricating 
   await expect(page.getByRole('alert')).toContainText('Fixture study unavailable');
   await expect(page.getByTestId('active-paper-study')).toHaveCount(0);
   await expect(page.getByTestId('paper-account-S01')).toHaveCount(0);
+});
+
+
+test('Holding and trade rows open the saved chart identity using read-only requests', async ({page}) => {
+  const calls = await setup(page,'recorded');
+  await page.goto('/paper-trading');
+  const holding = page.getByRole('button',{name:'View holding chart for FIXTURE, S01'});
+  await expect(holding).toBeVisible();
+  // Keyboard activation as well as pointer activation must work.
+  await holding.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('TRADE VIEW')).toBeVisible();
+  await expect.poll(() => calls.filter(c => c === 'GET /api/lab/trade/holding/42/chart').length).toBeGreaterThan(0);
+  await expect(page.locator('[data-testid="chart-ready"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('TRADE VIEW')).toHaveCount(0);
+  const trade = page.getByRole('button',{name:'View SELL paper trade chart for OTHER, S01, 2026-12-29'});
+  await trade.click();
+  await expect(page.getByText('TRADE VIEW')).toBeVisible();
+  await expect.poll(() => calls.filter(c => c === 'GET /api/lab/trade/paper/1/chart').length).toBeGreaterThan(0);
+  await expect(page.locator('[data-testid="chart-ready"]')).toBeVisible();
+  expect(calls.filter(c => /^(POST|PUT|PATCH|DELETE) \/api\/lab\//.test(c))).toEqual([]);
+});
+
+
+test('Strategy Lab Swing Paper tab opens the same saved trade chart', async ({page}) => {
+  const calls = await setup(page,'recorded');
+  await page.goto('/strategy-lab?tab=paper');
+  await page.getByRole('button',{name:'View SELL paper trade chart for OTHER, S01, 2026-12-29'}).click();
+  await expect(page.getByText('TRADE VIEW')).toBeVisible();
+  await expect.poll(() => calls.filter(c => c === 'GET /api/lab/trade/paper/1/chart').length).toBeGreaterThan(0);
+  await expect(page.locator('[data-testid="chart-ready"]')).toBeVisible();
+  expect(calls.filter(c => /^(POST|PUT|PATCH|DELETE) \/api\/lab\//.test(c))).toEqual([]);
 });

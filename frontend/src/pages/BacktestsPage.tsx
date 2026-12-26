@@ -1,11 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, AlertCircle, Calendar, CheckCircle2, Compass, Database, Info, Play, RefreshCw, Search, Shuffle, Sliders, XCircle } from 'lucide-react';
+import { Activity, AlertCircle, Calendar, CheckCircle2, Compass, Database, Info, LineChart, Play, RefreshCw, Search, Shuffle, Sliders, XCircle } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { BacktestMetrics, MonteCarloData, ScenarioLabResult } from '../types';
+import { VIRTUAL_CAPITAL_INR } from '../constants/virtualCapital';
+import { ChartModal } from '../components/ChartModal';
 
 interface BacktestsPageProps {
   currentMarket: 'IN' | 'US';
 }
+
+const TRADE_PAGE_SIZE = 20;
 
 export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) => {
   const [activeTab, setActiveTab] = useState<'BACKTEST' | 'SCENARIO_LAB' | 'DATA_COVERAGE'>('BACKTEST');
@@ -15,9 +19,13 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
   const [metrics, setMetrics] = useState<BacktestMetrics | null>(null);
   const [monteCarlo, setMonteCarlo] = useState<MonteCarloData | null>(null);
   const [trades, setTrades] = useState<any[]>([]);
+  const [tradeCount, setTradeCount] = useState<number | null>(null);
+  const [tradePage, setTradePage] = useState(0);
+  const [runMarket, setRunMarket] = useState<'IN' | 'US'>(currentMarket);
+  const [chartSymbol, setChartSymbol] = useState<string | null>(null);
   const [dataCoverage, setDataCoverage] = useState<any>(null);
   const [setupFilter, setSetupFilter] = useState<'ALL' | 'VCP' | 'PULLBACK'>('ALL');
-  const [capital, setCapital] = useState(17500);
+  const [capital, setCapital] = useState(VIRTUAL_CAPITAL_INR);
 
   // Scenario Lab state
   const [labSymbol, setLabSymbol] = useState(currentMarket === 'IN' ? 'RELIANCE' : 'AAPL');
@@ -75,16 +83,23 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
   };
 
   const handleRunBacktest = async () => {
+    const submittedMarket = currentMarket;
     try {
       setRunning(true);
       const res = await apiClient.runBacktest({
-        market: currentMarket,
+        market: submittedMarket,
         capital,
         setup_filter: setupFilter,
       });
       setMetrics(res.metrics);
       setMonteCarlo(res.monte_carlo);
-      setTrades(res.trades || []);
+      const returnedTrades = Array.isArray(res.trades) ? res.trades : [];
+      setTrades(returnedTrades);
+      setTradePage(0);
+      setRunMarket(submittedMarket);
+      setChartSymbol(null);
+      const reportedTotal = res.trades_count ?? res.metrics?.total_trades;
+      setTradeCount(typeof reportedTotal === 'number' && Number.isInteger(reportedTotal) && reportedTotal >= returnedTrades.length ? reportedTotal : null);
       setDataCoverage(res.data_coverage || null);
     } catch (e) {
       alert('Backtest execution error: ' + e);
@@ -111,6 +126,10 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
       setLabRunning(false);
     }
   };
+
+  const pageCount = Math.max(1, Math.ceil(trades.length / TRADE_PAGE_SIZE));
+  const pageStart = tradePage * TRADE_PAGE_SIZE;
+  const visibleTrades = trades.slice(pageStart, pageStart + TRADE_PAGE_SIZE);
 
   return (
     <div className="flex flex-col gap-6">
@@ -175,8 +194,9 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
               </div>
 
               <div className="flex items-center gap-2 text-xs">
-                <label className="text-slate-400">Capital:</label>
+                <label className="text-slate-400" htmlFor="backtest-capital">Capital:</label>
                 <input
+                  id="backtest-capital"
                   type="number"
                   value={capital}
                   onChange={(e) => setCapital(Number(e.target.value))}
@@ -319,7 +339,11 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
               {/* Trade Preview */}
               <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl">
                 <div className="p-4 border-b border-slate-800">
-                  <h3 className="text-sm font-bold text-white">Simulated Trades Preview ({trades.length} Generated)</h3>
+                  <h3 className="text-sm font-bold text-white">Simulated Trades Preview</h3>
+                  <p className="mt-1 text-xs text-slate-400">
+                    {tradeCount === null ? `${trades.length} trade records returned; total generated not supplied.` : `${trades.length} of ${tradeCount} generated trades returned.`}
+                    {tradeCount !== null && tradeCount > trades.length && ' The legacy backtest API returns a limited preview; additional trades cannot be browsed here.'}
+                  </p>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -333,11 +357,12 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
                         <th className="px-4 py-3">Exit Reason</th>
                         <th className="px-4 py-3">Net P&L</th>
                         <th className="px-4 py-3">R-Multiple</th>
+                        <th className="px-4 py-3">Chart</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 font-mono">
-                      {trades.slice(0, 20).map((t, idx) => (
-                        <tr key={idx} className="hover:bg-slate-800/40">
+                      {visibleTrades.map((t, idx) => (
+                        <tr key={pageStart + idx} className="hover:bg-slate-800/40">
                           <td className="px-4 py-2.5 font-bold text-white font-sans">{t.symbol}</td>
                           <td className="px-4 py-2.5 font-sans text-indigo-300">{t.setup}</td>
                           <td className="px-4 py-2.5 text-slate-300">{t.entry_price?.toFixed(2)}</td>
@@ -350,11 +375,28 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
                           <td className={`px-4 py-2.5 font-bold ${t.r_multiple >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                             {t.r_multiple >= 0 ? '+' : ''}{t.r_multiple?.toFixed(2)}R
                           </td>
+                          <td className="px-4 py-2.5">
+                            {typeof t.symbol === 'string' && t.symbol.trim() ? (
+                              <button type="button" onClick={() => setChartSymbol(t.symbol)} aria-label={`Open symbol chart for ${t.symbol}`} title="Symbol candles only; this preview lacks a chart-audit trade ID" className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-xs text-indigo-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400">
+                                <LineChart className="h-3.5 w-3.5" aria-hidden="true" /> Symbol chart
+                              </button>
+                            ) : <span className="text-slate-500">Unavailable</span>}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+                <nav aria-label="Backtest trade preview pages" className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-4 py-3 text-xs">
+                  <span className="text-slate-400" aria-live="polite">
+                    {trades.length ? `Rows ${pageStart + 1}–${Math.min(trades.length, pageStart + TRADE_PAGE_SIZE)} of ${trades.length} returned` : 'No records returned.'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button type="button" disabled={tradePage === 0} onClick={() => setTradePage((p) => Math.max(0, p - 1))} className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-200 disabled:opacity-40">Previous</button>
+                    <span className="text-slate-400">Page {tradePage + 1} of {pageCount}</span>
+                    <button type="button" disabled={tradePage >= pageCount - 1} onClick={() => setTradePage((p) => Math.min(pageCount - 1, p + 1))} className="rounded-md border border-slate-700 px-3 py-1.5 text-slate-200 disabled:opacity-40">Next</button>
+                  </div>
+                </nav>
               </div>
             </div>
           )}
@@ -876,6 +918,7 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
           )}
         </div>
       )}
+      {chartSymbol && <ChartModal isOpen onClose={() => setChartSymbol(null)} symbol={chartSymbol} market={runMarket} />}
     </div>
   );
 };

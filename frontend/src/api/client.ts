@@ -108,6 +108,19 @@ export interface StrategyOverlay {
   trend_template?: TrendTemplateRule[];
 }
 
+export interface BarsHistory {
+  source?: string | null;
+  price_basis?: string | null;
+  first_time?: string | number | null;
+  last_time?: string | number | null;
+  oldest?: string | number | null;
+  latest?: string | number | null;
+  has_more?: boolean | null;
+  next_before?: string | null;
+  status?: string | null;
+  note?: string | null;
+}
+
 export interface BarsResponse {
   symbol: string;
   market: string;
@@ -118,6 +131,7 @@ export interface BarsResponse {
   current_price?: number | null;
   bars: CandleBar[];
   strategy_overlay?: StrategyOverlay | null;
+  history?: BarsHistory | null;
 }
 
 export const apiClient = {
@@ -208,10 +222,14 @@ export const apiClient = {
     return fetchJson<Record<string, any>>(`${API_BASE}/quotes?symbols=${encodeURIComponent(symbols.join(','))}&market=${market}`);
   },
 
-  async getBars(symbol: string, market: string = 'IN', tfOrN: string | number = '1d', n: number = 600): Promise<BarsResponse> {
+  async getBars(symbol: string, market: string = 'IN', tfOrN: string | number = '1d', n: number = 600,
+    options?: { before?: string; historySource?: string; signal?: AbortSignal }): Promise<BarsResponse> {
     const tf = typeof tfOrN === 'string' ? tfOrN : '1d';
     const limit = typeof tfOrN === 'number' ? tfOrN : n;
-    return fetchJson<BarsResponse>(`${API_BASE}/bars/${symbol}?market=${market}&tf=${tf}&n=${limit}`);
+    const query = new URLSearchParams({ market, tf, n: String(limit) });
+    if (options?.before) query.set('before', options.before);
+    if (options?.historySource) query.set('history_source', options.historySource);
+    return fetchJson<BarsResponse>(`${API_BASE}/bars/${encodeURIComponent(symbol)}?${query}`, { signal: options?.signal });
   },
 
   async getPositions(status: string = 'OPEN', market?: string): Promise<Position[]> {

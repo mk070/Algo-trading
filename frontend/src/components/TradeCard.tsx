@@ -28,7 +28,8 @@ export interface TradeCardData {
   entry_price?: number;
   fill_price?: number;   // paper entry fill price
   exit_price?: number;   // backtest exit price
-  stop_price?: number;
+  stop_price?: number | null;
+  target_price?: number | null;
   planned_exit_date?: string;
   holding_days_target?: number;
   net_pnl?: number | null;
@@ -43,30 +44,27 @@ export interface TradeCardData {
   stale_reason?: string | null;
 }
 
-function statusBadge(trade: TradeCardData) {
-  const isOpen = !trade.exit_date && !trade.exec_date;
-  const isWin = (trade.net_pnl ?? 0) > 0;
-  const isExited = !!trade.exit_date || !!trade.exec_date;
+export const hasRecordedExit = (trade: TradeCardData) =>
+  !!(trade.exit_date || (trade.source === 'paper' && trade.side === 'SELL' && trade.exec_date));
 
-  if (!isExited) {
+const recordedNumber = (v: number | null | undefined): v is number =>
+  typeof v === 'number' && Number.isFinite(v);
+
+function statusBadge(trade: TradeCardData) {
+  const exited = hasRecordedExit(trade);
+  const knownPnl = recordedNumber(trade.net_pnl);
+  if (!exited) {
     return (
       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-900/50 text-blue-300 border border-blue-700">
-        OPEN
+        {trade.source === 'paper' ? 'ENTRY RECORDED' : 'OPEN'}
       </span>
     );
   }
-  if (isWin) {
-    return (
-      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-900/50 text-emerald-300 border border-emerald-700">
-        WIN
-      </span>
-    );
-  }
-  return (
-    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-900/50 text-red-300 border border-red-700">
-      LOSS
-    </span>
-  );
+  const label = !knownPnl ? 'EXIT RECORDED' : trade.net_pnl! > 0 ? 'WIN' : trade.net_pnl! < 0 ? 'LOSS' : 'FLAT';
+  const style = label === 'WIN' ? 'bg-emerald-900/50 text-emerald-300 border-emerald-700'
+    : label === 'LOSS' ? 'bg-red-900/50 text-red-300 border-red-700'
+    : 'bg-slate-800 text-slate-300 border-slate-700';
+  return <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${style}`}>{label}</span>;
 }
 
 function exitReasonLabel(reason?: string | null): string {
@@ -85,19 +83,23 @@ export const TradeCard: React.FC<{ trade: TradeCardData; className?: string }> =
 }) => {
   const [chartOpen, setChartOpen] = useState(false);
 
-  const entryPrice = trade.entry_price ?? trade.fill_price;
-  const exitPrice = trade.exit_price;
+  const entryPrice = trade.entry_price ?? (trade.source === 'paper' && trade.side === 'BUY' ? trade.fill_price : undefined);
+  const exitPrice = trade.exit_price ?? (trade.source === 'paper' && trade.side === 'SELL' ? trade.fill_price : undefined);
   const entryDate = trade.entry_date ?? (trade.side === 'BUY' ? trade.exec_date : undefined);
   const exitDate = trade.exit_date ?? (trade.side === 'SELL' ? trade.exec_date : undefined);
-  const netPnl = trade.net_pnl ?? 0;
-  const isExited = !!exitDate;
-  const isWin = netPnl > 0;
+  const netPnl = trade.net_pnl;
+  const isExited = hasRecordedExit(trade);
+  const isWin = recordedNumber(netPnl) && netPnl > 0;
 
   return (
     <>
       <div
-        className={`relative group bg-slate-900 border border-slate-800 hover:border-slate-600 rounded-xl p-4 cursor-pointer transition-all ${className}`}
+        className={`relative group bg-slate-900 border border-slate-800 hover:border-slate-600 rounded-xl p-4 cursor-pointer transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 ${className}`}
+        role="button"
+        tabIndex={0}
+        aria-label={`View ${trade.source} trade chart for ${trade.symbol}, ${trade.strategy_id}`}
         onClick={() => setChartOpen(true)}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setChartOpen(true); } }}
       >
         {/* Header row */}
         <div className="flex items-start justify-between gap-2 mb-3">
@@ -171,6 +173,12 @@ export const TradeCard: React.FC<{ trade: TradeCardData; className?: string }> =
               </span>
             </div>
           )}
+          {recordedNumber(trade.target_price) && (
+            <div>
+              <span className="text-slate-500 block">Recorded target INR</span>
+              <span className="text-emerald-300 font-mono">{trade.target_price.toFixed(2)}</span>
+            </div>
+          )}
           {trade.planned_exit_date && (
             <div>
               <span className="text-slate-500 block">Planned exit</span>
@@ -203,14 +211,14 @@ export const TradeCard: React.FC<{ trade: TradeCardData; className?: string }> =
         {isExited && (
           <div className="flex items-center gap-4 pt-2 border-t border-slate-800">
             <div className="flex items-center gap-1.5">
-              {isWin ? (
-                <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <TrendingDown className="w-3.5 h-3.5 text-red-400" />
-              )}
-              <span className={`font-bold text-sm font-mono ${isWin ? 'text-emerald-400' : 'text-red-400'}`}>
-                {netPnl >= 0 ? '+' : ''}₹{netPnl.toFixed(0)}
-              </span>
+              {recordedNumber(netPnl) ? <>
+                {isWin ? (
+                  <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+                ) : netPnl < 0 ? (<TrendingDown className="w-3.5 h-3.5 text-red-400" />) : null}
+                <span className={`font-bold text-sm font-mono ${isWin ? 'text-emerald-400' : netPnl < 0 ? 'text-red-400' : 'text-slate-300'}`}>
+                  {netPnl > 0 ? '+' : ''}{String.fromCharCode(8377)}{netPnl.toFixed(0)}
+                </span>
+              </> : <span className="text-xs text-slate-400">P&amp;L not recorded</span>}
             </div>
             {trade.r_multiple != null && (
               <span className={`text-xs font-mono ${trade.r_multiple >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
@@ -252,7 +260,9 @@ export const TradeCard: React.FC<{ trade: TradeCardData; className?: string }> =
           entry_date: entryDate,
           entry_price: entryPrice,
           exit_date: exitDate,
+          exit_price: exitPrice,
           stop_price: trade.stop_price,
+          target_price: trade.target_price,
           planned_exit_date: trade.planned_exit_date,
           reason_text: trade.reason_text,
         }}

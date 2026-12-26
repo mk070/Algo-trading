@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Award, BookOpen, CheckCircle, DollarSign, FileUp, Percent, TrendingUp, Upload } from 'lucide-react';
+import { Award, BookOpen, CheckCircle, DollarSign, FileUp, LineChart, Percent, TrendingUp, Upload } from 'lucide-react';
 import { API_BASE, apiClient, fetchJson } from '../api/client';
 import { JournalEntry } from '../types';
+import { ChartModal } from '../components/ChartModal';
 
 export const JournalPage: React.FC = () => {
   const [entries, setEntries] = useState<JournalEntry[]>([]);
+  const [selectedChart, setSelectedChart] = useState<JournalEntry | null>(null);
   const [stats, setStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -157,6 +159,7 @@ export const JournalPage: React.FC = () => {
                   <th className="px-4 py-3">R-Multiple</th>
                   <th className="px-4 py-3">Fees</th>
                   <th className="px-4 py-3">Notes</th>
+                  <th className="px-4 py-3">Chart</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
@@ -184,6 +187,13 @@ export const JournalPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-slate-400">₹{j.fees_total?.toFixed(2)}</td>
                       <td className="px-4 py-3 font-sans text-slate-400 text-[11px] max-w-xs truncate">{j.note || '-'}</td>
+                      <td className="px-4 py-3">
+                        {j.symbol && (j.market === 'IN' || j.market === 'US') ? (
+                          <button type="button" onClick={() => setSelectedChart(j)} aria-label={`Open symbol chart for journal trade ${j.id}: ${j.symbol}`} title="Symbol candles only; Journal IDs are not Lab trade IDs" className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-xs text-indigo-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400">
+                            <LineChart className="h-3.5 w-3.5" aria-hidden="true" /> Symbol chart
+                          </button>
+                        ) : <span className="text-slate-500">Unavailable</span>}
+                      </td>
                     </tr>
                   );
                 })}
@@ -192,6 +202,9 @@ export const JournalPage: React.FC = () => {
           </div>
         )}
       </div>
+      {selectedChart && (selectedChart.market === 'IN' || selectedChart.market === 'US') && (
+        <ChartModal isOpen onClose={() => setSelectedChart(null)} symbol={selectedChart.symbol} market={selectedChart.market} />
+      )}
     </div>
   );
 };

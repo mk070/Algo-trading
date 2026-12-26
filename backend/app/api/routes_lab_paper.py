@@ -192,12 +192,15 @@ def get_study_paper(study_id: str, db: Session = Depends(get_db)):
         ],
         "holdings": [
             {
+                "id": h.id,
                 "symbol": h.symbol,
                 "strategy_id": h.strategy_id,
                 "qty": h.qty,
                 "entry_date": str(h.entry_date),
                 "entry_price": h.entry_price,
                 "stop_price": h.stop_price,
+                "planned_exit_date": _holding_audit(h, last_eval).get("planned_exit_date"),
+                "target_price": None,
                 "avg_cost": h.avg_cost,
                 "unrealized_pnl": h.unrealized_pnl,
                 "is_stale_data": h.symbol in stale_symbols,
@@ -227,6 +230,9 @@ def get_study_paper(study_id: str, db: Session = Depends(get_db)):
                 "qty": t.qty,
                 "exec_date": str(t.exec_date),
                 "fill_price": t.fill_price,
+                "entry_date": _paper_audit(t).get("entry_date"),
+                "entry_price": _paper_audit(t).get("entry_price"),
+                "exit_price": t.fill_price if t.side == "SELL" else None,
                 "net_pnl": t.net_pnl,
                 "gross_pnl": t.gross_pnl,
                 "r_multiple": t.r_multiple,
@@ -236,6 +242,8 @@ def get_study_paper(study_id: str, db: Session = Depends(get_db)):
                 "stop_price": t.stop_price,
                 "trade_key": t.trade_key,
                 "holding_days_target": t.holding_days_target,
+                "planned_exit_date": str(t.planned_exit_date) if t.planned_exit_date else None,
+                "target_price": None,
             }
             for t in recent_trades
         ],
@@ -481,6 +489,51 @@ def _run_nightly_evaluation(db: Session, study_id: Optional[str] = None):
 
 # ─── Chart data for trade cards ───────────────────────────────────────────────
 
+
+def _json_object(value):
+    try:
+        data = json.loads(value) if value else {}
+        return data if isinstance(data, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _paper_audit(trade):
+    audit = _json_object(trade.signal_context_json).get("paper_execution_audit", {})
+    return audit if isinstance(audit, dict) else {}
+
+
+def _recorded_date(value):
+    try:
+        return datetime.date.fromisoformat(str(value)) if value else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _positive(value):
+    import math
+    try:
+        value = float(value)
+        return value if math.isfinite(value) and value > 0 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _holding_audit(holding, evaluation):
+    """Only use exact matching metadata saved by a successful evaluation."""
+    if not evaluation:
+        return {}
+    audit = _json_object(evaluation.notes).get("paper_open_execution_audit", [])
+    if not isinstance(audit, list):
+        return {}
+    matches = [a for a in audit if isinstance(a, dict)
+               and a.get("strategy_id") == holding.strategy_id
+               and a.get("symbol") == holding.symbol
+               and a.get("entry_date") == str(holding.entry_date)
+               and _positive(a.get("entry_price")) == _positive(holding.entry_price)]
+    return matches[0] if len(matches) == 1 else {}
+
+
 def _build_chart_response(
     symbol: str,
     bars_before: int,
@@ -495,226 +548,203 @@ def _build_chart_response(
     reason_text: Optional[str],
     signal_context: Optional[Dict],
     db: Session,
+    *,
+    exit_price: Optional[float] = None,
+    target_price: Optional[float] = None,
+    data_through_date: Optional[datetime.date] = None,
+    history_before: Optional[datetime.date] = None,
+    status: str = "UNKNOWN",
+    source: str = "paper",
+    holding_days_target: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Fetch bars from DB and build chart response with trade markers."""
-    from app.models import DailyBar
+    """Read bounded, screened persisted research OHLC, not live quote substitutes."""
+    from app.models import DailyBar, Instrument
+    from app.engine.calendars import get_last_completed_trading_session
     from app.engine.indicators import add_all_indicators
-    import pandas as pd
+    from app.engine.research_loader import get_indian_paper_universe_symbols, _screen_indian_bars
+    import math
 
-    # Determine the window
-    anchor = entry_date or signal_date
-    if anchor is None:
-        raise HTTPException(status_code=400, detail="No entry or signal date available for chart")
-
-    # Fetch bars for the symbol
-    rows = (
-        db.query(DailyBar)
-        .filter(DailyBar.symbol == symbol)
-        .order_by(DailyBar.date.asc())
-        .all()
-    )
-    if not rows:
-        raise HTTPException(status_code=404, detail=f"No bars found for {symbol}")
-
-    df = pd.DataFrame([{
-        "date": r.date,
-        "open": float(r.split_adj_open or r.open or 0),
-        "high": float(r.split_adj_high or r.high or 0),
-        "low": float(r.split_adj_low or r.low or 0),
-        "close": float(r.split_adj_close or r.close or 0),
-        "volume": float(r.volume or 0),
-    } for r in rows])
-    df["date"] = pd.to_datetime(df["date"]).dt.date
-    df = df.sort_values("date").reset_index(drop=True)
-
-    if "atr14" not in df.columns:
-        try:
-            df = add_all_indicators(df)
-        except Exception:
-            pass
-
-    # Find anchor index
-    dates = df["date"].tolist()
-    try:
-        anchor_idx = next(i for i, d in enumerate(dates) if d >= anchor)
-    except StopIteration:
-        anchor_idx = len(dates) - 1
-
-    start_idx = max(0, anchor_idx - bars_before)
-    end_idx_base = anchor_idx + bars_after + 1
-    if exit_date:
-        try:
-            exit_idx = next(i for i, d in enumerate(dates) if d >= exit_date)
-            end_idx_base = max(end_idx_base, exit_idx + bars_after + 1)
-        except StopIteration:
-            pass
-    end_idx = min(len(df), end_idx_base)
-
-    window = df.iloc[start_idx:end_idx].copy()
-
+    # Refuse future information or guessed data provenance. Current research is IN only.
+    cap = min(data_through_date or get_last_completed_trading_session("IN"),
+              get_last_completed_trading_session("IN"))
+    if status == "CLOSED" and not data_through_date and exit_date:
+        cap = min(cap, exit_date)
+    anchor = min((d for d in (entry_date, signal_date, exit_date) if d), default=None)
+    if history_before == datetime.date.min:
+        cap = datetime.date.min
+    elif history_before:
+        cap = min(cap, history_before - datetime.timedelta(days=1))
+    fields = ("date", "open", "high", "low", "close", "volume", "source",
+              "split_adj_open", "split_adj_high", "split_adj_low", "split_adj_close")
     bars = []
-    for _, row in window.iterrows():
-        bar: Dict[str, Any] = {
-            "time": row["date"].isoformat(),
-            "open": round(float(row["open"]), 2),
-            "high": round(float(row["high"]), 2),
-            "low": round(float(row["low"]), 2),
-            "close": round(float(row["close"]), 2),
-            "volume": int(row["volume"]),
-        }
-        for col in ["ema20", "ema50", "sma50", "sma200", "rsi14", "atr14"]:
-            if col in row and row[col] is not None:
-                import math
-                val = float(row[col])
-                if not math.isnan(val):
-                    bar[col] = round(val, 4)
-        bars.append(bar)
+    first_time = last_time = next_before = None
+    has_more = False
+    note = "Persisted NSE research OHLC; immutable execution values, no inferred fills. Current stored bars may differ from an earlier backtest snapshot."
+    chart_status = "DATA_UNAVAILABLE"
+    valid_identity = symbol in set(get_indian_paper_universe_symbols())
+    if valid_identity:
+        conflicting = db.query(Instrument.symbol).filter(
+            Instrument.symbol == symbol, Instrument.market != "IN").first() is not None
+        valid_identity = not conflicting
+    if valid_identity and anchor:
+        primary = ("upstox", "angelone")
+        indian = db.query(Instrument.symbol).filter(
+            Instrument.symbol == symbol, Instrument.market == "IN").first() is not None
+        primary_evidence = db.query(DailyBar.symbol).filter(
+            DailyBar.symbol == symbol, DailyBar.date <= cap, DailyBar.source.in_(primary)).first() is not None
+        sources = (*primary, "yfinance") if indian or primary_evidence else primary
+        q = db.query(*(getattr(DailyBar, f) for f in fields)).filter(
+            DailyBar.symbol == symbol, DailyBar.date <= cap, DailyBar.source.in_(sources))
+        limit = max(1, min(int(bars_before), 600))
+        # Fetch one extra neighbor to validate seam continuity and derive pagination.
+        if history_before:
+            rows = q.order_by(DailyBar.date.desc()).limit(limit + 1).all()[::-1]
+        else:
+            left = q.filter(DailyBar.date < anchor).order_by(DailyBar.date.desc()).limit(limit + 1).all()[::-1]
+            # Include actual exit and bounded post-exit context within saved evaluation date.
+            right_anchor = max(d for d in (anchor, entry_date, exit_date) if d)
+            right = q.filter(DailyBar.date >= anchor, DailyBar.date <= right_anchor).order_by(
+                DailyBar.date.asc()).limit(600).all()
+            after = q.filter(DailyBar.date > right_anchor).order_by(
+                DailyBar.date.asc()).limit(max(0, min(int(bars_after), 120))).all()
+            rows = [*left, *right, *after]
+        raw = [{f: getattr(row, f) for f in fields} for row in rows]
+        screened = _screen_indian_bars({symbol: raw}) if raw else {}
+        frame = screened.get(symbol)
+        if frame is not None and not frame.empty:
+            oldest = raw[0]["date"]
+            if (history_before and len(raw) > limit) or (not history_before and len(left) > limit):
+                frame = frame[frame["date"] > oldest].copy()
+                has_more = True
+            try:
+                frame = add_all_indicators(frame)
+            except Exception:
+                pass
+            for _, row in frame.iterrows():
+                bar = {f: float(row[f]) for f in ("open", "high", "low", "close", "volume")}
+                bar["time"] = row["date"].isoformat()
+                for col in ("ema20", "ema50", "sma50", "sma150", "sma200", "rsi14", "atr14"):
+                    try:
+                        value = float(row.get(col))
+                        if math.isfinite(value):
+                            bar[col] = round(value, 4)
+                    except (TypeError, ValueError):
+                        pass
+                bars.append(bar)
+            if bars:
+                oldest_read = bars[0]["time"]
+                first_time, last_time = oldest_read, bars[-1]["time"]
+                # Invalid/holiday rows may reduce the result. Advance strictly using the
+                # scanned boundary, not a fabricated continuous time series.
+                next_before = oldest_read if has_more else None
+                chart_status = "READY"
+        elif raw:
+            note = "Research bars failed price-basis/session validation. Execution audit remains available; no inconsistent chart shown."
+    elif not valid_identity:
+        note = "No verified Indian research identity for this stored symbol; execution audit retained."
 
-    # Build trade markers
-    markers = []
-    if signal_date:
-        markers.append({
-            "date": signal_date.isoformat(),
-            "price": entry_price or 0,
-            "type": "SIGNAL",
-            "label": "Signal",
-            "color": "#a78bfa",
-        })
-    if entry_date and entry_price:
-        markers.append({
-            "date": entry_date.isoformat(),
-            "price": entry_price,
-            "type": "BUY",
-            "label": f"Buy @ ₹{entry_price:.2f}",
-            "color": "#34d399",
-        })
-    if planned_exit_date:
-        markers.append({
-            "date": planned_exit_date.isoformat(),
-            "price": entry_price or 0,
-            "type": "PLANNED_EXIT",
-            "label": "Planned exit",
-            "color": "#fbbf24",
-        })
-    if exit_date and exit_reason:
-        exit_color = "#ef4444" if "STOP" in (exit_reason or "") else "#60a5fa"
-        exit_label_map = {
-            "STOP_HIT": "Stop hit",
-            "GAP_THROUGH_STOP": "Gap-through stop",
-            "TIME_EXIT": "Time exit",
-        }
-        markers.append({
-            "date": exit_date.isoformat(),
-            "price": 0,
-            "type": "SELL",
-            "label": exit_label_map.get(exit_reason, exit_reason),
-            "color": exit_color,
-        })
-
-    # Build stop segment (entry → exit, bounded)
+    marks = []
+    def marker(date, price, kind, label, color):
+        if date:
+            marks.append(dict(date=date.isoformat(), price=price, type=kind, label=label, color=color))
+    ctx = signal_context or {}
+    marker(signal_date, _positive(ctx.get("close")), "SIGNAL", "Recorded signal", "#a78bfa")
+    marker(entry_date, entry_price, "BUY", "Recorded paper entry", "#34d399") if entry_price else None
+    marker(planned_exit_date, None, "PLANNED_EXIT", "Time exit target", "#fbbf24")
+    marker(exit_date, exit_price, "SELL", exit_reason or "Recorded exit", "#ef4444" if exit_reason and "STOP" in exit_reason else "#60a5fa") if exit_price else None
     segments = []
-    if stop_price and entry_date:
-        seg_end = exit_date or planned_exit_date or (datetime.date.today() if dates else entry_date)
-        segments.append({
-            "startDate": entry_date.isoformat(),
-            "endDate": seg_end.isoformat(),
-            "price": stop_price,
-            "type": "STOP",
-            "color": "#ef4444",
-            "style": "dashed",
-        })
-
+    # Analysis lines are bounded by actual recorded exposure; planned dates remain
+    # separate markers and never imply the position was held until a future time.
+    seg_end = exit_date or _recorded_date(last_time)
+    for price, kind, color in ((entry_price, "ENTRY", "#34d399"),
+                               (stop_price, "STOP", "#ef4444"), (target_price, "TARGET", "#22c55e")):
+        if price and entry_date and seg_end and seg_end >= entry_date:
+            segments.append(dict(startDate=entry_date.isoformat(), endDate=seg_end.isoformat(),
+                                 price=price, type=kind, color=color, style="solid" if kind == "ENTRY" else "dashed"))
     return {
-        "symbol": symbol,
-        "bars": bars,
-        "markers": markers,
-        "segments": segments,
-        "trade_info": {
-            "symbol": symbol,
-            "signal_date": signal_date.isoformat() if signal_date else None,
-            "entry_date": entry_date.isoformat() if entry_date else None,
-            "entry_price": entry_price,
-            "exit_date": exit_date.isoformat() if exit_date else None,
-            "stop_price": stop_price,
-            "exit_reason": exit_reason,
-            "planned_exit_date": planned_exit_date.isoformat() if planned_exit_date else None,
-            "reason_text": reason_text,
-            "signal_context": signal_context,
-        },
+        "symbol": symbol, "timeframe": "1d", "bars": bars, "markers": marks, "segments": segments,
+        "source": "persisted_research",
+        "history": {"source": "persisted_research", "price_basis": "raw_research",
+                    "first_time": first_time, "last_time": last_time, "oldest": first_time, "latest": last_time,
+                    "has_more": has_more, "next_before": next_before, "status": chart_status, "note": note,
+                    "as_of": cap.isoformat()},
+        "trade_info": {"symbol": symbol, "signal_date": signal_date.isoformat() if signal_date else None,
+                       "entry_date": entry_date.isoformat() if entry_date else None, "entry_price": entry_price,
+                       "exit_date": exit_date.isoformat() if exit_date else None, "exit_price": exit_price,
+                       "stop_price": stop_price, "target_price": target_price, "exit_reason": exit_reason,
+                       "planned_exit_date": planned_exit_date.isoformat() if planned_exit_date else None,
+                       "reason_text": reason_text, "signal_context": signal_context,
+                       "status": status, "source": source, "holding_days_target": holding_days_target,
+                       "execution_note": "Entry was not stored for this legacy record; unavailable rather than reconstructed."
+                       if status == "CLOSED" and not entry_date else None},
     }
 
 
 @router.get("/trade/paper/{trade_id}/chart")
-def get_paper_trade_chart(
-    trade_id: int,
-    before: int = 60,
-    after: int = 10,
-    db: Session = Depends(get_db),
-):
-    """Return candle bars + trade markers for a paper trade card."""
+def get_paper_trade_chart(trade_id: int, before: int = 600, after: int = 10,
+                          history_before: Optional[datetime.date] = None, db: Session = Depends(get_db)):
     from app.lab.models_lab import LabPaperTrade
     trade = db.query(LabPaperTrade).filter(LabPaperTrade.id == trade_id).first()
     if not trade:
-        raise HTTPException(status_code=404, detail=f"Paper trade {trade_id} not found")
-
-    ctx = None
-    if trade.signal_context_json:
-        try:
-            ctx = json.loads(trade.signal_context_json)
-        except Exception:
-            pass
-
+        raise HTTPException(status_code=404, detail="Paper trade not found")
+    ctx = _json_object(trade.signal_context_json)
+    audit = _paper_audit(trade)
+    entry_date = trade.exec_date if trade.side == "BUY" else _recorded_date(audit.get("entry_date"))
+    entry_price = _positive(trade.fill_price) if trade.side == "BUY" else _positive(audit.get("entry_price"))
+    # Do not display unverifiable partial legacy metadata as an actual entry.
+    if not entry_date or not entry_price or (trade.side == "SELL" and entry_date > trade.exec_date):
+        entry_date = entry_price = None
     return _build_chart_response(
-        symbol=trade.symbol,
-        bars_before=min(before, 200),
-        bars_after=min(after, 60),
-        entry_date=trade.exec_date if trade.side == "BUY" else None,
-        exit_date=trade.exec_date if trade.side == "SELL" else None,
-        signal_date=trade.signal_date,
-        stop_price=trade.stop_price,
-        entry_price=trade.fill_price if trade.side == "BUY" else None,
-        planned_exit_date=trade.planned_exit_date,
-        exit_reason=trade.exit_reason,
-        reason_text=trade.reason_text,
-        signal_context=ctx,
-        db=db,
+        symbol=trade.symbol, bars_before=before, bars_after=after,
+        entry_date=entry_date, exit_date=trade.exec_date if trade.side == "SELL" else None,
+        signal_date=trade.signal_date, stop_price=_positive(trade.stop_price), entry_price=entry_price,
+        planned_exit_date=trade.planned_exit_date, exit_reason=trade.exit_reason, reason_text=trade.reason_text,
+        signal_context=ctx, db=db, exit_price=_positive(trade.fill_price) if trade.side == "SELL" else None,
+        target_price=_positive(audit.get("target_price")), data_through_date=trade.data_through_date,
+        history_before=history_before, status="CLOSED" if trade.side == "SELL" else "OPEN",
+        holding_days_target=trade.holding_days_target,
+    )
+
+
+@router.get("/trade/holding/{holding_id}/chart")
+def get_holding_chart(holding_id: int, before: int = 600, after: int = 10,
+                      history_before: Optional[datetime.date] = None, db: Session = Depends(get_db)):
+    from app.lab.models_lab import LabPaperHolding, LabEvaluation
+    holding = db.query(LabPaperHolding).filter(LabPaperHolding.id == holding_id).first()
+    if not holding:
+        raise HTTPException(status_code=404, detail="Paper holding not found")
+    latest = db.query(LabEvaluation).filter(
+        LabEvaluation.study_id == holding.study_id, LabEvaluation.status == "DONE"
+    ).order_by(LabEvaluation.completed_at.desc()).first()
+    audit = _holding_audit(holding, latest)
+    return _build_chart_response(
+        symbol=holding.symbol, bars_before=before, bars_after=after,
+        entry_date=holding.entry_date, exit_date=None,
+        signal_date=_recorded_date(audit.get("signal_date")), stop_price=_positive(holding.stop_price),
+        entry_price=_positive(holding.entry_price), planned_exit_date=_recorded_date(audit.get("planned_exit_date")),
+        exit_reason=None, reason_text=audit.get("reason_text"), signal_context=None, db=db,
+        target_price=_positive(audit.get("target_price")),
+        data_through_date=latest.data_through_date if latest else holding.entry_date,
+        history_before=history_before, status="OPEN",
     )
 
 
 @router.get("/trade/backtest/{trade_id}/chart")
-def get_backtest_trade_chart(
-    trade_id: int,
-    before: int = 60,
-    after: int = 10,
-    db: Session = Depends(get_db),
-):
-    """Return candle bars + trade markers for a backtest trade card."""
+def get_backtest_trade_chart(trade_id: int, before: int = 600, after: int = 10,
+                             history_before: Optional[datetime.date] = None, db: Session = Depends(get_db)):
     from app.lab.models_lab import LabTrade
     trade = db.query(LabTrade).filter(LabTrade.id == trade_id).first()
     if not trade:
-        raise HTTPException(status_code=404, detail=f"Backtest trade {trade_id} not found")
-
-    ctx = None
-    if getattr(trade, "signal_context_json", None):
-        try:
-            ctx = json.loads(trade.signal_context_json)
-        except Exception:
-            pass
-
+        raise HTTPException(status_code=404, detail="Backtest trade not found")
+    ctx = _json_object(trade.signal_context_json)
     return _build_chart_response(
-        symbol=trade.symbol,
-        bars_before=min(before, 200),
-        bars_after=min(after, 60),
-        entry_date=trade.entry_date,
-        exit_date=trade.exit_date,
-        signal_date=getattr(trade, "signal_date", None) or trade.entry_date,
-        stop_price=trade.stop_price,
-        entry_price=trade.entry_price,
-        planned_exit_date=getattr(trade, "planned_exit_date", None),
-        exit_reason=trade.exit_reason,
-        reason_text=getattr(trade, "reason_text", None),
-        signal_context=ctx,
-        db=db,
+        symbol=trade.symbol, bars_before=before, bars_after=after,
+        entry_date=trade.entry_date, exit_date=trade.exit_date,
+        signal_date=trade.signal_date, stop_price=_positive(trade.stop_price), entry_price=_positive(trade.entry_price),
+        planned_exit_date=trade.planned_exit_date, exit_reason=trade.exit_reason, reason_text=trade.reason_text,
+        signal_context=ctx, db=db, exit_price=_positive(trade.exit_price), data_through_date=trade.data_through_date,
+        history_before=history_before, status="CLOSED" if trade.exit_date else "OPEN", source="backtest",
+        holding_days_target=trade.holding_days,
     )
 
 
@@ -760,6 +790,10 @@ def list_paper_trades(
             "qty": t.qty,
             "exec_date": str(t.exec_date),
             "fill_price": t.fill_price,
+            "entry_date": _paper_audit(t).get("entry_date"),
+            "entry_price": _paper_audit(t).get("entry_price"),
+            "exit_price": t.fill_price if t.side == "SELL" else None,
+            "target_price": None,
             "net_pnl": t.net_pnl,
             "gross_pnl": t.gross_pnl,
             "r_multiple": t.r_multiple,
@@ -821,8 +855,8 @@ def list_backtest_trades(
             "r_multiple": t.r_multiple,
             "exit_reason": t.exit_reason,
             "reason_text": getattr(t, "reason_text", None),
-            "signal_date": str(getattr(t, "signal_date", None)) if getattr(t, "signal_date", None) else str(t.entry_date),
-            "planned_exit_date": str(getattr(t, "planned_exit_date", None)) if getattr(t, "planned_exit_date", None) else str(t.exit_date),
+            "signal_date": str(getattr(t, "signal_date", None)) if getattr(t, "signal_date", None) else None,
+            "planned_exit_date": str(getattr(t, "planned_exit_date", None)) if getattr(t, "planned_exit_date", None) else None,
             "holding_days_target": t.holding_days,
         })
 

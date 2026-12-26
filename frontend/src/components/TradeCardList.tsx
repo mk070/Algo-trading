@@ -13,7 +13,7 @@ import {
   AlertTriangle, ChevronLeft, ChevronRight, Filter,
   Loader2, RefreshCw, TrendingUp,
 } from 'lucide-react';
-import { TradeCard, TradeCardData } from './TradeCard';
+import { TradeCard, TradeCardData, hasRecordedExit } from './TradeCard';
 import { API_BASE, fetchJson } from '../api/client';
 
 interface TradeCardListProps {
@@ -28,20 +28,16 @@ const PAGE_SIZE = 50;
 const REFRESH_DEBOUNCE_MS = 60_000;
 
 function computeSummary(trades: TradeCardData[]) {
-  const closed = trades.filter(t => !!t.exit_date || (t.side === 'SELL' && !!t.exec_date));
-  const open = trades.filter(t => !t.exit_date && !(t.side === 'SELL' && !!t.exec_date));
-  const wins = closed.filter(t => (t.net_pnl ?? 0) > 0);
-  const totalPnl = closed.reduce((s, t) => s + (t.net_pnl ?? 0), 0);
-  const expectancyR =
-    closed.length > 0
-      ? closed.reduce((s, t) => s + (t.r_multiple ?? 0), 0) / closed.length
-      : null;
+  const closed = trades.filter(hasRecordedExit);
+  const entries = trades.filter(t => !hasRecordedExit(t));
+  const recorded = closed.filter(t => typeof t.net_pnl === 'number' && Number.isFinite(t.net_pnl));
+  const wins = recorded.filter(t => t.net_pnl! > 0);
+  const complete = closed.length > 0 && recorded.length === closed.length;
   return {
-    openCount: open.length,
+    openCount: entries.length,
     closedCount: closed.length,
-    winRate: closed.length > 0 ? (wins.length / closed.length) * 100 : null,
-    totalPnl,
-    expectancyR,
+    winRate: complete ? (wins.length / recorded.length) * 100 : null,
+    totalPnl: complete ? recorded.reduce((sum, t) => sum + t.net_pnl!, 0) : null,
   };
 }
 
@@ -125,7 +121,7 @@ export const TradeCardList: React.FC<TradeCardListProps> = ({
 
   // Apply client-side status filter
   const filtered = trades.filter(t => {
-    const isExited = !!t.exit_date || (t.side === 'SELL' && !!t.exec_date);
+    const isExited = hasRecordedExit(t);
     if (statusFilter === 'open' && isExited) return false;
     if (statusFilter === 'closed' && !isExited) return false;
     return true;
@@ -133,8 +129,8 @@ export const TradeCardList: React.FC<TradeCardListProps> = ({
 
   // Sort: open first, then newest
   const sorted = [...filtered].sort((a, b) => {
-    const aExited = !!a.exit_date || (a.side === 'SELL' && !!a.exec_date);
-    const bExited = !!b.exit_date || (b.side === 'SELL' && !!b.exec_date);
+    const aExited = hasRecordedExit(a);
+    const bExited = hasRecordedExit(b);
     if (!aExited && bExited) return -1;
     if (aExited && !bExited) return 1;
     const dateA = a.exit_date || a.exec_date || a.signal_date || '';
@@ -180,8 +176,8 @@ export const TradeCardList: React.FC<TradeCardListProps> = ({
           className="text-xs bg-slate-800 border border-slate-700 text-slate-200 rounded-md px-2 py-1"
         >
           <option value="all">All status</option>
-          <option value="open">Open only</option>
-          <option value="closed">Closed only</option>
+          <option value="open">Entry / open records</option>
+          <option value="closed">Exit records</option>
         </select>
 
         <input
@@ -207,11 +203,11 @@ export const TradeCardList: React.FC<TradeCardListProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="bg-slate-900 border border-slate-800 rounded-lg p-3 text-center">
             <div className="text-blue-400 font-bold text-lg">{summary.openCount}</div>
-            <div className="text-slate-500 text-xs mt-0.5">Open</div>
+            <div className="text-slate-500 text-xs mt-0.5">Entry / open records</div>
           </div>
           <div className="bg-slate-900 border border-slate-800 rounded-lg p-3 text-center">
             <div className="text-slate-300 font-bold text-lg">{summary.closedCount}</div>
-            <div className="text-slate-500 text-xs mt-0.5">Closed</div>
+            <div className="text-slate-500 text-xs mt-0.5">Exit records</div>
           </div>
           <div className="bg-slate-900 border border-slate-800 rounded-lg p-3 text-center">
             <div className={`font-bold text-lg ${(summary.winRate ?? 0) >= 50 ? 'text-emerald-400' : 'text-red-400'}`}>
@@ -220,10 +216,10 @@ export const TradeCardList: React.FC<TradeCardListProps> = ({
             <div className="text-slate-500 text-xs mt-0.5">Win rate</div>
           </div>
           <div className="bg-slate-900 border border-slate-800 rounded-lg p-3 text-center">
-            <div className={`font-bold text-lg font-mono ${summary.totalPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-              {summary.totalPnl >= 0 ? '+' : ''}₹{Math.abs(summary.totalPnl).toFixed(0)}
+            <div className={`font-bold text-lg font-mono ${summary.totalPnl == null ? 'text-slate-400' : summary.totalPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {summary.totalPnl == null ? '-' : `${summary.totalPnl > 0 ? '+' : ''}${String.fromCharCode(8377)}${summary.totalPnl.toFixed(0)}`}
             </div>
-            <div className="text-slate-500 text-xs mt-0.5">Net PnL</div>
+            <div className="text-slate-500 text-xs mt-0.5">Recorded P&amp;L (shown exits)</div>
           </div>
         </div>
       )}

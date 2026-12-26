@@ -51,8 +51,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [selectedChartSymbol, setSelectedChartSymbol] = useState<string | null>(null);
-  const [chartBars, setChartBars] = useState<any[]>([]);
-  const [chartLoading, setChartLoading] = useState(false);
   const [tradeModalSignal, setTradeModalSignal] = useState<Signal | null>(null);
   const [oppFilter, setOppFilter] = useState<'ALL' | 'SETUPS' | 'APPROACHING' | 'BLOCKED' | 'HELD' | 'TREND' | 'FUNDAMENTALS' | 'NEWS' | 'RISK' | 'PASS' | 'PRE_BREAKOUT'>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -124,18 +122,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
     };
   }, [currentMarket]);
 
-  const handleOpenChart = async (symbol: string) => {
+  const handleOpenChart = (symbol: string) => {
     setSelectedChartSymbol(symbol);
-    setChartLoading(true);
-    try {
-      const res = await apiClient.getBars(symbol, currentMarket, 120);
-      setChartBars(res.bars || []);
-    } catch (e) {
-      console.error('Error fetching chart bars:', e);
-      setChartBars([]);
-    } finally {
-      setChartLoading(false);
-    }
   };
 
   const handleTakeTradeSubmit = async (data: any) => {
@@ -160,20 +148,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
     }
   };
 
-  const selectedSignal = plan?.signals.find((s) => s.symbol === selectedChartSymbol);
+  const selectedSignal = plan?.signals?.find((s) => s.symbol === selectedChartSymbol);
 
   const actionableSignals = (plan?.signals || []).filter(
     (s) => s.state !== 'NO_SETUP' && s.state !== 'BLOCKED' && (s.trigger || 0) > 0 && s.setup !== 'MONITORING'
   );
   const candidates = plan?.candidate_opportunities || [];
   const funnel = (plan?.funnel && plan.funnel.length > 0) ? plan.funnel : [
-    { key: 'ALL', label: 'Scanned', count: plan?.passed_filters || 0, denominator: plan?.universe_size || 1, tooltip: 'Passed data, liquidity ADV, price floor and volatility cap' },
-    { key: 'TREND', label: 'Trend OK', count: 0, denominator: plan?.passed_filters || 1, tooltip: 'Minervini Stage 2 Trend Template pass' },
-    { key: 'SETUPS', label: plan?.regime?.allows_entries ? 'Valid Setups' : 'Patterns (blocked by regime)', count: candidates.filter(s => s.setup !== 'MONITORING').length, denominator: 1, tooltip: 'Consolidation base / pullback detected' },
-    { key: 'FUNDAMENTALS', label: 'Fundamentals OK', count: 0, denominator: 1, tooltip: 'Fundamental health checks not RED' },
-    { key: 'NEWS', label: 'News clear', count: 0, denominator: 1, tooltip: 'No earnings blackout or adverse disclosures' },
-    { key: 'RISK', label: 'Risk OK', count: 0, denominator: 1, tooltip: 'Risk gates and regime filter pass' },
-    { key: 'PASS', label: 'PASS', count: actionableSignals.length, denominator: 1, tooltip: 'Approved actionable setups' },
+    { key: 'ALL', label: 'Scanned', count: plan?.passed_filters ?? null, denominator: plan?.universe_size ?? null, tooltip: 'Passed data, liquidity ADV, price floor and volatility cap' },
+    { key: 'TREND', label: 'Trend OK', count: null, denominator: plan?.passed_filters ?? null, tooltip: 'Minervini Stage 2 Trend Template pass' },
+    { key: 'SETUPS', label: plan?.regime?.allows_entries ? 'Valid Setups' : 'Patterns (blocked by regime)', count: plan?.candidate_opportunities ? candidates.filter(s => s.setup !== 'MONITORING').length : null, denominator: null, tooltip: 'Consolidation base / pullback detected' },
+    { key: 'FUNDAMENTALS', label: 'Fundamentals OK', count: null, denominator: null, tooltip: 'Fundamental health checks not RED' },
+    { key: 'NEWS', label: 'News clear', count: null, denominator: null, tooltip: 'No earnings blackout or adverse disclosures' },
+    { key: 'RISK', label: 'Risk OK', count: null, denominator: null, tooltip: 'Risk gates and regime filter pass' },
+    { key: 'PASS', label: 'PASS', count: plan?.signals ? actionableSignals.length : null, denominator: null, tooltip: 'Approved actionable setups' },
   ];
 
   return (
@@ -202,9 +190,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
           </p>
           {plan?.regime && (
             <div className="flex items-center gap-4 text-xs font-mono text-slate-400 mt-2">
-              <span>Close: <strong className="text-white">{(plan.regime.last_close ?? 0).toFixed(2)}</strong></span>
-              <span>50 SMA: <strong className="text-blue-400">{(plan.regime.sma50 ?? 0).toFixed(2)}</strong></span>
-              <span>200 SMA: <strong className="text-purple-400">{(plan.regime.sma200 ?? 0).toFixed(2)}</strong></span>
+              <span>Close: <strong className="text-white">{plan.regime.last_close != null && Number.isFinite(plan.regime.last_close) ? plan.regime.last_close.toFixed(2) : 'Unavailable'}</strong></span>
+              <span>50 SMA: <strong className="text-blue-400">{plan.regime.sma50 != null && Number.isFinite(plan.regime.sma50) ? plan.regime.sma50.toFixed(2) : 'Unavailable'}</strong></span>
+              <span>200 SMA: <strong className="text-purple-400">{plan.regime.sma200 != null && Number.isFinite(plan.regime.sma200) ? plan.regime.sma200.toFixed(2) : 'Unavailable'}</strong></span>
             </div>
           )}
         </div>
@@ -265,20 +253,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
               Close Chart
             </button>
           </div>
-          {chartLoading ? (
-            <div className="h-72 flex items-center justify-center text-slate-400 text-sm">
-              Loading technical indicators & candles...
-            </div>
-          ) : (
-            <CandleChart
-              symbol={selectedChartSymbol}
-              market={currentMarket}
-              bars={chartBars}
-              trigger={selectedSignal?.trigger}
-              stop={selectedSignal?.stop}
-              target={selectedSignal?.target1}
-            />
-          )}
+          <CandleChart
+            key={`${currentMarket}:${selectedChartSymbol}`}
+            symbol={selectedChartSymbol}
+            market={currentMarket}
+            trigger={selectedSignal?.trigger}
+            stop={selectedSignal?.stop}
+            target={selectedSignal?.target1}
+          />
         </div>
       )}
 
@@ -304,8 +286,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
             >
               <span className="block text-[10px] text-slate-400 font-medium">{item.label}</span>
               <div className="flex items-baseline gap-1 mt-0.5">
-                <span className="font-mono text-sm font-bold text-slate-100">{item.count}</span>
-                {item.denominator !== undefined && <span className="font-mono text-[10px] text-slate-500">/ {item.denominator}</span>}
+                <span className="font-mono text-sm font-bold text-slate-100">{item.count ?? '—'}</span>
+                {item.denominator != null && <span className="font-mono text-[10px] text-slate-500">/ {item.denominator}</span>}
               </div>
             </button>
           </React.Fragment>)}
@@ -375,7 +357,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
               Today's Ranked Trade Plan ({actionableSignals.length} Setups)
             </h2>
             <p className="text-xs text-slate-400">
-              Screened from {plan?.universe_size || 0} constituents ({plan?.passed_filters || 0} passed liquidity & data filters).
+              Screened from {plan?.universe_size ?? 'unknown'} constituents ({plan?.passed_filters ?? 'unknown'} passed liquidity & data filters).
             </p>
           </div>
           <span className="text-xs text-slate-500 font-mono">
@@ -397,7 +379,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
             </h3>
             <p className="text-xs text-slate-400 max-w-xl">
               {plan?.regime.status === 'WEAK'
-                ? `Rule-Based Capital Protection Active: Nifty index is below SMA200 (${plan?.regime.sma200.toFixed(2)}). All new breakout BUY orders are prudently halted. Stocks forming bases are being monitored in the Opportunity Radar below.`
+                ? `Rule-Based Capital Protection Active: Nifty index is below SMA200 (${plan?.regime?.sma200 != null ? plan.regime.sma200.toFixed(2) : 'unavailable'}). All new breakout BUY orders are prudently halted. Stocks forming bases are being monitored in the Opportunity Radar below.`
                 : '"Doing nothing is a valid trade." The market regime or trend template rules rejected extended or choppy stocks to protect your capital.'}
             </p>
           </div>

@@ -417,12 +417,14 @@ def _process_pending(db: Session, acc: dict, snapshot: dict, verdict: dict, now:
     position = {"signal_key": pending["signal_key"], "session_date": session, "contract": fresh, "quantity": qty,
                 "entry_price": entry, "entry_fees": fee, "entry_cost": entry_cost, "total_risk": sized["total_risk"],
                 "entered_at": now.isoformat(), "entry_quote_at": fresh["quote_timestamp"], "planned_exit_at": planned.isoformat(),
+                "stop_price": entry * (1 - STOP_FRACTION), "target_price": None,
                 "status": "OPEN", "last_mark_price": None, "last_mark_at": None}
     acc["cash"] = round(acc["cash"] - entry_cost, 2)
     acc.update(open_position=position, pending_signal=None, last_status="OPEN", last_reason="Virtual one-lot entry on later executable ask")
     _mark(acc, fresh)
     _event(db, acc, "ENTRY", pending["signal_key"], now, session, reason=acc["last_reason"], contract=fresh, quantity=qty,
-           price=entry, fees=fee, total_risk=sized["total_risk"], quote_timestamp=fresh["quote_timestamp"])
+           price=entry, fees=fee, total_risk=sized["total_risk"], quote_timestamp=fresh["quote_timestamp"],
+           planned_exit_at=planned.isoformat(), stop_price=position["stop_price"], target_price=None)
 
 
 def _mark(acc: dict, quote: dict):
@@ -484,7 +486,9 @@ def _process_open(db: Session, acc: dict, snapshot: dict, now: dt.datetime):
                last_status="CLOSED", last_reason=f"Virtual exit on observed executable bid: {exit_reason}")
     _event(db, acc, "EXIT", pos["signal_key"], now, session, reason=exit_reason, contract=quote, quantity=qty,
            price=price, fees=fee, total_fees=round(pos["entry_fees"] + fee, 2), total_risk=pos["total_risk"], net_pnl=net,
-           quote_timestamp=quote["quote_timestamp"], entry_price=pos["entry_price"], entered_at=pos["entered_at"])
+           quote_timestamp=quote["quote_timestamp"], entry_price=pos["entry_price"], entered_at=pos["entered_at"],
+           entry_quote_at=pos.get("entry_quote_at"), planned_exit_at=pos.get("planned_exit_at"),
+           stop_price=pos.get("stop_price"), target_price=None)
 
 
 def _new_candidate(db: Session, acc: dict, candidate: dict, now: dt.datetime):

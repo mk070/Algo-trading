@@ -2,11 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { VIRTUAL_CAPITAL_INR, formatVirtualCapital } from '../constants/virtualCapital';
 import {
-  Activity, AlertTriangle, ArrowUpDown, CheckCircle2, ChevronDown, ChevronRight,
+  Activity, AlertTriangle, ArrowUpDown, BarChart3, CheckCircle2, ChevronDown, ChevronRight,
   CircleDot, FlaskConical, LayoutList, Loader2, Play, RefreshCw, Send, Trophy, XCircle,
 } from 'lucide-react';
 import { fetchJson, API_BASE } from '../api/client';
 import { TradeCardList } from '../components/TradeCardList';
+import { ChartModal, type TradeChartContext } from '../components/ChartModal';
 import { FnoStrategyLab } from './FnoStrategyLab';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -626,6 +627,19 @@ const PaperTab: React.FC = () => {
   const [plan, setPlan] = useState<any[]>([]);
   const [planLoading, setPlanLoading] = useState(false);
   const [refreshDetail, setRefreshDetail] = useState(0);
+  const [chart, setChart] = useState<{symbol: string; context: TradeChartContext} | null>(null);
+  const openPaperTradeChart = (t: StudyDetail['recent_trades'][number]) => {
+    if (t.id == null || !t.symbol) return;
+    setChart({symbol: t.symbol, context: {
+      tradeId: t.id, tradeType: 'paper',
+      chartPath: '/lab/trade/paper/' + encodeURIComponent(String(t.id)) + '/chart',
+      signal_date: t.signal_date, entry_date: t.entry_date ?? (t.side === 'BUY' ? t.exec_date : null),
+      entry_price: t.entry_price ?? (t.side === 'BUY' ? t.fill_price : null),
+      exit_date: t.side === 'SELL' ? t.exec_date : null, exit_price: t.side === 'SELL' ? t.fill_price : null,
+      stop_price: t.stop_price, target_price: t.target_price, planned_exit_date: t.planned_exit_date,
+      reason_text: t.exit_reason,
+    }});
+  };
 
   const loadStudies = useCallback(async () => {
     setLoading(true);
@@ -646,6 +660,7 @@ const PaperTab: React.FC = () => {
 
   useEffect(() => {
     setStudyDetail(null);
+    setChart(null);
     if (!selectedStudyId) { setDetailLoading(false); return; }
     const controller = new AbortController();
     setDetailLoading(true);
@@ -825,7 +840,9 @@ const PaperTab: React.FC = () => {
               {/* Recent trades */}
               {studyDetail.recent_trades.length > 0 && (
                 <div className="rounded-lg bg-slate-900/60 border border-slate-800 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-800 font-semibold text-sm text-white">Recent Paper Trades</div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
+                    <h3 className="font-semibold text-sm text-white">Recent Paper Trades</h3><span className="text-[11px] text-slate-400">Select a symbol to audit its saved trade.</span>
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
@@ -843,10 +860,17 @@ const PaperTab: React.FC = () => {
                       </thead>
                       <tbody>
                         {studyDetail.recent_trades.slice(0, 20).map((t, i) => (
-                          <tr key={i} className="border-b border-slate-800/40 hover:bg-slate-800/20">
+                          <tr key={t.id ?? i} onClick={t.id != null ? () => openPaperTradeChart(t) : undefined}
+                            className={`border-b border-slate-800/40 hover:bg-slate-800/20 ${t.id != null ? 'cursor-pointer' : ''}`}>
                             <td className="px-3 py-2 text-slate-400">{t.exec_date}</td>
                             <td className="px-3 py-2 text-indigo-400 font-mono">{t.strategy_id}</td>
-                            <td className="px-3 py-2 text-white font-medium">{t.symbol}</td>
+                            <td className="px-3 py-2 text-white font-medium">{t.id != null
+                              ? <button type="button" className="inline-flex items-center gap-1.5 text-indigo-300 hover:text-indigo-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 rounded"
+                                  aria-label={`View ${t.side} paper trade chart for ${t.symbol}, ${t.strategy_id}, ${t.exec_date}`}
+                                  onClick={event => {event.stopPropagation();openPaperTradeChart(t);}}>
+                                  <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />{t.symbol}
+                                </button>
+                              : <>{t.symbol}<span className="text-[10px] block text-slate-500">Chart identity unavailable</span></>}</td>
                             <td className={`px-3 py-2 text-center font-medium ${t.side === 'BUY' ? 'text-emerald-400' : 'text-red-400'}`}>{t.side}</td>
                             <td className="px-3 py-2 text-right text-slate-300">{t.qty}</td>
                             <td className="px-3 py-2 text-right text-slate-300">{fmtINR(t.fill_price)}</td>
@@ -917,6 +941,7 @@ const PaperTab: React.FC = () => {
           </table>
         )}
       </div>
+      {chart && <ChartModal isOpen onClose={() => setChart(null)} symbol={chart.symbol} market="IN" tradeContext={chart.context} />}
     </div>
   );
 };

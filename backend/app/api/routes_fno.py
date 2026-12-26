@@ -277,3 +277,20 @@ def historical_strategy_replay(response: Response, day: Optional[dt.date] = None
         if not definitions:
             raise HTTPException(status_code=404, detail="Unknown F&O strategy.")
     return historical_replay(_now(), day, definitions=definitions)
+
+
+@router.get("/events/{event_id}/chart")
+def get_event_chart(event_id: str, response: Response, db: Session = Depends(get_db)):
+    """Exact stored paper event audit; read-only option candle history."""
+    _no_cache(response)
+    from app.fno.trade_chart import event_chart
+    return event_chart(db, event_id, _now())
+
+
+@router.get("/positions/{strategy_id}/chart")
+def get_position_chart(strategy_id: str, response: Response, signal_key: Optional[str] = None,
+                       db: Session = Depends(get_db)):
+    """Exact current virtual holding; no market evaluation or state change."""
+    _no_cache(response)
+    from app.fno.trade_chart import position_chart
+    return position_chart(db, strategy_id, _now(), signal_key=signal_key)

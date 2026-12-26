@@ -525,6 +525,11 @@ def get_study(study_id: str, db: Session = Depends(get_db)):
         .order_by(LabEvaluation.completed_at.desc())
         .first()
     )
+    from app.api.routes_lab_paper import _holding_audit, _paper_audit
+    completed_eval = last_eval if last_eval and last_eval.status == "DONE" else (
+        db.query(LabEvaluation).filter(LabEvaluation.study_id == study_id, LabEvaluation.status == "DONE")
+        .order_by(LabEvaluation.completed_at.desc()).first()
+    )
     last_data_date = last_eval.data_through_date if last_eval else None
     stale_sessions = get_paper_data_staleness(last_data_date)
     stale_symbols = []
@@ -576,24 +581,34 @@ def get_study(study_id: str, db: Session = Depends(get_db)):
         ],
         "holdings": [
             {
+                "id": h.id,
                 "strategy_id": h.strategy_id,
                 "symbol": h.symbol,
                 "qty": h.qty,
                 "entry_date": str(h.entry_date),
                 "entry_price": h.entry_price,
                 "stop_price": h.stop_price,
+                "planned_exit_date": _holding_audit(h, completed_eval).get("planned_exit_date"),
+                "target_price": None,
                 "unrealized_pnl": h.unrealized_pnl,
             }
             for h in holdings
         ],
         "recent_trades": [
             {
+                "id": t.id,
                 "strategy_id": t.strategy_id,
                 "symbol": t.symbol,
                 "side": t.side,
                 "qty": t.qty,
                 "exec_date": str(t.exec_date),
                 "fill_price": t.fill_price,
+                "entry_date": _paper_audit(t).get("entry_date"),
+                "entry_price": _paper_audit(t).get("entry_price"),
+                "exit_price": t.fill_price if t.side == "SELL" else None,
+                "stop_price": t.stop_price,
+                "planned_exit_date": str(t.planned_exit_date) if t.planned_exit_date else None,
+                "target_price": None,
                 "realized_pnl": t.realized_pnl,
                 "r_multiple": t.r_multiple,
                 "exit_reason": t.exit_reason,

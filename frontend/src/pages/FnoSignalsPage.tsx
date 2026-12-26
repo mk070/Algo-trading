@@ -5,7 +5,8 @@ import {
   Loader2, Play, RefreshCw, ShieldCheck, Wallet,
 } from 'lucide-react';
 import { apiClient } from '../api/client';
-import type { FnoAccount, FnoCandidate, FnoContract, FnoEvent, FnoStatus } from '../types/fno';
+import { ChartModal, type TradeChartContext } from '../components/ChartModal';
+import type { FnoAccount, FnoCandidate, FnoContract, FnoEvent, FnoPosition, FnoStatus } from '../types/fno';
 
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
 const number = (v: number | null | undefined, digits = 2) => finite(v)
@@ -40,8 +41,34 @@ function Metric({ name, value, hint }: { name: string; value: React.ReactNode; h
   </div>;
 }
 
-function AccountCard({ account, defaultCapital }: { account: FnoAccount; defaultCapital: number }) {
+type FnoChartSelection = { symbol: string; context: TradeChartContext };
+
+function FnoChartAction({ label: buttonLabel, onClick }: { label: string; onClick: () => void }) {
+  return <button type="button" aria-label={buttonLabel} onClick={e => { e.stopPropagation(); onClick(); }}
+    className="inline-flex items-center gap-1.5 rounded-md border border-indigo-800 bg-indigo-950/30 px-2.5 py-1.5 text-[11px] font-medium text-indigo-300 hover:bg-indigo-950 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400">
+    <LineChart className="w-3.5 h-3.5 shrink-0" aria-hidden="true" /> View option chart
+  </button>;
+}
+
+const hasEventIdentity = (event?: FnoEvent | null): event is FnoEvent & {event_id: string} =>
+  !!(event?.event_id && event.contract?.instrument_key);
+
+function matchingSignalEvent(candidate: FnoCandidate | null | undefined, events: FnoEvent[]) {
+  if (!candidate?.signal_key || !candidate.contract?.instrument_key) return undefined;
+  return events.find(event => hasEventIdentity(event) &&
+    event.strategy_id === candidate.strategy_id &&
+    (event as FnoEvent & {signal_key?: string}).signal_key === candidate.signal_key &&
+    event.contract?.instrument_key === candidate.contract?.instrument_key &&
+    (event.event_type === 'SIGNAL' || event.event_type === 'REJECTED'));
+}
+
+function AccountCard({ account, defaultCapital, events, onPositionChart, onEventChart }: {
+  account: FnoAccount; defaultCapital: number; events: FnoEvent[];
+  onPositionChart: (account: FnoAccount, position: FnoPosition) => void;
+  onEventChart: (event: FnoEvent) => void;
+}) {
   const position = account.open_position;
+  const pendingEvent = matchingSignalEvent(account.pending_signal, events);
   return <article className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4" data-testid={`fno-account-${account.strategy_id}`}>
     <div className="flex flex-wrap gap-2 items-center justify-between">
       <div><span className="text-xs font-mono text-indigo-400">{account.strategy_id}</span><h3 className="text-sm text-white font-semibold">{account.strategy_name || account.strategy_id}</h3></div>
@@ -56,9 +83,17 @@ function AccountCard({ account, defaultCapital }: { account: FnoAccount; default
     {account.last_reason && <p className="text-xs text-slate-400 leading-relaxed">{account.last_reason}</p>}
     {account.pending_signal && <div className="rounded-lg border border-indigo-800/50 bg-indigo-950/20 p-3 text-xs text-indigo-200">
       Pending research setup: {title(account.pending_signal.contract)}. Awaiting a genuine observed executable quote; not a paper fill yet.
+      {pendingEvent && <div className="mt-2"><FnoChartAction label={`View pending option signal chart for ${account.strategy_name || account.strategy_id}`} onClick={() => onEventChart(pendingEvent)} /></div>}
     </div>}
     {position ? <div className="rounded-lg border border-slate-700 p-3 space-y-2">
-      <div className="flex items-center justify-between gap-2"><span className="text-xs text-slate-300 font-semibold">Recorded simulated position</span><StatusBadge status={position.status || 'PAPER_OPEN'} /></div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-slate-300 font-semibold">Recorded simulated position</span>
+        <span className="flex flex-wrap items-center gap-2"><StatusBadge status={position.status || 'PAPER_OPEN'} />
+          {position.contract.instrument_key && position.signal_key
+            ? <FnoChartAction label={`View open option position chart for ${account.strategy_name || account.strategy_id}`} onClick={() => onPositionChart(account, position)} />
+            : <span className="text-[10px] text-slate-500">Chart identity unavailable</span>}
+        </span>
+      </div>
       <p className="text-sm text-white font-semibold">{title(position.contract)}</p>
       <div className="grid grid-cols-2 text-xs gap-2 text-slate-400 tabular-nums">
         <span>Observed paper entry: <b className="text-slate-200">{money(position.entry_price)} / unit</b></span>
@@ -75,8 +110,11 @@ function AccountCard({ account, defaultCapital }: { account: FnoAccount; default
   </article>;
 }
 
-function CandidateCard({ candidate, budget }: { candidate: FnoCandidate; budget?: number | null }) {
+function CandidateCard({ candidate, budget, events, onEventChart }: {
+  candidate: FnoCandidate; budget?: number | null; events: FnoEvent[]; onEventChart: (event: FnoEvent) => void;
+}) {
   const c = candidate.contract;
+  const event = matchingSignalEvent(candidate, events);
   const status = candidate.status === 'REJECTED' ? 'NO_ELIGIBLE_CONTRACT' : candidate.status;
   const premium = finite(candidate.estimated_entry) && finite(candidate.quantity) ? candidate.estimated_entry * candidate.quantity : null;
   return <article className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3" data-testid={`fno-candidate-${candidate.strategy_id}`}>
@@ -88,7 +126,10 @@ function CandidateCard({ candidate, budget }: { candidate: FnoCandidate; budget?
     {candidate.direction && <div className="text-[11px] text-slate-400">Research direction: {label(candidate.direction)}</div>}
     {c ? <>
       <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3">
-        <p className="text-sm font-semibold text-white">{title(c)}</p>
+        <div className="flex flex-wrap justify-between items-center gap-2">
+          <p className="text-sm font-semibold text-white">{title(c)}</p>
+          {event && <FnoChartAction label={`View recorded option signal chart for ${candidate.strategy_name || candidate.strategy_id}`} onClick={() => onEventChart(event)} />}
+        </div>
         {c.instrument_key && <p className="text-[11px] font-mono text-slate-500 mt-1 break-all">{c.instrument_key}</p>}
         <p className="text-[11px] text-slate-400 mt-1">Quote observed: {timestamp(c.quote_timestamp)}</p>
       </div>
@@ -113,18 +154,24 @@ function CandidateCard({ candidate, budget }: { candidate: FnoCandidate; budget?
   </article>;
 }
 
-function EventHistory({ events }: { events: FnoEvent[] }) {
+function EventHistory({ events, onEventChart }: { events: FnoEvent[]; onEventChart: (event: FnoEvent) => void }) {
   return <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
-    <div className="p-4 border-b border-slate-800"><h2 className="font-semibold text-white text-sm">Signal and paper history</h2><p className="text-xs text-slate-400 mt-1">Research decisions, rejected setups and simulated fills. A signal is not a filled position.</p></div>
+    <div className="p-4 border-b border-slate-800"><h2 className="font-semibold text-white text-sm">Signal and paper history</h2><p className="text-xs text-slate-400 mt-1">Research decisions, rejected setups and simulated fills. A signal is not a filled position. Select a recorded contract to inspect its trade chart.</p></div>
     {events.length === 0 ? <p className="p-6 text-center text-sm text-slate-500">No recorded paper activity yet. The dashboard will never generate placeholder trades.</p> : <div className="overflow-x-auto">
       <table className="w-full min-w-[850px] text-xs text-slate-300" data-testid="fno-event-history">
         <thead className="bg-slate-950/80 text-slate-400"><tr>{['Type / observed', 'Strategy', 'Contract', 'Qty (units)', 'Price / unit', 'Fees', 'Paper P&L', 'Reason'].map(h => <th key={h} scope="col" className="px-3 py-2.5 text-left font-medium">{h}</th>)}</tr></thead>
         <tbody>{events.map((event, index) => {
           const filled = event.event_type === 'ENTRY' || event.event_type === 'EXIT';
-          return <tr key={event.event_id || `${event.strategy_id}-${event.observed_at}-${index}`} className="border-t border-slate-800/60">
+          const chartable = hasEventIdentity(event);
+          return <tr key={event.event_id || `${event.strategy_id}-${event.observed_at}-${index}`}
+            onClick={chartable ? () => onEventChart(event) : undefined}
+            className={`border-t border-slate-800/60 ${chartable ? 'cursor-pointer hover:bg-slate-800/40' : ''}`}>
             <td className="p-3"><StatusBadge status={filled ? `PAPER_${event.event_type}` : event.event_type} /><div className="mt-1 text-[11px] text-slate-500">{timestamp(event.observed_at)}</div></td>
             <td className="p-3 font-mono text-indigo-400">{event.strategy_id}</td>
-            <td className="p-3">{title(event.contract)}</td>
+            <td className="p-3"><div>{title(event.contract)}</div>
+              {chartable ? <div className="mt-1.5"><FnoChartAction label={`View ${event.event_type} option event chart for ${event.strategy_id}, ${title(event.contract)}, ${timestamp(event.observed_at)}`} onClick={() => onEventChart(event)} /></div>
+                : event.contract ? <span className="text-[10px] text-slate-500">Chart identity unavailable</span> : null}
+            </td>
             <td className="p-3 tabular-nums">{number(event.quantity, 0)}</td>
             <td className="p-3 tabular-nums">{money(event.price)}{finite(event.price) && <div className="text-[10px] text-slate-500">{filled ? 'Simulated fill' : 'Reference estimate'}</div>}</td>
             <td className="p-3">{money(event.fees)}</td>
@@ -143,6 +190,28 @@ export function FnoSignalsPage() {
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [chart, setChart] = useState<FnoChartSelection | null>(null);
+  const openEventChart = (event: FnoEvent) => {
+    if (!hasEventIdentity(event)) return;
+    setChart({symbol: `NIFTY ${title(event.contract)}`, context: {
+      tradeId: event.event_id, tradeType: 'fno',
+      chartPath: '/fno/events/' + encodeURIComponent(event.event_id) + '/chart',
+      entry_date: event.event_type === 'ENTRY' ? event.observed_at : null,
+      entry_price: event.event_type === 'ENTRY' ? event.price : null,
+      exit_date: event.event_type === 'EXIT' ? event.observed_at : null,
+      exit_price: event.event_type === 'EXIT' ? event.price : null,
+      reason_text: event.reason,
+    }});
+  };
+  const openPositionChart = (account: FnoAccount, position: FnoPosition) => {
+    if (!position.signal_key || !position.contract.instrument_key) return;
+    setChart({symbol: `NIFTY ${title(position.contract)}`, context: {
+      tradeId: position.signal_key, tradeType: 'fno',
+      chartPath: '/fno/positions/' + encodeURIComponent(account.strategy_id) + '/chart?signal_key=' + encodeURIComponent(position.signal_key),
+      entry_date: position.entered_at, entry_price: position.entry_price,
+      planned_exit_date: position.planned_exit_at,
+    }});
+  };
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -231,14 +300,15 @@ export function FnoSignalsPage() {
 
     <section className="space-y-3"><div className="flex items-center gap-2"><Wallet className="w-4 h-4 text-indigo-400" /><h2 className="font-semibold text-sm text-white">Independent virtual accounts</h2></div>
       <p className="text-xs text-slate-400">Configured starting capital: {money(defaultCapital)} per experimental strategy. Separate balances, not pooled with swing trading or real money.</p>
-      {accounts.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{accounts.map(account => <AccountCard key={account.strategy_id} account={account} defaultCapital={defaultCapital} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 text-center py-8 text-sm text-slate-500">No paper account state initialized yet. Actual cash and equity will appear only from saved observations.</div>}
+      {accounts.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{accounts.map(account => <AccountCard key={account.strategy_id} account={account} defaultCapital={defaultCapital} events={events} onPositionChart={openPositionChart} onEventChart={openEventChart} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 text-center py-8 text-sm text-slate-500">No paper account state initialized yet. Actual cash and equity will appear only from saved observations.</div>}
     </section>
 
     <section className="space-y-3"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><FlaskConical className="w-4 h-4 text-indigo-400" /> Last recorded contract assessment</h2><p className="text-xs text-slate-400">One full option lot, long calls or puts only. The card describes a historical observation, not a live order signal.</p>
-      {candidates.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{candidates.map((candidate, i) => <CandidateCard key={`${candidate.strategy_id}-${i}`} candidate={candidate} budget={budget} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 p-6 text-sm text-slate-400 flex items-start gap-3"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" /><div><b className="text-slate-200">{data?.status === 'NO_ELIGIBLE_CONTRACT' ? 'NO ELIGIBLE CONTRACT' : data?.status === 'MARKET_CLOSED' ? 'MARKET CLOSED' : 'No eligible recorded setup yet'}</b><p className="text-xs text-slate-500 mt-1">No candidate price, option lot or simulated trade is shown until verified data supports it.</p></div></div>}
+      {candidates.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{candidates.map((candidate, i) => <CandidateCard key={`${candidate.strategy_id}-${i}`} candidate={candidate} budget={budget} events={events} onEventChart={openEventChart} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 p-6 text-sm text-slate-400 flex items-start gap-3"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" /><div><b className="text-slate-200">{data?.status === 'NO_ELIGIBLE_CONTRACT' ? 'NO ELIGIBLE CONTRACT' : data?.status === 'MARKET_CLOSED' ? 'MARKET CLOSED' : 'No eligible recorded setup yet'}</b><p className="text-xs text-slate-500 mt-1">No candidate price, option lot or simulated trade is shown until verified data supports it.</p></div></div>}
     </section>
 
-    <EventHistory events={events} />
+    <EventHistory events={events} onEventChart={openEventChart} />
+    {chart && <ChartModal isOpen onClose={() => setChart(null)} symbol={chart.symbol} market="IN" tradeContext={chart.context} />}
 
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><h2 className="text-sm text-white font-semibold flex items-center gap-2"><BookOpen className="w-4 h-4 text-indigo-400" /> F&O basics</h2>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs text-slate-400 leading-relaxed">

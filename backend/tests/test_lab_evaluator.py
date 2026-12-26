@@ -164,39 +164,33 @@ def test_safety_gate_disabled(monkeypatch):
 
 # ─── 7. Chart Data Date Bounds ───────────────────────────────────────────────
 
-def test_chart_data_date_bounded():
-    """Ensure stop segment does not span the entire chart, but is strictly bounded."""
+def test_chart_data_date_bounded(mem_db):
+    """Audit uses genuine stored test bars and bounded recorded exposure."""
     from app.api.routes_lab_paper import _build_chart_response
+    from app.models import DailyBar
 
-    mock_db = MagicMock()
-    # Mock query returning DailyBars
-    mock_bar1 = MagicMock(date=datetime.date(2026, 1, 1), split_adj_open=100.0, split_adj_high=105.0, split_adj_low=99.0, split_adj_close=102.0, volume=10000.0)
-    mock_bar2 = MagicMock(date=datetime.date(2026, 1, 2), split_adj_open=102.0, split_adj_high=106.0, split_adj_low=101.0, split_adj_close=104.0, volume=12000.0)
-    mock_bar3 = MagicMock(date=datetime.date(2026, 1, 3), split_adj_open=104.0, split_adj_high=107.0, split_adj_low=103.0, split_adj_close=105.0, volume=11000.0)
-    mock_db.query.return_value.filter.return_value.order_by.return_value.all.return_value = [mock_bar1, mock_bar2, mock_bar3]
-
+    for day in (5, 6, 7):
+        date = datetime.date(2026, 1, day)
+        mem_db.add(DailyBar(symbol="SBIN", date=date, open=100, high=105, low=95,
+                            close=102, adj_close=102, volume=10000, source="upstox"))
+    mem_db.flush()
     res = _build_chart_response(
-        symbol="SBIN",
-        bars_before=10,
-        bars_after=5,
-        entry_date=datetime.date(2026, 1, 2),
-        exit_date=datetime.date(2026, 1, 3),
-        signal_date=datetime.date(2026, 1, 1),
-        stop_price=98.0,
-        entry_price=102.0,
-        planned_exit_date=datetime.date(2026, 1, 3),
-        exit_reason="TIME_EXIT",
-        reason_text="Test",
-        signal_context={},
-        db=mock_db,
+        symbol="SBIN", bars_before=10, bars_after=5,
+        entry_date=datetime.date(2026, 1, 6), exit_date=datetime.date(2026, 1, 7),
+        signal_date=datetime.date(2026, 1, 5), stop_price=98.0, entry_price=102.0,
+        planned_exit_date=datetime.date(2026, 1, 7), exit_reason="TIME_EXIT",
+        reason_text="Test", signal_context={}, db=mem_db, exit_price=104.25,
+        data_through_date=datetime.date(2026, 1, 7), status="CLOSED",
     )
     assert res["symbol"] == "SBIN"
     assert len(res["bars"]) == 3
-    assert len(res["segments"]) == 1
-    seg = res["segments"][0]
-    assert seg["startDate"] == "2026-01-02"
-    assert seg["endDate"] == "2026-01-03"
+    seg = next(s for s in res["segments"] if s["type"] == "STOP")
+    assert seg["startDate"] == "2026-01-06"
+    assert seg["endDate"] == "2026-01-07"
     assert seg["price"] == 98.0
+    exit_marker = next(m for m in res["markers"] if m["type"] == "SELL")
+    assert exit_marker["price"] == 104.25
+    assert res["trade_info"]["target_price"] is None
 
 
 # ─── 8. Idempotent Persistence ───────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -22,7 +22,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { apiClient } from '../api/client';
+import { API_BASE, apiClient, apiFetch } from '../api/client';
 import { AiResearchCard } from '../components/AiResearchCard';
 import { ChartModal } from '../components/ChartModal';
 import { EarningsAnalysisResult } from '../types';
@@ -39,6 +39,9 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
   const [coverageGaps, setCoverageGaps] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [severityFilter, setSeverityFilter] = useState<string>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<string>('');
+  const [newsError, setNewsError] = useState<string | null>(null);
+  const requestId = useRef(0);
   const [searchSymbol, setSearchSymbol] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [chartSymbol, setChartSymbol] = useState<string | null>(null);
@@ -52,16 +55,18 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
   useEffect(() => {
     setEarningsMarket(currentMarket);
     setEarningsSymbol(currentMarket === 'IN' ? 'RELIANCE' : 'AAPL');
-    fetchNews(currentMarket);
+    setCategoryFilter('');
   }, [currentMarket]);
 
   const handleRefreshNews = async () => {
     try {
       setRefreshing(true);
-      await apiClient.refreshNews(currentMarket);
+      const result = await apiClient.refreshNews(currentMarket);
+      if (result?.status === 'ERROR') throw new Error('News refresh unavailable');
       await fetchNews(currentMarket);
     } catch (e) {
       console.error('Error refreshing news:', e);
+      setNewsError('News refresh failed. Existing coverage may be outdated.');
     } finally {
       setRefreshing(false);
     }
@@ -70,15 +75,25 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
   const [earningsLoading, setEarningsLoading] = useState(false);
 
   const fetchNews = async (targetMarket: string = currentMarket) => {
+    const id = ++requestId.current;
     try {
       setLoading(true);
-      const data = await apiClient.getNews(searchSymbol || undefined, 14, targetMarket);
-      setEvents(Array.isArray(data) ? data : []);
+      setNewsError(null);
+      const query = new URLSearchParams({ days: '14', market: targetMarket });
+      if (searchSymbol.trim()) query.set('symbol', searchSymbol.trim());
+      const response = await apiFetch(API_BASE + '/news?' + query.toString());
+      if (!response.ok) throw new Error('News request failed (' + response.status + ')');
+      const data = await response.json();
+      if (id !== requestId.current) return;
+      if (!Array.isArray(data)) throw new Error('Unexpected news response');
+      setEvents(data);
     } catch (e) {
+      if (id !== requestId.current) return;
       console.error('Error fetching news:', e);
       setEvents([]);
+      setNewsError('News unavailable. Coverage could not be verified. Please retry.');
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   };
 
@@ -113,7 +128,13 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
   };
 
   useEffect(() => {
-    fetchNews(currentMarket);
+    // The endpoint can trigger a provider fetch on empty results, so debounce searches.
+    setLoading(true);
+    setNewsError(null);
+    setEvents([]);
+    setCategoryFilter('');
+    const timer = window.setTimeout(() => void fetchNews(currentMarket), searchSymbol ? 350 : 0);
+    return () => { window.clearTimeout(timer); requestId.current++; };
   }, [searchSymbol, currentMarket]);
 
   useEffect(() => {
@@ -124,10 +145,18 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
     }
   }, [activeTab, earningsMarket]);
 
-  const filteredEvents = events.filter((e) => {
-    if (severityFilter === 'ALL') return true;
-    return e.severity === severityFilter;
-  });
+  const eventTime = (value: unknown): number => {
+    if (typeof value !== 'string' || !/(Z|[+-]\d{2}:\d{2})$/i.test(value)) return -Infinity;
+    const timestamp = Date.parse(value);
+    return Number.isFinite(timestamp) ? timestamp : -Infinity;
+  };
+  const categoryOptions: string[] = Array.from(new Set<string>(events
+    .map(e => e.category)
+    .filter((category): category is string => typeof category === 'string' && category.trim().length > 0))).sort();
+  const filteredEvents = events.filter((e) =>
+    (severityFilter === 'ALL' || e.severity === severityFilter) &&
+    (!categoryFilter || e.category === categoryFilter),
+  ).sort((a, b) => eventTime(b.published_at) - eventTime(a.published_at));
 
   const getSeverityBadge = (sev: string) => {
     switch (sev) {
@@ -135,8 +164,10 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
         return 'bg-rose-950 text-rose-300 border-rose-800';
       case 'AMBER':
         return 'bg-amber-950 text-amber-300 border-amber-800';
-      default:
+      case 'GREEN':
         return 'bg-emerald-950 text-emerald-400 border-emerald-800';
+      default:
+        return 'bg-slate-800 text-slate-300 border-slate-600';
     }
   };
 
@@ -231,6 +262,12 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
                 className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white"
               />
 
+              <select aria-label="News event category" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white">
+                <option value="">All event categories</option>
+                {categoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
+              </select>
+
               <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-xs">
                 {['ALL', 'RED', 'AMBER', 'GREEN'].map((sev) => (
                   <button
@@ -264,27 +301,34 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
           <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-bold text-white">
-                Classified Disclosures ({filteredEvents.length})
+                Disclosure Timeline ({filteredEvents.length})
               </h2>
-              <span className="text-xs text-slate-500">Last 14 days</span>
+              <span className="text-xs text-slate-500">Latest first · Last 14 days</span>
             </div>
 
             {loading ? (
               <div className="p-8 text-center text-xs text-slate-400">Loading disclosures...</div>
+            ) : newsError ? (
+              <div role="alert" className="p-6 text-center text-xs text-amber-300">
+                {newsError} <button className="underline" onClick={() => void fetchNews(currentMarket)}>Retry</button>
+              </div>
             ) : filteredEvents.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">No disclosures found for criteria.</div>
             ) : (
               <div className="divide-y divide-slate-800">
                 {filteredEvents.map((e, idx) => (
-                  <div key={idx} className="p-4 hover:bg-slate-850 transition-colors flex flex-col gap-2.5">
+                  <article key={e.id ?? idx} data-testid="news-timeline-event" className="p-4 hover:bg-slate-850 transition-colors flex flex-col gap-2.5">
                     <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-white text-sm">{e.symbol}</span>
                         <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono text-[11px] border border-slate-700">
-                          {e.source}
+                          {e.source || 'Source unavailable'}
                         </span>
                         <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${getSeverityBadge(e.severity)}`}>
-                          {e.severity}
+                          {e.severity || 'UNKNOWN'}
+                        </span>
+                        <span data-testid="news-event-category" className="px-2 py-0.5 rounded text-[11px] bg-slate-950 text-slate-300 border border-slate-700">
+                          {e.category || 'Category unavailable'}
                         </span>
                         {e.materiality && (
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${getMaterialityBadge(e.materiality)}`}>
@@ -331,7 +375,11 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
                         </button>
                         <div className="flex items-center gap-1 text-slate-500">
                           <Clock className="w-3.5 h-3.5" />
-                          <span>{new Date(e.published_at).toLocaleString('en-IN')}</span>
+                          <time dateTime={Number.isFinite(eventTime(e.published_at)) ? e.published_at : undefined}>
+                            {Number.isFinite(eventTime(e.published_at))
+                              ? new Date(eventTime(e.published_at)).toLocaleString('en-IN', { timeZone: currentMarket === 'IN' ? 'Asia/Kolkata' : 'America/New_York', timeZoneName: 'short' })
+                              : 'Publication time unavailable'}
+                          </time>
                         </div>
                       </div>
                     </div>
@@ -395,7 +443,7 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
                         />
                       </div>
                     )}
-                  </div>
+                  </article>
                 ))}
               </div>
             )}

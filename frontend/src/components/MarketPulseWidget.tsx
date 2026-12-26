@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, ChevronRight, ExternalLink, LayoutGrid, RefreshCw, Table, TrendingUp } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { TradingViewStockHeatmap } from './TradingViewStockHeatmap';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
+import { readDisplayQuote, quoteNumber, signedQuote, quoteTone } from './Sidebar';
 
 interface MarketPulseWidgetProps {
   currentMarket: 'IN' | 'US';
@@ -19,199 +20,109 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
 }) => {
   const [activeLeaderGroup, setActiveLeaderGroup] = useState<string>('group1');
   const [rightPanelView, setRightPanelView] = useState<'heatmap' | 'quotes'>('heatmap');
-  const [liveQuotes, setLiveQuotes] = useState<Record<string, any>>({});
+  const [snapshot, setSnapshot] = useState<{ market: 'IN' | 'US'; quotes: Record<string, any>; failed: boolean } | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [clock, setClock] = useState(Date.now());
+  const requestSerial = useRef(0);
+  const mounted = useRef(true);
 
   const handleStockClick = (sym: string) => {
     if (onOpenChart) onOpenChart(sym);
     else if (onSelectSymbol) onSelectSymbol(sym);
   };
 
-  const usPulseTickers = ['SPY', 'QQQ', 'DIA', 'IWM'];
-  const inPulseTickers = ['SENSEX', 'RELIANCE', 'TCS', 'HDFCBANK'];
+  const inPulse = [
+    { name: 'SENSEX', ticker: 'SENSEX' },
+    { name: 'RELIANCE', ticker: 'RELIANCE' },
+    { name: 'TCS', ticker: 'TCS' },
+    { name: 'HDFCBANK', ticker: 'HDFCBANK' },
+  ];
+  const usPulse = [
+    { name: 'S&P 500', ticker: 'SPY' },
+    { name: 'Nasdaq 100', ticker: 'QQQ' },
+    { name: 'Dow 30', ticker: 'DIA' },
+    { name: 'Russell 2000', ticker: 'IWM' },
+  ];
+  const inSectors = [
+    { sector: 'BANKS', group: 'group1', stocks: [
+      { name: 'HDFC Bank', symbol: 'HDFCBANK' }, { name: 'ICICI Bank', symbol: 'ICICIBANK' },
+      { name: 'State Bank of India', symbol: 'SBIN' }, { name: 'Kotak Mahindra', symbol: 'KOTAKBANK' },
+      { name: 'Axis Bank', symbol: 'AXISBANK' },
+    ] },
+    { sector: 'TECHNOLOGY', group: 'group2', stocks: [
+      { name: 'TCS', symbol: 'TCS' }, { name: 'Infosys', symbol: 'INFY' }, { name: 'Wipro', symbol: 'WIPRO' },
+      { name: 'HCLTech', symbol: 'HCLTECH' }, { name: 'Tech Mahindra', symbol: 'TECHM' },
+    ] },
+    { sector: 'INDUSTRY', group: 'group3', stocks: [{ name: 'Reliance Industries', symbol: 'RELIANCE' }] },
+  ];
+  const usSectors = [
+    { sector: 'TECHNOLOGY', group: 'group2', stocks: [
+      { name: 'Apple Inc', symbol: 'AAPL' }, { name: 'NVIDIA Corp', symbol: 'NVDA' },
+      { name: 'Microsoft Corp', symbol: 'MSFT' }, { name: 'Broadcom Inc', symbol: 'AVGO' },
+    ] },
+    { sector: 'FINANCIAL', group: 'group1', stocks: [
+      { name: 'JPMorgan Chase', symbol: 'JPM' }, { name: 'Berkshire Hathaway', symbol: 'BRK.B' },
+    ] },
+  ];
+  const pulseUniverse = currentMarket === 'IN' ? inPulse : usPulse;
+  const sectorUniverse = currentMarket === 'IN' ? inSectors : usSectors;
+  const symbols = Array.from(new Set([...pulseUniverse.map(p => p.ticker), ...sectorUniverse.flatMap(sec => sec.stocks.map(s => s.symbol))]));
 
-  const usSectorTickers = ['AAPL', 'NVDA', 'MSFT', 'AVGO', 'JPM', 'BRK.B'];
-  const inSectorTickers = ['HDFCBANK', 'ICICIBANK', 'SBIN', 'KOTAKBANK', 'AXISBANK', 'TCS', 'INFY', 'WIPRO', 'HCLTECH', 'TECHM'];
-
-  // Fetch real-time quotes dynamically from backend (Bloomberg Terminal style silent refresh)
   const fetchLiveMarketData = async (isSilent = false) => {
+    const requestId = ++requestSerial.current;
     if (!isSilent) setLoading(true);
     try {
-      const symbolsToFetch = currentMarket === 'US'
-        ? [...usPulseTickers, ...usSectorTickers]
-        : [...inPulseTickers, ...inSectorTickers];
-
-      const data = await apiClient.getQuotes(symbolsToFetch, currentMarket);
-      if (data && typeof data === 'object') {
-        setLiveQuotes(data);
+      const data = await apiClient.getQuotes(symbols, currentMarket);
+      if (mounted.current && requestId === requestSerial.current) {
+        setSnapshot({ market: currentMarket, quotes: data && typeof data === 'object' && !Array.isArray(data) ? data : {}, failed: false });
       }
-    } catch (e) {
-      if (!isSilent) console.warn('Error fetching live pulse quotes:', e);
+    } catch {
+      if (mounted.current && requestId === requestSerial.current) {
+        setSnapshot(prev => ({ market: currentMarket, quotes: prev?.market === currentMarket ? prev.quotes : {}, failed: true }));
+      }
     } finally {
-      if (!isSilent) setLoading(false);
+      if (mounted.current && requestId === requestSerial.current) {
+        setLoading(false);
+        setClock(Date.now());
+      }
     }
   };
 
   useEffect(() => {
+    mounted.current = true;
     fetchLiveMarketData(false);
-    // 60s polling (paused when tab hidden or outside market hours)
-    const interval = setInterval(() => {
-      if (isTabVisible() && isMarketOpenClient(currentMarket)) {
-        fetchLiveMarketData(true);
-      }
+    // Only fetch periodically within the approximate regular market window.
+    const poll = setInterval(() => {
+      if (isTabVisible() && isMarketOpenClient(currentMarket)) fetchLiveMarketData(true);
     }, 60000);
-
+    const age = setInterval(() => { if (isTabVisible()) setClock(Date.now()); }, 15000);
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isMarketOpenClient(currentMarket)) {
-        fetchLiveMarketData(true);
-      }
+      if (isTabVisible()) { setClock(Date.now()); if (isMarketOpenClient(currentMarket)) fetchLiveMarketData(true); }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-
     return () => {
-      clearInterval(interval);
+      mounted.current = false;
+      requestSerial.current += 1;
+      clearInterval(poll);
+      clearInterval(age);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [currentMarket]);
 
-  // Compute live pulse card metrics
-  const getCardData = (name: string, ticker: string, defaultPrice: string, defaultChg: string, defaultPct: string, isDefaultPos: boolean, unit: string) => {
-    const rawTicker = ticker.replace('BSE:', '').replace('NSE:', '').trim().toUpperCase();
-    const q = liveQuotes[ticker] || liveQuotes[rawTicker] || liveQuotes[`BSE:${rawTicker}`] || liveQuotes[`NSE:${rawTicker}`];
-    const priceVal = q ? Number(q.price || q.last_price || 0) : 0;
-    if (priceVal > 0) {
-      const prevClose = Number(q.prev_close || q.close || q.open || priceVal);
-      const chgVal = q.change !== undefined && q.change !== null ? Number(q.change) : (priceVal - prevClose);
-      const pctVal = q.change_pct !== undefined && q.change_pct !== null ? Number(q.change_pct) : (prevClose > 0 ? (chgVal / prevClose) * 100 : 0);
-      const isPos = chgVal >= 0;
-
-      return {
-        name,
-        ticker,
-        price: priceVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-        change: `${isPos ? '+' : ''}${chgVal.toFixed(2)}`,
-        pct: `${isPos ? '+' : ''}${pctVal.toFixed(2)}%`,
-        isPos,
-        unit,
-      };
-    }
-
-    return {
-      name,
-      ticker,
-      price: defaultPrice,
-      change: defaultChg,
-      pct: defaultPct,
-      isPos: isDefaultPos,
-      unit,
-    };
-  };
-
-  const pulseCards = currentMarket === 'IN'
-    ? [
-        getCardData('SENSEX', 'BSE:SENSEX', '77,301.40', '+383.55', '+0.50%', true, ''),
-        getCardData('RELIANCE', 'RELIANCE', '1,307.90', '+7.90', '+0.61%', true, 'INR'),
-        getCardData('TCS', 'TCS', '2,499.10', '-2.60', '-0.10%', false, 'INR'),
-        getCardData('HDFCBANK', 'HDFCBANK', '725.50', '+25.50', '+3.64%', true, 'INR'),
-      ]
-    : [
-        getCardData('S&P 500', 'SPY', '768.18', '+13.80', '+1.83%', true, 'USD'),
-        getCardData('Nasdaq 100', 'QQQ', '695.12', '+11.30', '+1.65%', true, 'USD'),
-        getCardData('Dow 30', 'DIA', '531.84', '+9.84', '+1.89%', true, 'USD'),
-        getCardData('Russell 2000', 'IWM', '283.98', '+2.68', '+0.95%', true, 'USD'),
-      ];
-
+  const currency = currentMarket === 'IN' ? '₹' : '$';
+  const quotes = snapshot?.market === currentMarket ? snapshot.quotes : {};
+  const failed = snapshot?.market === currentMarket && snapshot.failed;
+  const quoteFor = (symbol: string) => readDisplayQuote( quotes[symbol] ?? (symbol === 'SENSEX' ? quotes['BSE:SENSEX'] : undefined), currentMarket, clock, failed);
+  const pulseCards = pulseUniverse.map(stock => ({ ...stock, quote: quoteFor(stock.ticker) }));
+  const sectorQuotes = sectorUniverse.map(sec => ({ ...sec, stocks: sec.stocks.map(stock => ({ ...stock, quote: quoteFor(stock.symbol) })) }));
   const leaderGroups = currentMarket === 'IN'
-    ? [
-        { id: 'group1', label: 'Banks' },
-        { id: 'group2', label: 'Technology' },
-        { id: 'group3', label: 'Industry' },
-      ]
-    : [
-        { id: 'group1', label: 'Financial' },
-        { id: 'group2', label: 'Technology' },
-        { id: 'group3', label: 'Consumer' },
-      ];
-
-  // Compute live quote rows for sectors
-  const formatQuoteRow = (name: string, symbol: string, fallbackVal: string, fallbackChg: string, fallbackPct: string, isFallbackPos: boolean) => {
-    const q = liveQuotes[symbol] || liveQuotes[symbol.toUpperCase()];
-    if (q && q.price > 0) {
-      const priceVal = q.price;
-      const prevClose = q.prev_close || q.close || priceVal;
-      const chgVal = q.change !== undefined && q.change !== null ? Number(q.change) : (priceVal - prevClose);
-      const pctVal = q.change_pct !== undefined && q.change_pct !== null ? Number(q.change_pct) : (prevClose > 0 ? (chgVal / prevClose) * 100 : 0);
-      const isPos = chgVal >= 0;
-
-      return {
-        name,
-        symbol,
-        value: priceVal.toFixed(2),
-        change: `${isPos ? '+' : ''}${chgVal.toFixed(2)}`,
-        pct: `${isPos ? '+' : ''}${pctVal.toFixed(2)}%`,
-        open: q.open ? q.open.toFixed(2) : priceVal.toFixed(2),
-        high: q.high ? q.high.toFixed(2) : priceVal.toFixed(2),
-        low: q.low ? q.low.toFixed(2) : priceVal.toFixed(2),
-        prev: prevClose.toFixed(2),
-        isPos,
-      };
-    }
-
-    return {
-      name,
-      symbol,
-      value: fallbackVal,
-      change: fallbackChg,
-      pct: fallbackPct,
-      open: fallbackVal,
-      high: fallbackVal,
-      low: fallbackVal,
-      prev: fallbackVal,
-      isPos: isFallbackPos,
-    };
-  };
-
-  const sectorQuotes = currentMarket === 'IN'
-    ? [
-        {
-          sector: 'BANKS',
-          stocks: [
-            formatQuoteRow('HDFC Bank', 'HDFCBANK', '692.30', '+7.30', '+1.07%', true),
-            formatQuoteRow('ICICI Bank', 'ICICIBANK', '1,394.00', '+8.30', '+0.60%', true),
-            formatQuoteRow('State Bank of India', 'SBIN', '961.00', '-19.00', '-1.94%', false),
-            formatQuoteRow('Kotak Mahindra', 'KOTAKBANK', '461.00', '+4.00', '+0.88%', true),
-            formatQuoteRow('Axis Bank', 'AXISBANK', '1,214.70', '-11.40', '-0.93%', false),
-          ],
-        },
-        {
-          sector: 'TECHNOLOGY',
-          stocks: [
-            formatQuoteRow('TCS', 'TCS', '2,496.00', '+15.50', '+0.62%', true),
-            formatQuoteRow('Infosys', 'INFY', '1,182.00', '+38.55', '+3.37%', true),
-            formatQuoteRow('Wipro', 'WIPRO', '198.00', '+7.95', '+4.18%', true),
-            formatQuoteRow('HCLTech', 'HCLTECH', '1,428.00', '+16.50', '+1.17%', true),
-            formatQuoteRow('Tech Mahindra', 'TECHM', '1,792.20', '+21.70', '+1.23%', true),
-          ],
-        },
-      ]
-    : [
-        {
-          sector: 'TECHNOLOGY',
-          stocks: [
-            formatQuoteRow('Apple Inc', 'AAPL', '336.97', '+1.45', '+0.43%', true),
-            formatQuoteRow('NVIDIA Corp', 'NVDA', '206.35', '+4.20', '+2.08%', true),
-            formatQuoteRow('Microsoft Corp', 'MSFT', '520.00', '+2.10', '+0.41%', true),
-            formatQuoteRow('Broadcom Inc', 'AVGO', '329.32', '-2.15', '-0.65%', false),
-          ],
-        },
-        {
-          sector: 'FINANCIAL',
-          stocks: [
-            formatQuoteRow('JPMorgan Chase', 'JPM', '341.44', '+1.80', '+0.53%', true),
-            formatQuoteRow('Berkshire Hathaway', 'BRK.B', '462.10', '+0.45', '+0.10%', true),
-          ],
-        },
-      ];
+    ? [{ id: 'group1', label: 'Banks' }, { id: 'group2', label: 'Technology' }, { id: 'group3', label: 'Industry' }]
+    : [{ id: 'group1', label: 'Financial' }, { id: 'group2', label: 'Technology' }, { id: 'group3', label: 'Consumer' }];
+  const leaders = (sectorQuotes.find(sec => sec.group === activeLeaderGroup)?.stocks || [])
+    .filter(stock => stock.quote.pct !== null)
+    .sort((a, b) => (b.quote.pct ?? -Infinity) - (a.quote.pct ?? -Infinity));
+  const freshCount = pulseCards.filter(card => card.quote.freshness === 'FRESH').length;
+  const feedSummary = loading ? 'Loading quotes' : failed ? 'Refresh failed · last received quotes shown when available' : `${freshCount}/${pulseCards.length} pulse quotes fresh`;
 
   return (
     <div className="space-y-6 select-none">
@@ -219,10 +130,10 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
       <div className="bg-indigo-950/40 border border-indigo-900/60 rounded-xl px-4 py-2.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-indigo-300">
         <div className="flex items-center gap-2">
           <span className="bg-indigo-500 text-slate-950 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase">
-            Live
+            Observed
           </span>
           <span>
-            Institutional Terminal v2.4: Real-time Alpaca IEX &amp; Angel One SmartAPI live quote integration.
+            Institutional Terminal · verified quote values only. Missing or stale values are labelled.
           </span>
         </div>
         <button
@@ -230,7 +141,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
           className="text-indigo-400 font-semibold hover:underline flex items-center gap-1"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Live Quotes</span>
+          <span>Refresh Quotes</span>
         </button>
       </div>
 
@@ -239,9 +150,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
         <div>
           <h1 className="text-2xl font-black text-slate-100 tracking-tight">Markets</h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            {currentMarket === 'IN'
-              ? 'India · open · live data via Angel One SmartAPI'
-              : 'United States · open now · live data via Alpaca IEX'}
+            {currentMarket === 'IN' ? 'India' : 'United States'} · {isMarketOpenClient(currentMarket) ? 'Regular session window' : 'Outside regular session hours'} · provider &amp; observation time shown for each quote
           </p>
         </div>
 
@@ -299,12 +208,11 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
           <div className="flex items-center gap-2">
             <span className="font-bold text-slate-200">Pulse</span>
             <span className="text-slate-500">
-              {currentMarket === 'IN' ? 'Quotes via Angel One SmartAPI' : 'Live real-time feed via Alpaca IEX'}
+              Provider quote snapshot
             </span>
           </div>
-          <span className="text-[11px] text-emerald-400 font-mono flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
-            Real-Time Streaming
+          <span data-testid="market-pulse-feed" className={`text-[11px] font-mono ${freshCount > 0 && !failed ? 'text-emerald-400' : 'text-slate-400'}`}>
+            {feedSummary}
           </span>
         </div>
 
@@ -312,6 +220,10 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
           {pulseCards.map((card) => (
             <div
               key={card.name}
+              data-testid={`market-pulse-${card.ticker}`}
+              role="button"
+              tabIndex={0}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleStockClick(card.ticker); } }}
               onClick={() => handleStockClick(card.ticker)}
               className="bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 rounded-xl p-4 transition cursor-pointer group shadow-sm"
             >
@@ -323,28 +235,17 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <div className="font-mono text-xl font-bold text-slate-100 tabular-nums">
-                  {currentMarket === 'IN' && !card.price.startsWith('₹') ? '₹' : ''}
-                  {currentMarket === 'US' && !card.price.startsWith('$') ? '$' : ''}
-                  {card.price}
+                  {card.quote.price === null ? '—' : currency + quoteNumber(card.quote.price, currentMarket)}
                 </div>
-                <div
-                  className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] font-mono font-bold ${
-                    card.isPos
-                      ? 'bg-emerald-950/80 text-emerald-400 border border-emerald-800'
-                      : 'bg-rose-950/80 text-rose-400 border border-rose-800'
-                  }`}
-                >
-                  {card.isPos ? (
-                    <ArrowUpRight className="w-3 h-3" />
-                  ) : (
-                    <ArrowDownRight className="w-3 h-3" />
-                  )}
-                  {card.pct}
+                <div className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-bold border border-slate-800 bg-slate-950/60 ${quoteTone(card.quote.pct)}`}>
+                  {signedQuote(card.quote.pct, currentMarket, true)}
                 </div>
               </div>
               <div className="text-[10px] text-slate-500 font-mono mt-1">
-                {card.change} vs prev close
+                {signedQuote(card.quote.change, currentMarket)} vs prev close
               </div>
+              <div className={`text-[10px] mt-1 ${card.quote.freshness === 'FRESH' ? 'text-emerald-400' : 'text-amber-300'}`}>{card.quote.freshness}</div>
+              {card.quote.provider && <div className="text-[10px] text-slate-400">{card.quote.provider} · {card.quote.asOf}</div>}
             </div>
           ))}
         </div>
@@ -358,7 +259,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
             <div className="flex items-center justify-between mb-3">
               <div>
                 <h3 className="font-bold text-sm text-slate-200">Leaders</h3>
-                <p className="text-[11px] text-slate-400">12-month trend by group</p>
+                <p className="text-[11px] text-slate-400">Observed daily change by group</p>
               </div>
             </div>
 
@@ -379,39 +280,17 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
               ))}
             </div>
 
-            {/* Smooth 12-month area sparkline curve */}
-            <div className="h-32 w-full my-2 relative">
-              <svg className="w-full h-full overflow-visible" viewBox="0 0 300 100" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#10b981" stopOpacity="0.3" />
-                    <stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M0,75 Q40,60 80,70 T160,40 T240,25 T300,15 L300,100 L0,100 Z"
-                  fill="url(#sparkGrad)"
-                />
-                <path
-                  d="M0,75 Q40,60 80,70 T160,40 T240,25 T300,15"
-                  fill="none"
-                  stroke="#10b981"
-                  strokeWidth="2"
-                />
-              </svg>
-            </div>
-            <div className="flex justify-between text-[10px] text-slate-400 font-mono px-1">
-              <span>Nov</span>
-              <span>Mar</span>
-              <span>Jul</span>
-              <span>Sep</span>
-              <span>Now</span>
+            <div data-testid="market-pulse-leaders" className="min-h-32 space-y-2 py-2">
+              {leaders.length === 0 ? <p className="text-xs text-slate-400">No verified percentage-change observations for this group.</p> : leaders.map(stock => (
+                <button key={stock.symbol} onClick={() => handleStockClick(stock.symbol)} className="flex justify-between gap-2 w-full text-left px-1 py-2 border-b border-slate-800/60 text-xs">
+                  <span className="text-slate-200">{stock.symbol}<span className="block text-[10px] text-slate-400">{stock.quote.freshness} · {stock.quote.provider} · {stock.quote.asOf}</span></span>
+                  <span className={`font-mono ${quoteTone(stock.quote.pct)}`}>{signedQuote(stock.quote.pct, currentMarket, true)}</span>
+                </button>
+              ))}
             </div>
           </div>
-
-          <div className="pt-3 border-t border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-between">
-            <span>Relative Strength: <strong className="text-emerald-400 font-mono">88%ile</strong></span>
-            <span className="font-mono text-slate-400">12M Trend: +24.6%</span>
+          <div className="pt-3 border-t border-slate-800/80 text-[11px] text-slate-400">
+            12-month group trend and relative-strength percentile unavailable in the quote feed. No synthetic curve is shown.
           </div>
         </div>
 
@@ -421,10 +300,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
             <div>
               <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
                 <span>{currentMarket === 'IN' ? 'Nifty 50 heatmap' : 'S&P 500 heatmap'}</span>
-                <span className="text-[10px] font-mono font-normal text-emerald-400 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  Real-time
-                </span>
+                <span className="text-[10px] font-normal text-slate-400">TradingView widget · feed freshness not verified here</span>
               </h3>
               <p className="text-[11px] text-slate-400">
                 Sized by market cap, coloured by today's move
@@ -501,6 +377,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
                     {sec.stocks.map((stock) => (
                       <tr
                         key={stock.symbol}
+                        data-testid={`market-quote-row-${stock.symbol}`}
                         onClick={() => handleStockClick(stock.symbol)}
                         className="hover:bg-slate-800/50 cursor-pointer transition"
                       >
@@ -508,39 +385,19 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
                           <span className="font-bold text-slate-200 block leading-tight">
                             {stock.name}
                           </span>
-                          <span className="text-[10px] text-slate-400 font-mono">
-                            {stock.symbol}
-                          </span>
+                          <span className="text-[10px] text-slate-400 font-mono">{stock.symbol}</span>
+                          <span className={`block text-[10px] ${stock.quote.freshness === 'FRESH' ? 'text-emerald-400' : 'text-amber-300'}`}>{stock.quote.freshness}</span>
+                          {stock.quote.provider && <span className="block text-[10px] text-slate-500">{stock.quote.provider} · {stock.quote.asOf}</span>}
                         </td>
                         <td className="px-4 py-2.5 font-mono font-bold text-slate-100 tabular-nums">
-                          {currentMarket === 'IN' ? '₹' : '$'}{stock.value}
+                          {stock.quote.price === null ? '—' : currency + quoteNumber(stock.quote.price, currentMarket)}
                         </td>
-                        <td
-                          className={`px-4 py-2.5 font-mono tabular-nums ${
-                            stock.isPos ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {stock.change}
-                        </td>
-                        <td
-                          className={`px-4 py-2.5 font-mono font-bold tabular-nums ${
-                            stock.isPos ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {stock.pct}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums">
-                          {stock.open}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums">
-                          {stock.high}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums">
-                          {stock.low}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden md:table-cell tabular-nums">
-                          {stock.prev}
-                        </td>
+                        <td className={`px-4 py-2.5 font-mono tabular-nums ${quoteTone(stock.quote.change)}`}>{signedQuote(stock.quote.change, currentMarket)}</td>
+                        <td className={`px-4 py-2.5 font-mono font-bold tabular-nums ${quoteTone(stock.quote.pct)}`}>{signedQuote(stock.quote.pct, currentMarket, true)}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-open-${stock.symbol}`}>{quoteNumber(stock.quote.open, currentMarket)}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-high-${stock.symbol}`}>{quoteNumber(stock.quote.high, currentMarket)}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-low-${stock.symbol}`}>{quoteNumber(stock.quote.low, currentMarket)}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden md:table-cell tabular-nums" data-testid={`market-quote-prev-${stock.symbol}`}>{quoteNumber(stock.quote.prev, currentMarket)}</td>
                       </tr>
                     ))}
                   </React.Fragment>

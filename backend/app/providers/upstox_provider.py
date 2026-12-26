@@ -316,6 +316,59 @@ class UpstoxProvider:
 
         return results
 
+    def chart_history_bars(
+        self, symbol: str, unit: str, interval: int, start: datetime.date,
+        end: datetime.date, *, current_session: bool = False,
+    ) -> pd.DataFrame:
+        """Read-only V3 chart history; leave existing ingestion V2 behavior untouched.
+
+        The V3 endpoint provides daily history beginning January 2000 (subject to
+        actual instrument listing and availability). The caller bounds its range.
+        """
+        if not self.is_configured():
+            raise RuntimeError("Upstox market data not configured")
+        if unit not in ("days", "minutes", "weeks") or interval <= 0:
+            raise ValueError("Unsupported chart interval")
+        self._ensure_instruments()
+        ikey = self.get_instrument_key(symbol)
+        if not ikey or not ikey.startswith(("NSE_EQ|", "NSE_INDEX|", "BSE_INDEX|", "BSE_EQ|")):
+            raise RuntimeError("No exact equity/index instrument")
+        encoded_key = url_quote(ikey, safe="")
+        base = "https://api.upstox.com/v3/historical-candle"
+        path = (f"intraday/{encoded_key}/{unit}/{interval}" if current_session else
+                f"{encoded_key}/{unit}/{interval}/{end.isoformat()}/{start.isoformat()}")
+        try:
+            response = requests.get(f"{base}/{path}", headers=self._headers(), timeout=15)
+            response.raise_for_status()
+            payload = response.json()
+        except Exception as e:
+            retry_after = rate_limit_delay(e)
+            if retry_after is not None:
+                raise ProviderRateLimitError(retry_after) from e
+            raise
+        if not isinstance(payload, dict) or payload.get("status") != "success":
+            raise RuntimeError("Upstox chart response unavailable")
+        candles = (payload.get("data") or {}).get("candles")
+        if not isinstance(candles, list):
+            raise RuntimeError("Upstox chart candles unavailable")
+        rows = []
+        for c in candles:
+            if not isinstance(c, (list, tuple)) or len(c) < 6:
+                continue
+            try:
+                stamp = pd.Timestamp(c[0])
+                if pd.isna(stamp):
+                    continue
+                rows.append({
+                    "timestamp" if unit == "minutes" else "date":
+                        stamp if unit == "minutes" else stamp.date(),
+                    "open": float(c[1]), "high": float(c[2]), "low": float(c[3]),
+                    "close": float(c[4]), "volume": float(c[5]), "source": self.name,
+                })
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return pd.DataFrame(rows)
+
     def health(self) -> ProviderHealth:
         if not self.is_configured():
             return ProviderHealth(

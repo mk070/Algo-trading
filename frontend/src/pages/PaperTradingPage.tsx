@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
+  BarChart3,
   CalendarDays,
   CheckCircle2,
   Clock,
@@ -13,6 +14,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { API_BASE, fetchJson } from '../api/client';
+import { ChartModal, type TradeChartContext } from '../components/ChartModal';
 import { VIRTUAL_CAPITAL_INR, formatVirtualCapital } from '../constants/virtualCapital';
 
 interface StudySummary {
@@ -41,12 +43,15 @@ interface DailyRow {
 }
 
 interface Holding {
+  id?: number;
   symbol: string;
   strategy_id: string;
   qty: number;
   entry_date: string;
   entry_price: number;
   stop_price: number | null;
+  planned_exit_date?: string | null;
+  target_price?: number | null;
   unrealized_pnl: number | null;
   is_stale_data?: boolean;
 }
@@ -59,6 +64,12 @@ interface PaperTrade {
   qty: number;
   exec_date: string;
   fill_price: number;
+  signal_date?: string | null;
+  entry_date?: string | null;
+  entry_price?: number | null;
+  stop_price?: number | null;
+  target_price?: number | null;
+  planned_exit_date?: string | null;
   net_pnl: number | null;
   exit_reason: string | null;
 }
@@ -144,8 +155,37 @@ function EmptyRow({ children }: { children: React.ReactNode }) {
   return <p className="text-sm text-slate-400 px-4 py-7 text-center">{children}</p>;
 }
 
+type PaperChartSelection = { symbol: string; context: TradeChartContext };
+
+function ChartAction({ symbol, description, onClick }: { symbol: string; description: string; onClick: () => void }) {
+  return <button type="button" onClick={event => { event.stopPropagation(); onClick(); }}
+    aria-label={description}
+    className="inline-flex max-w-full items-center gap-1.5 text-left font-medium text-indigo-300 hover:text-indigo-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 rounded">
+    <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+    <span>{symbol}</span>
+  </button>;
+}
+
 function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<string, string> }) {
   const { study, strategies, holdings, daily, recent_trades: trades, tomorrow_orders: signals, staleness } = detail;
+  const [chart, setChart] = useState<PaperChartSelection | null>(null);
+  const openHolding = (h: Holding) => {
+    if (h.id == null) return;
+    setChart({symbol: h.symbol, context: {tradeId: h.id, tradeType: 'holding',
+      chartPath: '/lab/trade/holding/' + encodeURIComponent(String(h.id)) + '/chart',
+      entry_date: h.entry_date, entry_price: h.entry_price, stop_price: h.stop_price,
+      target_price: h.target_price, planned_exit_date: h.planned_exit_date}});
+  };
+  const openTrade = (t: PaperTrade) => {
+    if (t.id == null) return;
+    setChart({symbol: t.symbol, context: {tradeId: t.id, tradeType: 'paper',
+      chartPath: '/lab/trade/paper/' + encodeURIComponent(String(t.id)) + '/chart',
+      signal_date: t.signal_date, entry_date: t.entry_date ?? (t.side === 'BUY' ? t.exec_date : null),
+      entry_price: t.entry_price ?? (t.side === 'BUY' ? t.fill_price : null),
+      exit_date: t.side === 'SELL' ? t.exec_date : null, exit_price: t.side === 'SELL' ? t.fill_price : null,
+      stop_price: t.stop_price, target_price: t.target_price,
+      planned_exit_date: t.planned_exit_date, reason_text: t.exit_reason}});
+  };
   const notStarted = study.start_date > indiaToday() && !detail.last_evaluation_id;
   const status = study.kill_switch_triggered
     ? 'Risk limit triggered'
@@ -232,13 +272,20 @@ function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<
       </section>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
-        <h2 className="text-sm text-white font-semibold px-4 py-3 border-b border-slate-800">Open paper holdings</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
+          <h2 className="text-sm text-white font-semibold">Open paper holdings</h2>
+          <span className="text-[11px] text-slate-400">Select a symbol to audit the trade chart.</span>
+        </div>
         {holdings.length === 0 ? <EmptyRow>No open paper holdings recorded.</EmptyRow> : (
           <div className="overflow-x-auto"><table className="w-full text-xs">
             <thead className="text-slate-400 text-left border-b border-slate-800"><tr>{['Strategy', 'Symbol', 'Quantity', 'Entry date', 'Entry price', 'Stop', 'Unrealized P&L'].map(n => <th className="px-3 py-2 whitespace-nowrap" key={n}>{n}</th>)}</tr></thead>
             <tbody>{holdings.map((h, i) => (
-              <tr key={`${h.strategy_id}-${h.symbol}-${i}`} className="border-b border-slate-800/60 text-slate-300">
-                <td className="px-3 py-2 text-indigo-300">{h.strategy_id}</td><td className="px-3 py-2 text-white">{h.symbol}{h.is_stale_data && <span className="text-amber-400 ml-1">Stale</span>}</td>
+              <tr key={h.id ?? `${h.strategy_id}-${h.symbol}-${i}`}
+                onClick={h.id != null ? () => openHolding(h) : undefined}
+                className={`border-b border-slate-800/60 text-slate-300 ${h.id != null ? 'cursor-pointer hover:bg-slate-800/50' : ''}`}>
+                <td className="px-3 py-2 text-indigo-300">{h.strategy_id}</td><td className="px-3 py-2 text-white">{h.id != null
+                  ? <ChartAction symbol={h.symbol} description={`View holding chart for ${h.symbol}, ${h.strategy_id}`} onClick={() => openHolding(h)} />
+                  : <>{h.symbol}<span className="block text-[10px] text-slate-500">Chart identity unavailable</span></>}{h.is_stale_data && <span className="text-amber-400 ml-1">Stale</span>}</td>
                 <td className="px-3 py-2">{h.qty}</td><td className="px-3 py-2 whitespace-nowrap">{h.entry_date}</td>
                 <td className="px-3 py-2">{currency(h.entry_price)}</td><td className="px-3 py-2">{currency(h.stop_price)}</td><td className={`px-3 py-2 ${tone(h.unrealized_pnl)}`}>{currency(h.unrealized_pnl)}</td>
               </tr>
@@ -266,19 +313,25 @@ function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<
       </section>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
-        <h2 className="text-sm text-white font-semibold px-4 py-3 border-b border-slate-800">Recent paper trades</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
+          <h2 className="text-sm text-white font-semibold">Recent paper trades</h2>
+          <span className="text-[11px] text-slate-400">Select a trade for observed fills, risk levels and recorded exits.</span>
+        </div>
         {trades.length === 0 ? <EmptyRow>No paper fills recorded.</EmptyRow> : (
           <div className="overflow-x-auto"><table className="w-full text-xs">
             <thead className="text-slate-400 text-left border-b border-slate-800"><tr>{['Date', 'Strategy', 'Symbol', 'Side', 'Quantity', 'Simulated fill', 'Net P&L', 'Exit reason'].map(n => <th className="px-3 py-2 whitespace-nowrap" key={n}>{n}</th>)}</tr></thead>
             <tbody>{trades.map(t => (
-              <tr key={t.id} className="border-b border-slate-800/60 text-slate-300">
-                <td className="px-3 py-2 whitespace-nowrap">{t.exec_date}</td><td className="px-3 py-2 text-indigo-300">{t.strategy_id}</td><td className="px-3 py-2 text-white">{t.symbol}</td><td className="px-3 py-2">{t.side}</td><td className="px-3 py-2">{t.qty}</td>
+              <tr key={t.id} onClick={t.id != null ? () => openTrade(t) : undefined} className={`border-b border-slate-800/60 text-slate-300 ${t.id != null ? 'cursor-pointer hover:bg-slate-800/50' : ''}`}>
+                <td className="px-3 py-2 whitespace-nowrap">{t.exec_date}</td><td className="px-3 py-2 text-indigo-300">{t.strategy_id}</td><td className="px-3 py-2 text-white">{t.id != null
+                  ? <ChartAction symbol={t.symbol} description={`View ${t.side} paper trade chart for ${t.symbol}, ${t.strategy_id}, ${t.exec_date}`} onClick={() => openTrade(t)} />
+                  : <>{t.symbol}<span className="block text-[10px] text-slate-500">Chart identity unavailable</span></>}</td><td className="px-3 py-2">{t.side}</td><td className="px-3 py-2">{t.qty}</td>
                 <td className="px-3 py-2">{currency(t.fill_price)}</td><td className={`px-3 py-2 ${tone(t.net_pnl)}`}>{currency(t.net_pnl)}</td><td className="px-3 py-2">{t.exit_reason || '—'}</td>
               </tr>
             ))}</tbody>
           </table></div>
         )}
       </section>
+      {chart && <ChartModal isOpen onClose={() => setChart(null)} symbol={chart.symbol} market="IN" tradeContext={chart.context} />}
     </div>
   );
 }
@@ -356,7 +409,7 @@ export const PaperTradingPage: React.FC = () => {
               </select>
             </label>
           )}
-          {detail ? <StudyDashboard detail={detail} names={names} /> : !error && <div className="rounded-xl border border-slate-800 bg-slate-900/60 py-10 px-4 text-center text-slate-400"><FlaskConical className="w-8 h-8 mx-auto mb-2 text-slate-600" /><h2 className="font-medium text-slate-200">No active {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} study found</h2><p className="text-sm mt-1">Create a study through the Swing Strategy Lab. No paper account or performance records have been invented.</p></div>}
+          {detail ? <StudyDashboard key={detail.study.id} detail={detail} names={names} /> : !error && <div className="rounded-xl border border-slate-800 bg-slate-900/60 py-10 px-4 text-center text-slate-400"><FlaskConical className="w-8 h-8 mx-auto mb-2 text-slate-600" /><h2 className="font-medium text-slate-200">No active {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} study found</h2><p className="text-sm mt-1">Create a study through the Swing Strategy Lab. No paper account or performance records have been invented.</p></div>}
         </>
       )}
     </div>

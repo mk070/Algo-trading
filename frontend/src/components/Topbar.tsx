@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { RegimeResult } from '../types';
+import { finiteQuoteNumber } from './Sidebar';
 
 export interface WorkspaceTab {
   id: string;
@@ -54,6 +55,9 @@ export const Topbar: React.FC<TopbarProps> = ({
 }) => {
   const navigate = useNavigate();
   const location = useLocation();
+
+  const selectedRegime = regime?.market === currentMarket ? regime : null;
+  const close = finiteQuoteNumber(selectedRegime?.last_close, true);
 
   const getRegimeColor = (status?: string) => {
     switch (status) {
@@ -166,24 +170,17 @@ export const Topbar: React.FC<TopbarProps> = ({
           </button>
         </div>
 
-        {/* Regime Chip */}
-        {regime && (
-          <div
-            className={`hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg text-xs font-semibold border ${getRegimeColor(
-              regime.status
-            )}`}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
-            <span>
-              {currentMarket} {regime.status}
-            </span>
-            <span className="hidden xl:inline text-[11px] font-mono text-slate-400 border-l border-slate-700/60 pl-2">
-              {regime.index_symbol
-                ? `${regime.index_symbol.replace('^', '')}: ${Number(regime.last_close || 0).toLocaleString('en-US', { maximumFractionDigits: 0 })}`
-                : (currentMarket === 'IN' ? 'NIFTY: 24,180' : 'S&P: 5,860')}
-            </span>
-          </div>
-        )}
+        {/* Regime Chip: last daily close, never an invented real-time index value. */}
+        <div data-testid="topbar-regime" title={selectedRegime?.detail || 'Regime unavailable for the selected market'}
+          className={`hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg text-xs font-semibold border ${getRegimeColor(selectedRegime?.status)}`}>
+          <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
+          <span>{currentMarket} {selectedRegime?.status || 'UNKNOWN'}</span>
+          <span className="hidden xl:inline text-[11px] font-mono text-slate-400 border-l border-slate-700/60 pl-2">
+            {selectedRegime?.index_symbol && close !== null
+              ? `${selectedRegime.index_symbol.replace('^', '')} last close: ${close.toLocaleString(currentMarket === 'IN' ? 'en-IN' : 'en-US', { maximumFractionDigits: 2 })}`
+              : 'Index close unavailable'}
+          </span>
+        </div>
 
         {/* Custom Price Alerts Trigger */}
         {onOpenCustomAlerts && (

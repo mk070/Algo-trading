@@ -1,21 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Layers, Loader2, Maximize2, Minimize2, X, Zap } from 'lucide-react';
 import { CandleChart } from './CandleChart';
 import { TradingViewRealtimeChart } from './TradingViewRealtimeChart';
 import { tradingViewChartUrl } from '../utils/tradingView';
-import { API_BASE, fetchJson } from '../api/client';
+import { API_BASE, fetchJson, BarsHistory, CandleBar } from '../api/client';
+import { TradeMarker, TradePosition, TradeSegment, marketPrice } from './chartTradeOverlay';
 
-/** Trade context for showing chart in trade-card mode. */
-export interface TradeChartContext {
-  tradeId: number;
-  tradeType: 'paper' | 'backtest';
+/** Identifies an actual recorded trade, not a generic stock or synthetic position. */
+export interface TradeChartContext extends TradePosition {
+  tradeId: number | string;
+  tradeType: 'paper' | 'backtest' | 'holding' | 'fno';
+  chartPath?: string;
   signal_date?: string | null;
-  entry_date?: string | null;
-  entry_price?: number | null;
-  exit_date?: string | null;
-  stop_price?: number | null;
-  planned_exit_date?: string | null;
   reason_text?: string | null;
+}
+
+interface TradeChartResponse {
+  symbol?: string;
+  bars: CandleBar[];
+  markers?: TradeMarker[];
+  segments?: TradeSegment[];
+  trade_info?: TradePosition & { signal_date?: string | null; reason_text?: string | null; exit_reason?: string | null; status?: string | null; [key: string]: unknown };
+  history?: (BarsHistory & { message?: string | null }) | null;
+  provider?: string | null;
+  timeframe?: string | null;
+  status?: string | null;
+  message?: string | null;
 }
 
 interface ChartModalProps {
@@ -26,227 +36,155 @@ interface ChartModalProps {
   trigger?: number;
   stop?: number;
   target?: number;
-  /** When set, the chart shows trade-card mode with markers instead of live strategy overlay. */
   tradeContext?: TradeChartContext;
 }
 
-export const ChartModal: React.FC<ChartModalProps> = ({
-  isOpen,
-  onClose,
-  symbol,
-  market,
-  trigger,
-  stop,
-  target,
-  tradeContext,
-}) => {
+function resolveChartPath(context?: TradeChartContext): string | null {
+  if (!context) return null;
+  const path = context.chartPath || (context.tradeType === 'fno'
+    ? `/fno/events/${encodeURIComponent(String(context.tradeId))}/chart`
+    : `/lab/trade/${context.tradeType}/${encodeURIComponent(String(context.tradeId))}/chart`);
+  if (!/^\/(lab|fno)\//.test(path) || path.includes('..')) return null;
+  return path;
+}
+
+function chartUrl(path: string, fno: boolean, before?: string): string {
+  const url = new URL(API_BASE + path, window.location.origin);
+  if (!fno) {
+    url.searchParams.set('before', '600');
+    url.searchParams.set('after', '10');
+    if (before) url.searchParams.set('history_before', before);
+  }
+  return url.toString();
+}
+
+function signedDate(value: unknown): string {
+  if (typeof value !== 'string' || !value) return 'Not recorded';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Not recorded';
+  return new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'medium', hour12: false }).format(date) + ' IST';
+}
+
+const priceLabel = (value: unknown, market: 'IN' | 'US') => marketPrice(value)
+  ? (market === 'IN' ? '₹' : '$') + value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  : 'Not recorded';
+
+export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol, market, trigger, stop, target, tradeContext }) => {
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [chartMode, setChartMode] = useState<'STRATEGY' | 'TRADINGVIEW'>('STRATEGY');
-  const [tradeChartData, setTradeChartData] = useState<any>(null);
-  const [tradeChartLoading, setTradeChartLoading] = useState(false);
-  const [tradeChartError, setTradeChartError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ path: string; data: TradeChartResponse } | null>(null);
+  const [error, setError] = useState<{ path: string; message: string } | null>(null);
+  const [retry, setRetry] = useState(0);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const path = resolveChartPath(tradeContext);
+  const fno = tradeContext?.tradeType === 'fno';
+  const tradeData = loaded?.path === path ? loaded.data : null;
+  const tradeError = error?.path === path ? error.message : null;
+  const isTrade = !!tradeContext;
+  const history = useMemo(() => tradeData?.history
+    ? { ...tradeData.history, note: tradeData.history.note || tradeData.history.message } : null, [tradeData?.history]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-  // Escape key listener for modal accessibility
   useEffect(() => {
     if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
+    closeRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onCloseRef.current(); };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
-  // Fetch trade chart data when in trade-card mode
   useEffect(() => {
-    if (!isOpen || !tradeContext) return;
-    setTradeChartLoading(true);
-    setTradeChartError(null);
-    fetchJson(
-      `${API_BASE}/lab/trade/${tradeContext.tradeType}/${tradeContext.tradeId}/chart?before=60&after=10`
-    )
+    if (!isOpen || !path || !isTrade) return;
+    const controller = new AbortController();
+    setLoaded(null);
+    setError(null);
+    fetchJson<TradeChartResponse>(chartUrl(path, fno), { signal: controller.signal })
       .then(data => {
-        setTradeChartData(data);
-        setTradeChartLoading(false);
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(data.bars)) throw new Error('The chart service did not return verified candles.');
+        setLoaded({ path, data });
       })
-      .catch(e => {
-        setTradeChartError(e.message || 'Failed to load chart');
-        setTradeChartLoading(false);
-      });
-  }, [isOpen, tradeContext?.tradeId, tradeContext?.tradeType]);
+      .catch(err => { if (!controller.signal.aborted) setError({ path, message: err.message || 'Failed to load trade chart' }); });
+    return () => controller.abort();
+  }, [isOpen, path, fno, isTrade, retry]);
+
+  const loadHistory = useCallback(async (before: string, signal: AbortSignal) => {
+    if (!path || fno) throw new Error('Older candles cannot be requested for this contract.');
+    return fetchJson<TradeChartResponse>(chartUrl(path, false, before), { signal });
+  }, [path, fno]);
 
   if (!isOpen || !symbol) return null;
-
-  const isTradeMode = !!tradeContext;
+  // Nulls in a returned record are authoritative; never manufacture target/entry
+  // from a close, current quote or another strategy's overlay.
+  const info = tradeData ? tradeData.trade_info || {} : tradeContext;
+  const hasBars = !!tradeData?.bars?.length;
+  const actualSymbol = tradeData?.symbol || symbol;
+  const heading = isTrade ? 'TRADE VIEW' : 'MARKET CHART';
+  const fields = info ? [
+    { label: 'Signal', value: signedDate(info.signal_date), tone: 'text-violet-300' },
+    { label: 'Entry', value: signedDate(info.entry_date), price: priceLabel(info.entry_price, market), tone: 'text-emerald-300' },
+    { label: 'Saved stop', value: priceLabel(info.stop_price, market), tone: 'text-rose-300' },
+    { label: 'Saved target', value: marketPrice(info.target_price) ? priceLabel(info.target_price, market) : 'No price target recorded', tone: 'text-cyan-300' },
+    { label: 'Planned exit time', value: signedDate(info.planned_exit_date), tone: 'text-amber-300' },
+    { label: 'Exit', value: signedDate(info.exit_date), price: priceLabel(info.exit_price, market), tone: 'text-blue-300' },
+  ] : [];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-2 md:p-4 bg-slate-950/85 backdrop-blur-sm animate-fadeIn"
-      onClick={onClose}
-    >
-      <div
-        className={`w-full ${
-          isFullScreen
-            ? 'h-full sm:h-[96vh] sm:max-w-[98vw] sm:rounded-2xl'
-            : 'h-full sm:h-[88vh] sm:max-h-[92vh] sm:max-w-6xl sm:rounded-2xl'
-        } bg-slate-900 border-0 sm:border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col transition-all duration-200`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Modal Top Bar */}
-        <div className="flex items-center justify-between px-3 sm:px-5 py-2 sm:py-2.5 border-b border-slate-800 bg-slate-900/90 gap-2 shrink-0">
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-indigo-950 border border-indigo-800 flex items-center justify-center text-indigo-400 shrink-0">
-              <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-2 md:p-4 bg-slate-950/85 backdrop-blur-sm" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={`${heading}: ${actualSymbol}`}
+        className={`w-full ${isFullScreen ? 'h-full sm:h-[96vh] sm:max-w-[98vw]' : 'h-full sm:h-[90vh] sm:max-w-[92vw]'} sm:rounded-2xl bg-slate-900 border-0 sm:border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col`}
+        onClick={e => e.stopPropagation()}>
+        <div className="flex flex-wrap items-center justify-between px-3 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900 gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-indigo-950 border border-indigo-800 flex items-center justify-center text-indigo-400 shrink-0"><BarChart3 className="w-4 h-4"/></div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <h3 className="font-bold text-white text-xs sm:text-sm font-mono truncate">{symbol}</h3>
-                <span className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700 shrink-0">
-                  {market === 'IN' ? 'NSE' : 'NASDAQ/NYSE'}
-                </span>
-                {isTradeMode && (
-                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-900/50 text-indigo-300 border border-indigo-800 shrink-0">
-                    TRADE VIEW
-                  </span>
-                )}
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-bold text-white text-sm font-mono break-words">{actualSymbol}</h3>
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300">{fno ? 'NSE F&O • recorded contract' : market === 'IN' ? 'NSE' : 'US'}</span>
+                {isTrade && <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-900/50 text-indigo-300">{heading}</span>}
               </div>
-              {isTradeMode && tradeContext.reason_text && (
-                <p className="text-[10px] text-slate-400 mt-0.5 truncate max-w-xs">{tradeContext.reason_text}</p>
-              )}
+              {info?.reason_text && <p className="text-[11px] text-slate-400 mt-0.5 break-words">{info.reason_text}</p>}
             </div>
           </div>
 
-          {/* Mode Switcher — only show in non-trade mode */}
-          {!isTradeMode && (
-            <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px] sm:text-xs font-semibold shrink-0">
-              <button
-                onClick={() => setChartMode('STRATEGY')}
-                className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-md transition-all ${
-                  chartMode === 'STRATEGY'
-                    ? 'bg-indigo-600 text-white shadow font-bold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Layers className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-cyan-300 shrink-0" />
-                <span className="hidden xs:inline sm:inline">Strategy</span>
-                <span className="inline xs:hidden">Strat</span>
-              </button>
-              <button
-                onClick={() => setChartMode('TRADINGVIEW')}
-                className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-md transition-all ${
-                  chartMode === 'TRADINGVIEW'
-                    ? 'bg-indigo-600 text-white shadow font-bold'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-                title="Official 0-latency live streaming TradingView chart"
-              >
-                <Zap className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />
-                <span className="hidden xs:inline sm:inline">TradingView Live</span>
-                <span className="inline xs:hidden">TV Live</span>
-              </button>
-            </div>
-          )}
+          {!isTrade && <div className="flex items-center bg-slate-950 rounded-lg border border-slate-800 p-0.5 text-xs">
+            <button type="button" onClick={() => setChartMode('STRATEGY')} className={`px-3 py-1 rounded ${chartMode === 'STRATEGY' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}><Layers className="inline w-3 h-3 mr-1"/>Market history</button>
+            <button type="button" onClick={() => setChartMode('TRADINGVIEW')} className={`px-3 py-1 rounded ${chartMode === 'TRADINGVIEW' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}><Zap className="inline w-3 h-3 mr-1"/>External TV reference</button>
+          </div>}
 
-          <div className="flex items-center gap-1 shrink-0">
-            <a
-              href={tradingViewChartUrl(symbol, market)}
-              target="_blank"
-              rel="noreferrer"
-              className="flex min-h-[32px] items-center gap-1 rounded-lg border border-slate-700 px-2 text-[10px] text-slate-300 hover:bg-slate-800"
-              title="Open symbol on TradingView"
-            >
-              Open in TradingView <Zap className="h-3 w-3" />
-            </a>
-            <button
-              onClick={() => setIsFullScreen(!isFullScreen)}
-              className="p-1 sm:p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors hidden sm:flex items-center justify-center"
-              title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
-            >
-              {isFullScreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
-            <button
-              onClick={onClose}
-              className="p-1 sm:p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex items-center justify-center min-w-[32px] min-h-[32px]"
-              title="Close (Esc)"
-            >
-              <X className="w-5 h-5" />
-            </button>
+          <div className="flex items-center gap-1">
+            {!isTrade && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noreferrer" className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Open in TradingView</a>}
+            <button type="button" onClick={() => setIsFullScreen(!isFullScreen)} className="p-1.5 rounded-lg text-slate-300 hover:bg-slate-800" title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}>{isFullScreen ? <Minimize2 className="w-4 h-4"/> : <Maximize2 className="w-4 h-4"/>}</button>
+            <button ref={closeRef} type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-300 hover:bg-slate-800" title="Close (Esc)"><X className="w-5 h-5"/></button>
           </div>
         </div>
-
-        {/* Trade info legend (trade mode) */}
-        {isTradeMode && tradeContext && (
-          <div className="flex flex-wrap gap-4 px-4 py-2 bg-slate-950/60 border-b border-slate-800 text-xs">
-            {tradeContext.signal_date && (
-              <div>
-                <span className="text-slate-500">Signal: </span>
-                <span className="text-purple-300 font-mono">{tradeContext.signal_date}</span>
-              </div>
-            )}
-            {tradeContext.entry_date && (
-              <div>
-                <span className="text-slate-500">Entry: </span>
-                <span className="text-emerald-300 font-mono">{tradeContext.entry_date}</span>
-                {tradeContext.entry_price && (
-                  <span className="text-emerald-400 font-mono ml-1">@ ₹{tradeContext.entry_price.toFixed(2)}</span>
-                )}
-              </div>
-            )}
-            {tradeContext.stop_price && (
-              <div>
-                <span className="text-slate-500">Stop: </span>
-                <span className="text-red-300 font-mono">₹{tradeContext.stop_price.toFixed(2)}</span>
-              </div>
-            )}
-            {tradeContext.planned_exit_date && (
-              <div>
-                <span className="text-slate-500">Planned exit: </span>
-                <span className="text-amber-300 font-mono">{tradeContext.planned_exit_date}</span>
-              </div>
-            )}
-            {tradeContext.exit_date && (
-              <div>
-                <span className="text-slate-500">Exited: </span>
-                <span className="text-blue-300 font-mono">{tradeContext.exit_date}</span>
-              </div>
-            )}
+        {isTrade && <div className="px-3 sm:px-5 py-2 bg-slate-950/80 border-b border-slate-800 shrink-0" data-testid="trade-recorded-details">
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">Recorded paper trade • simulated, not broker execution</div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+            {fields.map(field => <div key={field.label} className="rounded border border-slate-800 bg-slate-900/80 p-2">
+              <div className="text-[10px] text-slate-400">{field.label}</div>
+              <div className={`font-mono font-semibold ${field.tone}`}>{field.value}</div>
+              {field.price !== undefined && <div className={`font-mono ${field.tone}`}>{field.price}</div>}
+            </div>)}
           </div>
-        )}
-
-        {/* Modal Chart Body */}
-        <div className="p-1 sm:p-2 md:p-3 overflow-y-auto flex-1 bg-slate-950 min-h-0 flex flex-col">
-          {isTradeMode ? (
-            // Trade chart mode: show loading/error or CandleChart with preloaded bars
-            tradeChartLoading ? (
-              <div className="flex items-center justify-center h-full text-slate-500">
-                <Loader2 className="w-6 h-6 animate-spin mr-2" />
-                Loading trade chart…
-              </div>
-            ) : tradeChartError ? (
-              <div className="flex items-center justify-center h-full text-red-400 text-sm">
-                {tradeChartError}
-              </div>
-            ) : tradeChartData ? (
-              <CandleChart
-                symbol={symbol}
-                market={market}
-                bars={tradeChartData.bars}
-                fullHeight={isFullScreen}
-                tradeMarkers={tradeChartData.markers}
-                tradeSegments={tradeChartData.segments}
-              />
-            ) : null
-          ) : chartMode === 'TRADINGVIEW' ? (
-            <TradingViewRealtimeChart symbol={symbol} market={market} height="100%" />
-          ) : (
-            <CandleChart
-              symbol={symbol}
-              market={market}
-              trigger={trigger}
-              stop={stop}
-              target={target}
-              fullHeight={isFullScreen}
-            />
-          )}
+          <div className="mt-1 text-[11px] text-slate-400">{typeof tradeData?.trade_info?.exit_reason === 'string' ? `Exit reason: ${tradeData.trade_info.exit_reason}. ` : ''}Risk/reward shading uses only recorded levels. A planned session exit is not a price target.</div>
+          {history?.note && <div className="mt-1 text-[11px] text-amber-300">{history.note}</div>}
+        </div>}
+        <div className="p-1 sm:p-3 overflow-y-auto flex-1 bg-slate-950 min-h-0">
+          {isTrade ? (
+            !path ? <p role="alert" className="text-red-300 text-sm p-4">Invalid recorded trade identity.</p>
+            : tradeError ? <div role="alert" className="text-red-300 text-sm p-5"><p>{tradeError}</p><button type="button" onClick={() => setRetry(x => x + 1)} className="mt-3 rounded bg-slate-800 px-3 py-2">Retry chart</button></div>
+            : !tradeData ? <div className="flex items-center justify-center h-full text-slate-400"><Loader2 className="animate-spin w-5 h-5 mr-2"/>Loading trade chart.</div>
+            : !hasBars ? <div role="status" className="text-slate-300 text-center p-8"><p>No verified candles for this recorded trade.</p><p className="text-xs text-slate-400 mt-2">{history?.note || tradeData.message || 'The recorded details remain available; no proxy chart or fabricated bars are shown.'}</p></div>
+            : <CandleChart key={path} symbol={actualSymbol} market={market}
+                initialTimeframe={tradeData.timeframe || (fno ? '15m' : '1D')} bars={tradeData.bars}
+                auditMode history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
+                fullHeight={isFullScreen} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
+          ) : chartMode === 'TRADINGVIEW'
+            ? <TradingViewRealtimeChart symbol={symbol} market={market} height="100%"/>
+            : <CandleChart key={`${market}:${symbol}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} fullHeight={isFullScreen}/>}
         </div>
       </div>
     </div>

@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import json
 import logging
+import math
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -11,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.db import check_db_health, get_db
 from app.engine.indicators import add_all_indicators
+from app.engine.chart_history import load_chart_history, chart_timeframe
+from app.engine.calendars import is_market_open
 from app.engine.regime import evaluate_market_regime
 from app.engine.screener import screener_engine
 from app.engine.universe import universe_manager
@@ -182,191 +185,77 @@ def get_bars(
     tf: str = "1d",
     n: int = 600,
     market: str = "IN",
+    before: Optional[datetime.date] = None,
+    history_source: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
-    """Returns OHLCV bars + indicators (EMA20, EMA50, SMA50, SMA150, SMA200, RSI, ATR),
-    feed freshness metadata, and existing strategy overlays for TradingView interactive charts.
+    """Bounded actual OHLCV history; older daily/weekly pages pin their source.
+
+    Live quotes are separate metadata. No chart request invents or mutates a candle.
     """
     clean_sym = symbol.strip().upper()
     clean_mkt = market.strip().upper()
-    today = datetime.date.today()
     clean_tf = tf.lower().strip()
-    is_intraday = clean_tf in ("1m", "3m", "5m", "15m", "30m", "1h", "60m", "one_minute", "five_minute", "fifteen_minute", "15min")
+    # Stock charts accept exchange-qualified symbols, not arbitrary derivative
+    # instrument identifiers (F&O has its own exact-contract trade endpoint).
+    if not clean_sym or len(clean_sym) > 80 or "|" in clean_sym:
+        raise HTTPException(status_code=422, detail="Invalid stock chart symbol.")
+    if ((clean_mkt == "US" and (clean_sym.startswith(("NSE:", "BSE:")) or clean_sym.endswith((".NS", ".BO"))))
+            or (clean_mkt == "IN" and clean_sym.startswith(("NASDAQ:", "NYSE:", "AMEX:")))):
+        raise HTTPException(status_code=422, detail="Requested symbol and market do not match.")
+    try:
+        kind = chart_timeframe(clean_tf)
+        history_df, candle_data, history = load_chart_history(
+            provider_manager, symbol=clean_sym, market=clean_mkt, tf=clean_tf,
+            n=n, db=db, before=before, history_source=history_source,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
-    daily_df = None
-    candle_data = []
-
-    if is_intraday:
-        # Map clean_tf to provider interval standard
-        interval_map = {
-            "1m": "ONE_MINUTE", "one_minute": "ONE_MINUTE",
-            "3m": "THREE_MINUTE", "three_minute": "THREE_MINUTE",
-            "5m": "FIVE_MINUTE", "five_minute": "FIVE_MINUTE",
-            "15m": "FIFTEEN_MINUTE", "15min": "FIFTEEN_MINUTE", "fifteen_minute": "FIFTEEN_MINUTE",
-            "30m": "THIRTY_MINUTE", "thirty_minute": "THIRTY_MINUTE",
-            "1h": "ONE_HOUR", "60m": "ONE_HOUR", "one_hour": "ONE_HOUR",
+    daily_df = history_df if kind == "daily" else None
+    if before is not None:
+        # Loading older bars must not fetch live quotes, draw the latest signal,
+        # or touch the normal ingestion/quote-cache write paths.
+        return {
+            "symbol": clean_sym, "market": clean_mkt, "timeframe": clean_tf,
+            "provider": history["source"], "feed_status": "DELAYED",
+            "last_quote_time": None, "current_price": None,
+            "bars": candle_data, "strategy_overlay": None, "history": history,
         }
-        mapped_interval = interval_map.get(clean_tf, "FIFTEEN_MINUTE")
-        intraday_days = 10 if clean_tf in ("1m", "3m") else (45 if clean_tf in ("5m", "15m") else 90)
-        bars_dict = provider_manager.get_intraday_bars([clean_sym], interval=mapped_interval, days=intraday_days, market=clean_mkt)
-        df_intra = bars_dict.get(clean_sym)
-        if df_intra is not None and not df_intra.empty:
-            df_intra = df_intra.copy()
-            time_col = "timestamp" if "timestamp" in df_intra.columns else ("datetime" if "datetime" in df_intra.columns else df_intra.columns[0])
-            df_intra["timestamp"] = pd.to_datetime(df_intra[time_col])
-            df_intra = df_intra.sort_values("timestamp").reset_index(drop=True)
-            df_intra = add_all_indicators(df_intra)
-            recent_intra = df_intra.iloc[-min(len(df_intra), n):]
-            for _, r in recent_intra.iterrows():
-                ts_val = int(pd.to_datetime(r["timestamp"]).timestamp())
-                candle_data.append({
-                    "time": ts_val,
-                    "open": round(float(r["open"]), 2),
-                    "high": round(float(r["high"]), 2),
-                    "low": round(float(r["low"]), 2),
-                    "close": round(float(r["close"]), 2),
-                    "volume": float(r["volume"]),
-                    "ema20": round(float(r["ema20"]), 2) if pd.notna(r.get("ema20")) else None,
-                    "ema50": round(float(r["ema50"]), 2) if pd.notna(r.get("ema50")) else None,
-                    "sma50": round(float(r["sma50"]), 2) if pd.notna(r.get("sma50")) else None,
-                    "sma150": round(float(r["sma150"]), 2) if pd.notna(r.get("sma150")) else None,
-                    "sma200": round(float(r["sma200"]), 2) if pd.notna(r.get("sma200")) else None,
-                    "rsi14": round(float(r["rsi14"]), 1) if pd.notna(r.get("rsi14")) else None,
-                    "atr14": round(float(r["atr14"]), 2) if pd.notna(r.get("atr14")) else None,
-                })
+    if not candle_data:
+        raise HTTPException(status_code=503,
+                            detail=f"Verified market history temporarily unavailable for {clean_sym} ({clean_tf}).")
 
-    if not is_intraday or not candle_data:
-        # Daily bars
-        start_date = today - datetime.timedelta(days=max(n * 2, 1460))
-        try:
-            bars = provider_manager.get_daily_bars([clean_sym], start_date, today, market=market, db=db)
-            daily_df = bars.get(clean_sym)
-        except Exception as bars_err:
-            logger.error(f"get_daily_bars crashed for {clean_sym}: {bars_err}")
-            daily_df = None
-        if daily_df is None or daily_df.empty:
-            raise HTTPException(
-                status_code=503,
-                detail=f"Market data temporarily unavailable for {clean_sym}. No data from any provider. Try again shortly."
-            )
-
-        daily_df = add_all_indicators(daily_df)
-        recent_daily = daily_df.iloc[-min(len(daily_df), n):]
-
-        candle_data = []
-        for _, r in recent_daily.iterrows():
-            d_val = r["date"]
-            time_str = d_val.isoformat() if hasattr(d_val, "isoformat") else str(d_val)
-            candle_data.append({
-                "time": time_str,
-                "open": round(float(r["open"]), 2),
-                "high": round(float(r["high"]), 2),
-                "low": round(float(r["low"]), 2),
-                "close": round(float(r["close"]), 2),
-                "volume": float(r["volume"]),
-                "ema20": round(float(r["ema20"]), 2) if pd.notna(r.get("ema20")) else None,
-                "ema50": round(float(r["ema50"]), 2) if pd.notna(r.get("ema50")) else None,
-                "sma50": round(float(r["sma50"]), 2) if pd.notna(r.get("sma50")) else None,
-                "sma150": round(float(r["sma150"]), 2) if pd.notna(r.get("sma150")) else None,
-                "sma200": round(float(r["sma200"]), 2) if pd.notna(r.get("sma200")) else None,
-                "rsi14": round(float(r["rsi14"]), 1) if pd.notna(r.get("rsi14")) else None,
-                "atr14": round(float(r["atr14"]), 2) if pd.notna(r.get("atr14")) else None,
-            })
-
-    # Live Quote & Feed Status evaluation
-    feed_status = "DELAYED"
-    provider_name = "angelone" if market == "IN" else "alpaca"
+    # Current quotes are shown separately from completed/partial provider
+    # candles. In particular, yesterday's stale quote cannot create a new
+    # current-session candle or overwrite a historical close.
+    feed_status = "DISCONNECTED"
+    provider_name = history["source"]
     last_quote_time = None
     lq = None
+    market_open = is_market_open(clean_mkt)
     try:
-        live_quotes = provider_manager.get_quotes([clean_sym], market=market, db=db)
-        lq = live_quotes.get(clean_sym)
-        if lq:
+        # No persistent cache write is required for this chart-only GET.
+        live_quotes = provider_manager.get_quotes([clean_sym], market=clean_mkt, db=None)
+        q = live_quotes.get(clean_sym)
+        if q and math.isfinite(q.price) and q.price > 0:
+            lq = q
             provider_name = lq.provider or provider_name
             if lq.exchange_ts:
                 last_quote_time = lq.exchange_ts.isoformat()
-
-            now_utc = datetime.datetime.now(datetime.timezone.utc)
-            q_time = lq.exchange_ts if lq.exchange_ts.tzinfo else lq.exchange_ts.replace(tzinfo=datetime.timezone.utc)
-            age_sec = (now_utc - q_time).total_seconds()
-
-            if lq.realtime and lq.freshness == QuoteFreshness.FRESH and age_sec <= 60.0:
-                feed_status = "LIVE"
-            elif lq.freshness == QuoteFreshness.STALE or age_sec > 300.0:
-                feed_status = "STALE"
-            elif lq.freshness == QuoteFreshness.DELAYED or not lq.realtime:
-                feed_status = "DELAYED"
-            else:
-                feed_status = "LIVE" if lq.realtime else "DELAYED"
-
-            # 0-Latency Live Quote Injection into latest daily or 15m candle
-            if lq.price > 0 and candle_data:
-                live_p = float(lq.price)
-                if is_intraday:
-                    current_ts = int(now_utc.timestamp())
-                    slot_sec = 60 if clean_tf in ('1m','1min') else (300 if clean_tf in ('5m','5min') else (900 if clean_tf in ('15m','15min') else (1800 if clean_tf in ('30m','30min') else 3600)))
-                    slot_ts = (current_ts // slot_sec) * slot_sec
-                    last_ts = candle_data[-1]["time"]
-                    if last_ts == slot_ts:
-                        candle_data[-1]["close"] = round(live_p, 2)
-                        candle_data[-1]["high"] = max(candle_data[-1]["high"], round(live_p, 2))
-                        candle_data[-1]["low"] = min(candle_data[-1]["low"], round(live_p, 2))
-                    elif current_ts - last_ts < 3600 * 8:
-                        candle_data.append({
-                            "time": slot_ts,
-                            "open": round(live_p, 2),
-                            "high": round(live_p, 2),
-                            "low": round(live_p, 2),
-                            "close": round(live_p, 2),
-                            "volume": float(getattr(lq, "day_volume", 0.0) or 0.0),
-                            "ema20": candle_data[-1].get("ema20"),
-                            "ema50": candle_data[-1].get("ema50"),
-                            "sma50": candle_data[-1].get("sma50"),
-                            "sma150": candle_data[-1].get("sma150"),
-                            "sma200": candle_data[-1].get("sma200"),
-                            "rsi14": candle_data[-1].get("rsi14"),
-                            "atr14": candle_data[-1].get("atr14"),
-                        })
-                    else:
-                        candle_data[-1]["close"] = round(live_p, 2)
-                        candle_data[-1]["high"] = max(candle_data[-1]["high"], round(live_p, 2))
-                        candle_data[-1]["low"] = min(candle_data[-1]["low"], round(live_p, 2))
+                now_utc = datetime.datetime.now(datetime.timezone.utc)
+                q_time = lq.exchange_ts if lq.exchange_ts.tzinfo else lq.exchange_ts.replace(tzinfo=datetime.timezone.utc)
+                age_sec = (now_utc - q_time).total_seconds()
+                if market_open and lq.realtime and lq.freshness == QuoteFreshness.FRESH and 0 <= age_sec <= 60:
+                    feed_status = "LIVE"
+                elif lq.freshness == QuoteFreshness.STALE or age_sec > 300 or age_sec < 0:
+                    feed_status = "STALE"
                 else:
-                    today_str = today.isoformat()
-                    if candle_data[-1]["time"] == today_str:
-                        candle_data[-1]["close"] = round(live_p, 2)
-                        candle_data[-1]["high"] = max(candle_data[-1]["high"], round(float(getattr(lq, "high", None) or live_p), 2))
-                        candle_data[-1]["low"] = min(candle_data[-1]["low"], round(float(getattr(lq, "low", None) or live_p), 2))
-                        if lq.day_volume > 0:
-                            candle_data[-1]["volume"] = float(lq.day_volume)
-                    else:
-                        open_val = float(getattr(lq, "open", None) or live_p)
-                        high_val = max(open_val, live_p, float(getattr(lq, "high", None) or live_p))
-                        low_val = min(open_val, live_p, float(getattr(lq, "low", None) or live_p))
-                        candle_data.append({
-                            "time": today_str,
-                            "open": round(open_val, 2),
-                            "high": round(high_val, 2),
-                            "low": round(low_val, 2),
-                            "close": round(live_p, 2),
-                            "volume": float(lq.day_volume or 0.0),
-                            "ema20": candle_data[-1]["ema20"],
-                            "ema50": candle_data[-1]["ema50"],
-                            "sma50": candle_data[-1]["sma50"],
-                            "sma150": candle_data[-1]["sma150"],
-                            "sma200": candle_data[-1]["sma200"],
-                            "rsi14": candle_data[-1]["rsi14"],
-                            "atr14": candle_data[-1]["atr14"],
-                        })
-    except Exception as e:
-        logger.warning(f"Could not inject live quote into chart for {clean_sym}: {e}")
-        feed_status = "DISCONNECTED"
+                    feed_status = "DELAYED"
+    except Exception as exc:
+        logger.warning("Chart quote unavailable for %s: %s", clean_sym, type(exc).__name__)
 
-    current_price = (
-        round(float(lq.price), 2)
-        if (lq and lq.price and lq.price > 0)
-        else (candle_data[-1]["close"] if candle_data else None)
-    )
+    current_price = round(float(lq.price), 2) if lq else candle_data[-1]["close"]
 
     # Strategy Output Overlay
     strategy_overlay = None
@@ -386,7 +275,7 @@ def get_bars(
                     pass
 
             vcp_base = None
-            if sig.setup == "VCP" and len(candle_data) >= 15:
+            if kind == "daily" and sig.setup == "VCP" and len(candle_data) >= 15:
                 base_bars = 20
                 for r_text in reasons:
                     if "consolidation of" in r_text:
@@ -411,10 +300,9 @@ def get_bars(
             try:
                 tt_df = daily_df
                 if tt_df is None or len(tt_df) < 50:
-                    start_date_tt = today - datetime.timedelta(days=400)
-                    tt_bars = provider_manager.get_daily_bars([clean_sym], start_date_tt, today, market=market, db=db)
-                    if clean_sym in tt_bars and len(tt_bars[clean_sym]) >= 50:
-                        tt_df = add_all_indicators(tt_bars[clean_sym])
+                    tt_df, _, _ = load_chart_history(
+                        provider_manager, symbol=clean_sym, market=clean_mkt, tf="1d", n=252, db=db,
+                    )
                 if tt_df is not None and len(tt_df) >= 50:
                     tt_res = screener_engine.evaluate_trend_template(clean_sym, tt_df)
                     trend_template = [
@@ -448,14 +336,16 @@ def get_bars(
 
     return {
         "symbol": clean_sym,
-        "market": market,
+        "market": clean_mkt,
         "timeframe": clean_tf,
         "provider": provider_name,
         "feed_status": feed_status,
+        "market_open": market_open,
         "last_quote_time": last_quote_time,
         "current_price": current_price,
         "bars": candle_data,
         "strategy_overlay": strategy_overlay,
+        "history": history,
     }
 
 
