@@ -12,6 +12,7 @@ const number = (v: number | null | undefined, digits = 2) => finite(v)
 const money = (v: number | null | undefined) => finite(v)
   ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(v) : '—';
 const label = (v: string | null | undefined) => (v || 'UNKNOWN').replace(/_/g, ' ');
+const providerName = (source: string | null | undefined) => source?.toLowerCase() === 'upstox' ? 'Upstox' : source?.toLowerCase() === 'angelone' || source?.toLowerCase() === 'angel_one' ? 'Angel One' : source || 'Not observed';
 const timestamp = (v: string | null | undefined) => {
   if (!v) return 'Not observed';
   const d = new Date(v);
@@ -200,9 +201,24 @@ export function FnoSignalsPage() {
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><Clock3 className="w-4 h-4 text-indigo-400" /> Market & data status</h2><StatusBadge status={data?.status || 'DATA_UNAVAILABLE'} /></div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <Metric name="Regular NSE session" value={label(data?.market_state || 'UNKNOWN')} hint={data?.session_date ? `${data.session_date} · IST` : 'Calendar not checked yet'} />
-        <Metric name="Recorded data source" value={data?.source || 'Not observed'} hint={data?.provider_configured === true ? 'Configured read-only provider available' : data?.provider_configured === false ? 'Provider not configured' : 'Configuration unknown'} />
+        <Metric name="Recorded option data source" value={providerName(data?.source)} hint={data?.provider_configured === true ? 'Primary option-chain and executable quote provider configured' : data?.provider_configured === false ? 'Primary provider not configured' : 'Configuration unknown'} />
         <Metric name="Last observed NIFTY" value={finite(data?.spot) ? number(data?.spot) : '—'} hint="Index reference, not an option premium" />
         <Metric name="Observation time" value={timestamp(data?.as_of)} hint={finite(quoteAge) && quoteAge >= 0 ? `${Math.floor(quoteAge)} seconds old at server check · not a streaming quote` : 'No verified timestamp'} />
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" data-testid="fno-provenance">
+        <div className="rounded-lg bg-slate-950/40 border border-slate-800 p-3">
+          <div className="text-[11px] text-slate-400 uppercase tracking-wider">NIFTY underlying candle source</div>
+          <div className="text-sm text-white font-semibold mt-1" data-testid="fno-candles-source">{providerName(data?.candles_source)}</div>
+          <p className="text-[11px] text-slate-500 mt-1">Observed source of the completed underlying candles. Executable option-chain prices remain the primary Upstox observation.</p>
+        </div>
+        <div className="rounded-lg bg-slate-950/40 border border-slate-800 p-3">
+          <div className="flex flex-wrap justify-between items-center gap-2"><span className="text-[11px] text-slate-400 uppercase tracking-wider">Angel One secondary check</span><StatusBadge status={data?.secondary?.status || 'NOT_OBSERVED'} /></div>
+          {data?.secondary?.reason && <p className="text-xs text-slate-300 mt-2 break-words">{data.secondary.reason}</p>}
+          {data?.secondary?.as_of && <p className="text-[11px] text-slate-500 mt-1">Diagnostic recorded: {timestamp(data.secondary.as_of)}</p>}
+          {data?.secondary?.historical_observation && <p className="text-[11px] text-amber-300 mt-1">Prior check only — not validation of the current quote.</p>}
+          {finite(data?.secondary?.compared_quotes) && data.secondary.compared_quotes > 0 && <p className="text-[11px] text-slate-400 mt-1">Compared {number(data.secondary.compared_quotes, 0)} contemporaneous quote(s){finite(data.secondary.max_mid_difference_pct) ? ` · max midpoint difference ${number(data.secondary.max_mid_difference_pct, 2)}%` : ''}.</p>}
+          <p className="text-[11px] text-slate-500 mt-1">Underlying cross-check / candle fallback only, never an option fill or independent signal source. An unavailable secondary check does not itself mean the primary feed is disconnected.</p>
+        </div>
       </div>
       <div className="flex flex-wrap text-xs gap-x-5 gap-y-2 text-slate-400"><span>Paper evaluation: {data?.enabled === true ? 'enabled' : data?.enabled === false ? 'disabled' : 'unknown'}</span><span>Telegram signals: {data?.telegram_enabled === true ? (data?.telegram_configured === false ? 'enabled, bot not configured' : data?.alerts_enabled === false ? 'enabled, global alerts disabled' : 'enabled') : data?.telegram_enabled === false ? 'disabled' : 'unknown'}</span><span>Provider market state (last observation): {data?.provider_market_open === true ? 'open' : data?.provider_market_open === false ? 'closed' : 'unknown'}</span><span>Last evaluation: {label(data?.last_run_status)}</span></div>
       {data?.reason && <p className="text-xs text-amber-300 leading-relaxed">{data.reason}</p>}

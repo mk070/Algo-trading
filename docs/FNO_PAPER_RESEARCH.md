@@ -11,6 +11,17 @@ Premium is quoted per unit; a whole lot costs premium x current exchange lot siz
 Full-lot long CE/PE only; dynamic contract and lot size; near ATM and 7–21 days to expiry. Require real fresh timestamped bid/ask, depth, liquidity and acceptable spread, affordable worst-case premium + fee budget (initial INR 2,000), genuine observed next quote for a paper fill, conservative bid/ask/slippage/fees, no leverage. Predeclare time/exit controls, no fabricated close on unavailable data. No eligible contract or no signal is a valid result; stale/unavailable data is a distinct failure. No historical live-profit claim.
 
 ## Verified data feasibility
+Actual two-provider audit, Dec 14–24, 2026 (same active contracts, read-only):
+
+| 15-minute history | Upstox | Angel One |
+|---|---:|---:|
+| NIFTY index | 234 | 234 |
+| Active Jan 5 2027 near-ATM call | 223 | 171 |
+| Active Jan 5 2027 near-ATM put | 234 | 234 |
+| Active Jan 2027 NIFTY future | 234 | 234 |
+
+Both quote endpoints returned depth, volume, OI and timestamp fields. Upstox feed timestamp on Saturday was Dec 26 while last trade timestamp was Dec 24; neither represents a current executable order. Angel One login and NFO read-only data succeeded, while NFO trading entitlement was not confirmed in the account profile. No trading entitlement is needed for this private read-only paper research. Active candles are sufficient for the proposed technical indicators; fewer call candles reflect missing intervals/volume and must not be manufactured. Expired historical options remain unavailable in verified free access and cannot support full intraday historical profitability claims. [Angel One historical and market data](https://smartapi.angelone.in/docs/MarketData) and [Angel One expired data limitation](https://smartapi.angelone.in/smartapi/forum/topic/4012/release-note-free-historical-data-access-for-indices-nse-nfo-bse-bfo-mcx-and-cds-with-smartapi/16?lang=en-GB). [NSE daily contract-wise data](https://www.nseindia.com/all-reports-derivatives) can support EOD research but is not a substitute for prior intraday bid/ask history.
+
 On Dec 26, 2026, actual read-only Upstox GETs for option contracts, chain, full quote, NFO market status and 15-minute underlying history returned HTTP 200. Saturday NFO status was NORMAL_CLOSE, not a signal. Contract metadata observed NIFTY lot size 65 and tick INR 0.05; always read live metadata, never hardcode. Upstox's free analytics token supports private market research but expired F&O historical candles may require Plus. Never substitute fabricated historical option premium or bid/ask fills. Prospectively collect market-open paper observations and be explicit that historically untested options strategies are hypotheses.
 
 Evaluate actual coverage, accepted/rejected signal counts, whole-lot affordability, timestamp freshness, simulated net P&L after all fees, drawdown and uncertainty. Use honest no-trade days; keep changes frozen, separately version any comparator and do not promote on tiny samples. Free GitHub Actions/Render may be delayed and are **not** suitable for guaranteed latency-sensitive execution.

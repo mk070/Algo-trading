@@ -85,12 +85,27 @@ export interface FnoSettings {
   close_cutoff_ist?: string | null;
 }
 
+/** Optional corroboration of the NIFTY observation; never an option fill source. */
+export interface FnoSecondaryObservation {
+  source?: 'angelone' | null;
+  status?: 'DISABLED' | 'NOT_APPLICABLE' | 'PENDING' | 'UNAVAILABLE' | 'IDENTITY_MISMATCH' | 'STALE_DATA' | 'NOT_SIMULTANEOUS' | 'VERIFIED' | 'DIVERGENT_QUOTES' | null;
+  reason?: string | null;
+  as_of?: string | null;
+  identity_matches?: number | null;
+  fresh_quotes?: number | null;
+  compared_quotes?: number | null;
+  max_mid_difference_pct?: number | null;
+  historical_observation?: boolean;
+}
+
 export interface FnoStatus {
   status: string;
   reason?: string | null;
   last_run_status?: string | null;
   last_run_reason?: string | null;
   source?: string | null;
+  candles_source?: 'upstox' | 'angelone' | null;
+  secondary?: FnoSecondaryObservation | null;
   underlying?: string | null;
   spot?: number | null;
   as_of?: string | null;

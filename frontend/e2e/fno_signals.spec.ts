@@ -14,7 +14,8 @@ const contract = {
 };
 const observed = {
   ...empty, status: 'READY', market_state: 'OPEN', calendar_open: true, provider_market_open: true,
-  run_allowed: true, initialized: true, source: 'upstox', spot: 24990,
+  run_allowed: true, initialized: true, source: 'upstox', candles_source: 'upstox', spot: 24990,
+  secondary: { source: 'angelone', status: 'UNAVAILABLE', reason: 'Fixture secondary check unavailable', as_of: '2026-12-28T04:02:00Z' },
   as_of: '2026-12-28T04:02:00Z', snapshot_age_seconds: 7, session_date: '2026-12-28',
   accounts: [{ strategy_id: 'FIXTURE_BREAKOUT', strategy_name: 'Fixture breakout', initial_capital: 20000, cash: 18450, equity: 19950, realized_pnl: 0 }],
   candidates: [{ strategy_id: 'FIXTURE_BREAKOUT', status: 'SIGNAL', reason: 'Fixture completed-candle assessment', contract,
@@ -60,6 +61,10 @@ test('full lot premium and actual paper fills are clearly separated from estimat
   await page.goto('/fno-signals');
   const candidate = page.getByTestId('fno-candidate-FIXTURE_BREAKOUT');
   const account = page.getByTestId('fno-account-FIXTURE_BREAKOUT');
+  const provenance = page.getByTestId('fno-provenance');
+  await expect(page.getByTestId('fno-candles-source')).toHaveText('Upstox');
+  await expect(provenance.getByText('UNAVAILABLE', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('F&O market and provider status').getByText('READY', { exact: true })).toBeVisible();
   await expect(candidate.getByText('₹1,500.00', { exact: true })).toBeVisible();
   await expect(candidate.getByText('75 units', { exact: true }).first()).toBeVisible();
   await expect(candidate.getByText('₹1,580.00', { exact: true })).toBeVisible();
@@ -91,4 +96,27 @@ test('private F&O 401 unlocks through owner token without fetching real data', a
   await page.getByRole('button', { name: 'Unlock workspace' }).click();
   await expect(page.getByText('No paper account state initialized yet.', { exact: false })).toBeVisible();
   expect(authorized).toBeGreaterThan(0);
+});
+
+
+test('Angel One candle fallback and historical cross-check remain diagnostics only', async ({ page }) => {
+  let posts = 0;
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === 'POST') posts++;
+    if (url.pathname === '/api/fno/status') return route.fulfill({ json: { ...observed,
+      candles_source: 'angelone', secondary: { source: 'angelone', status: 'VERIFIED', reason: 'Fixture prior cross-check',
+        as_of: '2026-12-28T03:57:00Z', compared_quotes: 2, max_mid_difference_pct: 0.5, historical_observation: true },
+      candidates: [], recent_events: [], accounts: [], initialized: false } });
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/fno-signals');
+  const provenance = page.getByTestId('fno-provenance');
+  await expect(page.getByTestId('fno-candles-source')).toHaveText('Angel One');
+  await expect(page.getByLabel('F&O market and provider status').getByText('Upstox', { exact: true })).toBeVisible();
+  await expect(provenance.getByText('VERIFIED', { exact: true })).toBeVisible();
+  await expect(provenance.getByText('Prior check only', { exact: false })).toBeVisible();
+  await expect(provenance.getByText('Compared 2 contemporaneous quote(s)', { exact: false })).toBeVisible();
+  await expect(page.getByText('No recorded paper activity yet.', { exact: false })).toBeVisible();
+  expect(posts).toBe(0);
 });

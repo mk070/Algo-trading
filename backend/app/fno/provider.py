@@ -145,8 +145,9 @@ def _on_tick(price: float, tick: float) -> bool:
 class UpstoxFNOProvider:
     """Bounded, synchronous read-only snapshot provider for paper signals."""
 
-    def __init__(self, token: Optional[str] = None):
+    def __init__(self, token: Optional[str] = None, secondary=None):
         self._explicit_token = token
+        self.secondary = secondary
         self._snapshot_lock = threading.Lock()
         self._metadata_day: Optional[dt.date] = None
         self._metadata_cached_at = 0.0
@@ -363,7 +364,7 @@ class UpstoxFNOProvider:
                 "last_price": last, "quote_timestamp": ts.isoformat(), "volume": volume, "oi": oi,
                 "last_trade_timestamp": last_trade.isoformat() if last_trade else None}
 
-    def _candles(self, now: dt.datetime) -> tuple[dict[dt.datetime, dict], set[dt.datetime]]:
+    def _primary_candles(self, now: dt.datetime) -> tuple[dict[dt.datetime, dict], set[dt.datetime]]:
         today = now.astimezone(IST).date()
         history_end = get_last_completed_trading_session("IN", now)
         first = today - dt.timedelta(days=HISTORY_DAYS)
@@ -398,6 +399,34 @@ class UpstoxFNOProvider:
             # Missing (or partial) recent session bars cannot certify a fresh signal.
             raise StaleData("NIFTY_COMPLETED_CANDLES_MISSING")
         return available, set(expected)
+
+    def _candles(self, now: dt.datetime) -> tuple[dict[dt.datetime, dict], set[dt.datetime]]:
+        try:
+            bars, slots = self._primary_candles(now)
+            return {k: {**v, "source": "upstox"} for k, v in bars.items()}, slots
+        except DataUnavailable as primary_error:
+            if (self.secondary is None or not self.secondary.enabled or "RATE_LIMIT" in str(primary_error)
+                    or "WAITING_FOR_FIRST" in str(primary_error)):
+                raise
+            # One optional alternative for the entire underlying history only;
+            # never merge mixed-provider candles or replace option depth/spot.
+            today = now.astimezone(IST).date()
+            first = today - dt.timedelta(days=HISTORY_DAYS)
+            ordered = _expected_slots(first, today, now)
+            slots = set(ordered)
+            current_slots = {slot for slot in slots if slot.astimezone(IST).date() == today}
+            required = set(ordered[-MIN_WARMUP_BARS:]) | current_slots
+            if not current_slots or len(ordered) < MIN_WARMUP_BARS:
+                raise
+            try:
+                rows = self.secondary.underlying_candles(first, now)
+                bars = _normalized_candles(rows, slots)
+                if not required.issubset(bars):
+                    raise StaleData("ANGELONE_COMPLETED_CANDLES_MISSING")
+                return {k: {**v, "source": "angelone"} for k, v in bars.items()}, slots
+            except Exception:
+                # Keep the primary candle error rather than leaking SDK details.
+                raise primary_error from None
 
     def _held_only(self, status, reason, current_time, market_open, requested, calendar_open) -> dict:
         """If underlying data fails, allow fresh observed risk-exit books only."""
@@ -467,6 +496,7 @@ class UpstoxFNOProvider:
             as_of = current_time()
             today = as_of.astimezone(IST).date()
             available, expected = self._candles(as_of)
+            candles_source = next(iter(available.values()))["source"]
             metadata = self._contract_metadata(today)
             initial_quotes = self._quote_map([UNDERLYING_KEY])
             spot, _ = self._spot(initial_quotes.get(UNDERLYING_KEY), current_time())
@@ -526,11 +556,11 @@ class UpstoxFNOProvider:
                 # checks by callers, but no entry signal is eligible on this status.
                 return {**self._empty("STALE_DATA" if stale_quote else "DATA_UNAVAILABLE", "NO_FRESH_PAIRED_NEAR_ATM_QUOTES", as_of, is_open),
                         "spot": spot, "spot_timestamp": spot_ts.isoformat(),
-                        "completed_candles": [available[k] for k in sorted(available)], "contracts": contracts}
+                        "completed_candles": [available[k] for k in sorted(available)], "candles_source": candles_source, "contracts": contracts}
             return {"status": "READY", "reason": "NIFTY_COMPLETED_CANDLES_AND_OPTION_DEPTH_VERIFIED", "source": "upstox",
                     "market_open": True, "as_of": as_of.isoformat(), "underlying": "NIFTY",
                     "spot": spot, "spot_timestamp": spot_ts.isoformat(),
-                    "completed_candles": [available[k] for k in sorted(available)],
+                    "completed_candles": [available[k] for k in sorted(available)], "candles_source": candles_source,
                     "contracts": contracts, "missing_contract_keys": []}
         except StaleData as exc:
             return self._held_only("STALE_DATA", str(exc), current_time, is_open, requested, calendar_open)
@@ -546,12 +576,20 @@ class UpstoxFNOProvider:
     def _empty(status: str, reason: str, now: dt.datetime, market_open: bool, missing=()) -> dict:
         return {"status": status, "reason": reason, "source": "upstox", "market_open": market_open,
                 "as_of": now.astimezone(UTC).isoformat(), "underlying": "NIFTY", "spot": None,
-                "spot_timestamp": None, "completed_candles": [], "contracts": [],
+                "spot_timestamp": None, "completed_candles": [], "candles_source": None, "contracts": [],
                 "missing_contract_keys": sorted(missing)}
 
 
-fno_provider = UpstoxFNOProvider()
+from app.fno.secondary import AngelOneFNOSecondary
+
+angelone_secondary = AngelOneFNOSecondary()
+fno_provider = UpstoxFNOProvider(secondary=angelone_secondary)
 
 
 def get_snapshot(now=None, open_contract_keys=None, instrument_keys=None) -> dict:
-    return fno_provider.get_snapshot(now=now, open_contract_keys=open_contract_keys, instrument_keys=instrument_keys)
+    snapshot = fno_provider.get_snapshot(now=now, open_contract_keys=open_contract_keys, instrument_keys=instrument_keys)
+    try:
+        return {**snapshot, "secondary": angelone_secondary.diagnostic_for(snapshot)}
+    except Exception:
+        # Secondary diagnostics must not modify primary readiness or execution data.
+        return {**snapshot, "secondary": {"source": "angelone", "status": "UNAVAILABLE", "reason": "ANGELONE_DIAGNOSTIC_UNAVAILABLE"}}

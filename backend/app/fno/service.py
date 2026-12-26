@@ -13,6 +13,7 @@ import html
 import json
 import logging
 import math
+import re
 import time
 from threading import Lock
 from typing import Any, Optional
@@ -146,9 +147,39 @@ def _response(data: Optional[dict], events: list, now: dt.datetime, *, status: O
             "as_of": observation.get("as_of"), "last_run_at": observation.get("observed_at"),
             "market_open": observation.get("market_open"), "provider_market_open": observation.get("market_open"),
             "calendar_open": regular_market_open(now), "source": observation.get("source"),
+            "candles_source": observation.get("candles_source"), "secondary": observation.get("secondary"),
             "storage_available": storage_available, "underlying": "NIFTY", "spot": observation.get("spot"),
             "candidates": (data or {}).get("candidates", []), "accounts": accounts, "strategy_accounts": accounts,
             "events": events, "recent_events": events, "settings": _config(), "paper_only": True}
+
+
+def _snapshot_provenance(snapshot: dict) -> dict:
+    """Only bounded, non-sensitive market-source status may enter the ledger."""
+    candles_source = snapshot.get("candles_source") if isinstance(snapshot, dict) else None
+    candles_source = candles_source if candles_source in ("upstox", "angelone") else None
+    secondary = snapshot.get("secondary") if isinstance(snapshot, dict) else None
+    clean = None
+    allowed = {"DISABLED", "NOT_APPLICABLE", "PENDING", "UNAVAILABLE", "IDENTITY_MISMATCH",
+               "STALE_DATA", "NOT_SIMULTANEOUS", "VERIFIED", "DIVERGENT_QUOTES"}
+    if isinstance(secondary, dict) and secondary.get("source") == "angelone" and isinstance(secondary.get("status"), str) and secondary["status"] in allowed:
+        reason = secondary.get("reason")
+        # Fixed provider reason codes only, no arbitrary exception text or headers.
+        if not isinstance(reason, str) or not re.fullmatch(r"[A-Z0-9_]{1,100}", reason):
+            reason = "ANGELONE_DIAGNOSTIC_STATUS"
+        clean = {"source": "angelone", "status": secondary["status"], "reason": reason}
+        try:
+            stamp = dt.datetime.fromisoformat(str(secondary.get("as_of")))
+            if stamp.tzinfo is not None and stamp.utcoffset() is not None:
+                clean["as_of"] = stamp.astimezone(UTC).isoformat()
+        except (ValueError, TypeError):
+            pass
+        for field in ("identity_matches", "fresh_quotes", "compared_quotes"):
+            v = secondary.get(field)
+            clean[field] = v if type(v) is int and 0 <= v <= 22 else 0
+        value = secondary.get("max_mid_difference_pct")
+        clean["max_mid_difference_pct"] = value if type(value) in (int,float) and math.isfinite(value) and 0 <= value <= 10000 else None
+        clean["historical_observation"] = secondary.get("historical_observation") is True
+    return {"candles_source": candles_source, "secondary": clean}
 
 
 def get_paper_status(db: Session, now: Any = None) -> dict:
@@ -435,10 +466,17 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
                 elif acc["last_status"] == "REJECTED" and candidate["status"] == "SIGNAL":
                     candidate.update(status="REJECTED", reason=acc["last_reason"])
         state["last_observation"] = {k: verdict.get(k) for k in ("status", "reason", "as_of", "observed_at", "session_date", "spot", "source", "market_open")}
+        state["last_observation"].update(_snapshot_provenance(snapshot))
         state["candidates"] = verdict["candidates"]
         row.value_json = _json(state)
         row.updated_at = at
         db.commit()  # account/ledger/alerts atomically committed before any outbound delivery
+        try:
+            from app.fno.archive import archive_observation
+            archive_observation(db, snapshot, at)  # independent bounded sample; never affects paper fills
+        except Exception:
+            db.rollback()
+            logger.warning("F&O sampled archive unavailable")
         try:
             _deliver_committed_events(db, at)
         except Exception as e:
