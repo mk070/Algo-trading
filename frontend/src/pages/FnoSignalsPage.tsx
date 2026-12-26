@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle, ArrowRight, BookOpen, Clock3, FlaskConical, LineChart,
   Loader2, Play, RefreshCw, ShieldCheck, Wallet,
 } from 'lucide-react';
 import { apiClient } from '../api/client';
-import { FnoHistoricalReplay } from './FnoHistoricalReplay';
 import type { FnoAccount, FnoCandidate, FnoContract, FnoEvent, FnoStatus } from '../types/fno';
 
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -142,7 +142,6 @@ export function FnoSignalsPage() {
   const [runResult, setRunResult] = useState<FnoStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -188,7 +187,8 @@ export function FnoSignalsPage() {
       <div className="max-w-4xl"><div className="flex flex-wrap items-center gap-2"><LineChart className="w-6 h-6 text-indigo-400" /><h1 className="text-2xl font-bold text-white tracking-tight">F&O paper signals</h1><span className="rounded-md border border-amber-800/60 bg-amber-950/40 text-amber-300 px-2 py-1 text-[10px] font-bold uppercase">Experimental</span></div>
         <p className="mt-2 text-sm text-slate-400">Private NIFTY long-options research. Intraday only by default. Evidence is forward paper observation, not verified profitability or trading advice.</p>
       </div>
-      <div className="flex gap-2 items-center">
+      <div className="flex gap-2 items-center flex-wrap">
+        <Link to="/strategy-lab?market=fno" className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800">Manage strategies in Strategy Lab</Link>
         <button type="button" onClick={() => void load()} disabled={loading || running} className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh record</button>
         <button type="button" onClick={() => void run()} disabled={loading || running || !data?.run_allowed} className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40 flex items-center gap-1.5">{running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />} Evaluate paper signals</button>
       </div>
@@ -202,7 +202,7 @@ export function FnoSignalsPage() {
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3" aria-label="F&O market and provider status">
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><Clock3 className="w-4 h-4 text-indigo-400" /> Market & data status</h2><StatusBadge status={data?.status || (error ? 'API_UNAVAILABLE' : 'LOADING')} /></div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-        <Metric name="Regular NSE session" value={label(data?.market_state || 'UNKNOWN')} hint={data?.session_date ? `${data.session_date} · IST` : 'Calendar not checked yet'} />
+        <Metric name="Strategy session" value={label(data?.market_state || 'UNKNOWN')} hint={data?.session_date ? `${data.session_date} · IST` : 'Calendar not checked yet'} />
         <Metric name="Recorded option data source" value={providerName(data?.source)} hint={data?.provider_configured === true ? 'Primary option-chain and executable quote provider configured' : data?.provider_configured === false ? 'Primary provider not configured' : 'Configuration unknown'} />
         <Metric name="Last observed NIFTY" value={finite(data?.spot) ? number(data?.spot) : '—'} hint="Index reference, not an option premium" />
         <Metric name="Observation time" value={timestamp(data?.as_of)} hint={finite(quoteAge) && quoteAge >= 0 ? `${Math.floor(quoteAge)} seconds old at server check · not a streaming quote` : 'No verified timestamp'} />
@@ -225,13 +225,11 @@ export function FnoSignalsPage() {
       <div className="flex flex-wrap text-xs gap-x-5 gap-y-2 text-slate-400"><span>Paper evaluation: {data?.enabled === true ? 'enabled' : data?.enabled === false ? 'disabled' : 'unknown'}</span><span>Telegram signals: {data?.telegram_enabled === true ? (data?.telegram_configured === false ? 'enabled, bot not configured' : data?.alerts_enabled === false ? 'enabled, global alerts disabled' : 'enabled') : data?.telegram_enabled === false ? 'disabled' : 'unknown'}</span><span>Provider market state (last observation): {data?.provider_market_open === true ? 'open' : data?.provider_market_open === false ? 'closed' : 'unknown'}</span><span>Last evaluation: {label(data?.last_run_status)}</span></div>
       {data?.reason && <p className="text-xs text-amber-300 leading-relaxed">{data.reason}</p>}
       {data?.last_run_reason && data.last_run_reason !== data.reason && <p className="text-xs text-slate-400">Last recorded reason: {data.last_run_reason}</p>}
-      {!data?.calendar_open && <p className="text-xs text-slate-500">No automatic or manual evaluation requests outside verified regular NSE trading hours.</p>}
-      <p className="text-[11px] text-slate-500">Scheduled evaluations are 15-minute research checks during regular NSE weekdays. Free scheduler timing may be delayed or missed; this is not a real-time execution feed.</p>
+      {!data?.calendar_open && <p className="text-xs text-slate-500">No evaluation requests outside the verified 09:15–15:30 IST research window.</p>}
+      <p className="text-[11px] text-slate-500">Scheduled evaluations are 15-minute research checks during the 09:15–15:30 IST research window on NSE weekdays. Free scheduler timing may be delayed or missed; this is not a real-time execution feed.</p>
     </section>
 
     <section className="space-y-3"><div className="flex items-center gap-2"><Wallet className="w-4 h-4 text-indigo-400" /><h2 className="font-semibold text-sm text-white">Independent virtual accounts</h2></div>
-      <p className="text-xs text-slate-400">Add or pause reviewed F&O strategy templates below. New custom algorithms require a separately tested implementation.</p>
-      {accounts.map(a => <div key={a.strategy_id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 px-3 py-2"><span className="text-sm text-slate-200">{a.strategy_name || a.strategy_id}</span><button disabled={saving || running || !!a.open_position || !!a.pending_signal} onClick={async () => { setSaving(true); setError(null); try { await apiClient.setFnoStrategy(a.strategy_id, a.enabled === false); await load(); } catch (err) { setError(err instanceof Error ? err.message : 'Could not save strategy'); } finally { setSaving(false); } }} className="rounded-md px-3 py-1.5 bg-slate-800 text-xs text-white disabled:opacity-40">{a.enabled === false ? 'Add strategy' : 'Pause strategy'}</button></div>)}
       <p className="text-xs text-slate-400">Configured starting capital: {money(defaultCapital)} per experimental strategy. Separate balances, not pooled with swing trading or real money.</p>
       {accounts.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{accounts.map(account => <AccountCard key={account.strategy_id} account={account} defaultCapital={defaultCapital} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 text-center py-8 text-sm text-slate-500">No paper account state initialized yet. Actual cash and equity will appear only from saved observations.</div>}
     </section>
@@ -240,7 +238,6 @@ export function FnoSignalsPage() {
       {candidates.length ? <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{candidates.map((candidate, i) => <CandidateCard key={`${candidate.strategy_id}-${i}`} candidate={candidate} budget={budget} />)}</div> : <div className="rounded-lg border border-dashed border-slate-700 p-6 text-sm text-slate-400 flex items-start gap-3"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" /><div><b className="text-slate-200">{data?.status === 'NO_ELIGIBLE_CONTRACT' ? 'NO ELIGIBLE CONTRACT' : data?.status === 'MARKET_CLOSED' ? 'MARKET CLOSED' : 'No eligible recorded setup yet'}</b><p className="text-xs text-slate-500 mt-1">No candidate price, option lot or simulated trade is shown until verified data supports it.</p></div></div>}
     </section>
 
-    <FnoHistoricalReplay showLatest={data?.calendar_open === false} />
     <EventHistory events={events} />
 
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><h2 className="text-sm text-white font-semibold flex items-center gap-2"><BookOpen className="w-4 h-4 text-indigo-400" /> F&O basics</h2>

@@ -15,6 +15,7 @@ import logging
 import math
 import re
 import time
+import uuid
 from threading import Lock
 from typing import Any, Optional
 
@@ -26,6 +27,8 @@ from app.models import Alert, SettingKV
 from app.settings import settings
 from app.notify.telegram import telegram_notifier
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
+from app.fno.strategy_rules import (BASE_STRATEGIES, MAX_STRATEGIES, VARIANT_ID, default_parameters,
+                                    template_catalog, validate_name, validate_parameters)
 from app.fno.engine import (
     VERSION, STRATEGIES, IST, UTC, MAX_PREMIUM_RISK, ENTRY_CUTOFF, CLOSE_CUTOFF, MARKET_CLOSE, MAX_QUOTE_AGE_SECONDS,
     HOLD_MINUTES, PENDING_MINUTES, STOP_FRACTION, FEE_SOURCE, FEE_MODEL_DATE,
@@ -57,10 +60,13 @@ def _config() -> dict:
             "disclaimer": "Long-option research simulation only; no broker orders, no overnight execution, no profit claim."}
 
 
-def _account(sid: str, name: str, initialized: bool) -> dict:
+def _account(sid: str, name: str, initialized: bool, *, template: Optional[str] = None,
+             parameters: Optional[dict] = None, enabled: bool = True) -> dict:
     capital = VIRTUAL_CAPITAL_INR if initialized else None
+    template = template or BASE_STRATEGIES[sid][1]
+    params = default_parameters(template) if parameters is None else validate_parameters(template, parameters)
     return {"strategy_id": sid, "strategy_name": name, "initial_capital": VIRTUAL_CAPITAL_INR,
-            "enabled": True, "cash": capital, "equity": capital, "worst_case_equity": capital, "realized_pnl": 0.0 if initialized else None,
+            "template": template, "parameters": params, "revision": 1, "enabled": enabled, "cash": capital, "equity": capital, "worst_case_equity": capital, "realized_pnl": 0.0 if initialized else None,
             "open_position": None, "pending_signal": None, "last_status": "NO_SIGNAL" if initialized else "NOT_STARTED",
             "last_reason": "No candidate observed", "candidate_session": None}
 
@@ -85,9 +91,30 @@ def _state(row: Optional[SettingKV]) -> Optional[dict]:
     if row is None:
         return None
     data = _decode(row)
-    if data.get("version") != VERSION or set(data.get("accounts", {})) != set(STRATEGIES):
+    accounts = data.get("accounts")
+    if (data.get("version") != VERSION or not isinstance(accounts, dict)
+            or not set(STRATEGIES).issubset(accounts) or len(accounts) > MAX_STRATEGIES):
         raise ValueError("Unsupported F&O paper state version")
-    for account in data["accounts"].values():
+    for sid, account in accounts.items():
+        if not isinstance(account, dict) or account.get("strategy_id") != sid:
+            raise ValueError("Invalid F&O strategy identity")
+        if sid in BASE_STRATEGIES:
+            # Hydrate the pre-Lab state without changing its balance or history.
+            template = BASE_STRATEGIES[sid][1]
+            account.setdefault("template", template)
+            account.setdefault("parameters", default_parameters(template))
+            account.setdefault("revision", 1)
+            account.setdefault("enabled", True)
+            if account["template"] != template:
+                raise ValueError("Invalid base strategy template")
+        elif not VARIANT_ID.fullmatch(sid):
+            raise ValueError("Invalid variant identity")
+        if (type(account.get("revision")) is not int or account["revision"] < 1
+                or type(account.get("enabled")) is not bool):
+            raise ValueError("Invalid F&O strategy revision or state")
+        account["parameters"] = validate_parameters(account.get("template"), account.get("parameters"))
+        if validate_name(account.get("strategy_name")) != account["strategy_name"]:
+            raise ValueError("Invalid F&O strategy name")
         if account.get("initial_capital") != VIRTUAL_CAPITAL_INR or not math.isfinite(float(account["cash"])) or account["cash"] < 0:
             raise ValueError("Invalid F&O research capital state")
     return data
@@ -195,25 +222,104 @@ def get_paper_status(db: Session, now: Any = None) -> dict:
         return _response(None, [], at, status="DATA_UNAVAILABLE", reason="Paper state storage not ready; no account or trade created", storage_available=False)
 
 
-def configure_strategy(db: Session, sid: str, enabled: bool) -> dict:
-    """Select a reviewed strategy template; retain its account and history."""
-    if sid not in STRATEGIES:
-        raise KeyError(sid)
-    row, state = _locked_state(db)
-    account = state["accounts"][sid]
-    if not enabled and (account.get("open_position") or account.get("pending_signal")):
+class LabConflict(ValueError):
+    """A valid configuration action conflicts with current paper state."""
+
+
+def _strategy_view(account: dict) -> dict:
+    return {"strategy_id": account["strategy_id"], "name": account["strategy_name"],
+            "template": account["template"], "enabled": account["enabled"],
+            "parameters": dict(account["parameters"]), "revision": account["revision"],
+            "initial_capital": VIRTUAL_CAPITAL_INR, "has_open_position": bool(account.get("open_position")),
+            "has_pending_signal": bool(account.get("pending_signal"))}
+
+
+def _definitions(state: Optional[dict]) -> list[dict]:
+    accounts = state["accounts"] if state is not None else _initial_state()["accounts"]
+    # Preserve the established default strategy ordering, then stable variant IDs.
+    ids = [*STRATEGIES, *sorted(set(accounts) - set(STRATEGIES))]
+    return [_strategy_view(accounts[sid]) for sid in ids]
+
+
+def strategy_definitions(db: Session) -> list[dict]:
+    """Read saved rules (including paused variants), without initializing storage."""
+    return _definitions(_read_state(db))
+
+
+def list_lab_strategies(db: Session) -> dict:
+    return {"strategies": strategy_definitions(db), "templates": template_catalog(),
+            "max_strategies": MAX_STRATEGIES, "paper_only": True}
+
+
+def create_lab_strategy(db: Session, name: str, template: str, parameters: dict) -> dict:
+    name = validate_name(name)
+    params = validate_parameters(template, parameters)
+    try:
+        row, state = _locked_state(db)
+        if len(state["accounts"]) >= MAX_STRATEGIES:
+            raise LabConflict(f"Maximum {MAX_STRATEGIES} independent paper strategies.")
+        sid = "NIFTY_CUSTOM_" + uuid.uuid4().hex
+        account = _account(sid, name, True, template=template, parameters=params, enabled=False)
+        account.update(last_status="PAUSED", last_reason="New template variant; activate to observe paper signals")
+        state["accounts"][sid] = account
+        row.value_json = _json(state)
+        row.updated_at = aware_time()
+        db.commit()
+        return _strategy_view(account)
+    except Exception:
         db.rollback()
-        raise ValueError("Cannot pause a strategy while its simulated position or signal is open.")
-    account["enabled"] = enabled
-    if not enabled:
-        account.update(last_status="PAUSED", last_reason="Paused by owner; no new signals")
-        state["candidates"] = [c for c in state["candidates"] if c.get("strategy_id") != sid]
-    elif account.get("last_status") == "PAUSED":
-        account.update(last_status="NO_SIGNAL", last_reason="Enabled; awaiting next market observation")
-    row.value_json = _json(state)
-    row.updated_at = aware_time()
-    db.commit()
-    return {"strategy_id": sid, "enabled": enabled}
+        raise
+
+
+def update_lab_strategy(db: Session, sid: str, *, name: Optional[str] = None,
+                        parameters: Optional[dict] = None) -> dict:
+    if name is None and parameters is None:
+        raise ValueError("Supply a name and/or rule parameters.")
+    try:
+        row, state = _locked_state(db)
+        account = state["accounts"].get(sid)
+        if account is None:
+            raise KeyError(sid)
+        if account["enabled"] or account.get("open_position") or account.get("pending_signal"):
+            raise LabConflict("Pause the strategy and resolve any open position or pending signal before editing.")
+        new_name = account["strategy_name"] if name is None else validate_name(name)
+        new_params = account["parameters"] if parameters is None else validate_parameters(account["template"], parameters)
+        if new_name != account["strategy_name"] or new_params != account["parameters"]:
+            account.update(strategy_name=new_name, parameters=new_params, revision=account["revision"] + 1,
+                           last_status="PAUSED", last_reason="Configuration updated; activate to observe the new revision")
+            # Previous events/positions remain in their recorded revision and one candidate per day remains enforced.
+            state["candidates"] = [c for c in state["candidates"] if c.get("strategy_id") != sid]
+            row.value_json = _json(state)
+            row.updated_at = aware_time()
+        db.commit()
+        return _strategy_view(account)
+    except Exception:
+        db.rollback()
+        raise
+
+
+def configure_strategy(db: Session, sid: str, enabled: bool) -> dict:
+    """Activate/pause a reviewed rule without resetting virtual balance or history."""
+    try:
+        row, state = _locked_state(db)
+        account = state["accounts"].get(sid)
+        if account is None:
+            raise KeyError(sid)
+        if not enabled and (account.get("open_position") or account.get("pending_signal")):
+            raise LabConflict("Cannot pause a strategy while its simulated position or signal is open.")
+        account["enabled"] = enabled
+        if not enabled:
+            account.update(last_status="PAUSED", last_reason="Paused by owner; no new signals")
+            state["candidates"] = [c for c in state["candidates"] if c.get("strategy_id") != sid]
+        elif account.get("last_status") == "PAUSED":
+            account.update(last_status="NO_SIGNAL", last_reason="Enabled; awaiting next market observation")
+        row.value_json = _json(state)
+        row.updated_at = aware_time()
+        db.commit()
+        return {"strategy_id": sid, "enabled": enabled}
+    except Exception:
+        db.rollback()
+        raise
 
 
 def _event_id(strategy: str, kind: str, signal_key: str) -> str:
@@ -224,7 +330,7 @@ def _event_body(event: dict) -> str:
     contract = event.get("contract") or {}
     label = f"NIFTY {contract.get('strike', '')} {contract.get('option_type', '')} {contract.get('expiry', '')}".strip()
     lines = [f"<b>F&O PAPER RESEARCH ONLY: {html.escape(event['event_type'])}</b>",
-             html.escape(event["strategy_id"]), html.escape(label), html.escape(str(event.get("reason", "")))]
+             html.escape(str(event.get("strategy_name") or event["strategy_id"])), html.escape(label), html.escape(str(event.get("reason", "")))]
     if event.get("quantity") and event.get("price") is not None:
         lines.append(f"Simulated {int(event['quantity'])} option units at observed/adverse estimate INR {float(event['price']):.2f} per unit")
     if event.get("total_risk") is not None:
@@ -255,8 +361,10 @@ def _record_event(db: Session, event: dict) -> Optional[dict]:
 
 def _event(db: Session, account: dict, kind: str, key: str, now: dt.datetime, session: str, **details) -> Optional[dict]:
     event = {"event_id": _event_id(account["strategy_id"], kind, key), "event_type": kind,
-             "strategy_id": account["strategy_id"], "session_date": session, "observed_at": now.isoformat(),
-             "signal_key": key, **details}
+             "strategy_id": account["strategy_id"], "strategy_name": account["strategy_name"],
+             "strategy_revision": account.get("revision", 1), "strategy_template": account.get("template"),
+             "strategy_parameters": dict(account.get("parameters", {})),
+             "session_date": session, "observed_at": now.isoformat(), "signal_key": key, **details}
     return _record_event(db, event)
 
 
@@ -466,8 +574,9 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
             snapshot = get_snapshot(now=at, open_contract_keys=keys)
             # Quote timestamps may be later than the request start. Use the post-fetch observation clock.
             at = at + dt.timedelta(seconds=time.monotonic() - started) if now is not None else aware_time()
-        verdict = evaluate_snapshot(snapshot, at)
         row, state = _locked_state(db)
+        # Evaluate the configuration actually locked for this observation; no stale settings race.
+        verdict = evaluate_snapshot(snapshot, at, definitions=_definitions(state))
         for acc in state["accounts"].values():
             already_candidate = acc.get("candidate_session") == verdict.get("session_date")
             candidate = next((c for c in verdict["candidates"] if c["strategy_id"] == acc["strategy_id"]), None)
@@ -479,7 +588,7 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
                 acc.update(last_status="PAUSED", last_reason="Paused by owner; no new signals")
                 if candidate:
                     candidate.clear()
-                    candidate.update(strategy_id=acc["strategy_id"], strategy_name=acc["strategy_name"], status="PAUSED", reason=acc["last_reason"])
+                    candidate.update(strategy_id=acc["strategy_id"], strategy_name=acc["strategy_name"], strategy_revision=acc["revision"], status="PAUSED", reason=acc["last_reason"])
             elif verdict["status"] == "READY":
                 if candidate:
                     _new_candidate(db, acc, candidate, at)

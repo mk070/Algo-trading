@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
@@ -193,7 +193,21 @@ def run_paper(response: Response, db: Session = Depends(get_db)) -> Dict[str, An
 
 
 class StrategySelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+
+
+class StrategyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: StrictStr
+    template: StrictStr
+    parameters: dict[str, StrictInt]
+
+
+class StrategyPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Optional[StrictStr] = None
+    parameters: Optional[dict[str, StrictInt]] = None
 
 
 @router.put("/strategies/{strategy_id}")
@@ -208,8 +222,58 @@ def select_strategy(strategy_id: str, selection: StrategySelection, response: Re
         raise HTTPException(status_code=409, detail=str(exc))
 
 
+@router.get("/lab/strategies")
+def lab_strategies(response: Response, db: Session = Depends(get_db)):
+    _no_cache(response)
+    from app.fno.service import list_lab_strategies
+    try:
+        return list_lab_strategies(db)
+    except Exception:
+        db.rollback()
+        logger.warning("F&O Lab registry unavailable")
+        raise HTTPException(status_code=503, detail="F&O Lab strategy storage unavailable.")
+
+
+@router.post("/lab/strategies", status_code=201)
+def create_strategy(config: StrategyCreate, response: Response, db: Session = Depends(get_db)):
+    _no_cache(response)
+    from app.fno.service import create_lab_strategy, LabConflict
+    try:
+        return create_lab_strategy(db, config.name, config.template, config.parameters)
+    except LabConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.patch("/lab/strategies/{strategy_id}")
+def update_strategy(strategy_id: str, config: StrategyPatch, response: Response, db: Session = Depends(get_db)):
+    _no_cache(response)
+    from app.fno.service import update_lab_strategy, LabConflict
+    try:
+        return update_lab_strategy(db, strategy_id, name=config.name, parameters=config.parameters)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown F&O strategy.")
+    except LabConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
 @router.get("/history")
-def historical_strategy_replay(response: Response, day: Optional[dt.date] = None):
+def historical_strategy_replay(response: Response, day: Optional[dt.date] = None,
+                               strategy_id: Optional[str] = None, db: Session = Depends(get_db)):
     _no_cache(response)
     from app.fno.replay import historical_replay
-    return historical_replay(_now(), day)
+    from app.fno.service import strategy_definitions
+    try:
+        definitions = strategy_definitions(db)
+    except Exception:
+        db.rollback()
+        logger.warning("F&O Lab strategy storage unavailable for replay")
+        raise HTTPException(status_code=503, detail="F&O Lab strategy storage unavailable.")
+    if strategy_id is not None:
+        definitions = [d for d in definitions if d["strategy_id"] == strategy_id]
+        if not definitions:
+            raise HTTPException(status_code=404, detail="Unknown F&O strategy.")
+    return historical_replay(_now(), day, definitions=definitions)

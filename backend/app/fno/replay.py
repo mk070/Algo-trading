@@ -2,12 +2,14 @@
 import datetime as dt
 from urllib.parse import quote
 
-from app.fno.engine import IST, ENTRY_CUTOFF, STRATEGIES, _normalize_candles, _trend_breakout, _opening_breakout
+from app.fno.engine import IST, ENTRY_CUTOFF, _normalize_candles, evaluate_rule
+from app.fno.strategy_rules import default_definitions
 from app.fno.provider import UNDERLYING_KEY, _expected_slots, _normalized_candles, fno_provider, DataUnavailable
 from app.engine.calendars import get_expected_trading_days, get_last_completed_trading_session
 
 
-def historical_replay(now: dt.datetime, day: dt.date | None = None) -> dict:
+def historical_replay(now: dt.datetime, day: dt.date | None = None, definitions: list[dict] | None = None) -> dict:
+    definitions = default_definitions() if definitions is None else definitions
     latest = get_last_completed_trading_session("IN", now)
     day = day or latest
     base = {"session_date": day.isoformat(), "source": "upstox", "mode": "HISTORICAL_UNDERLYING_REPLAY",
@@ -29,7 +31,10 @@ def historical_replay(now: dt.datetime, day: dt.date | None = None) -> dict:
     current = sorted(k for k in slots if k.astimezone(IST).date() == day)
     if len(current) != 25 or not set(current).issubset(by_time):
         return {**base, "status": "DATA_UNAVAILABLE", "reason": "The requested session has incomplete verified candles."}
-    checks = {sid: {"strategy_id": sid, "name": name, "evaluations": []} for sid, name in STRATEGIES.items()}
+    checks = {d["strategy_id"]: {"strategy_id": d["strategy_id"], "name": d["name"],
+                               "template": d["template"], "revision": d["revision"],
+                               "parameters": dict(d["parameters"]), "enabled": d["enabled"],
+                               "evaluations": []} for d in definitions}
     for stamp in current:
         observed = stamp + dt.timedelta(minutes=15)
         if observed.astimezone(IST).time() >= ENTRY_CUTOFF:
@@ -37,7 +42,10 @@ def historical_replay(now: dt.datetime, day: dt.date | None = None) -> dict:
         candles, reason = _normalize_candles({"completed_candles": [v for t, v in sorted(by_time.items()) if t <= stamp]}, observed)
         if not candles:
             return {**base, "status": "DATA_UNAVAILABLE", "reason": reason}
-        for (sid, result), (direction, reason) in zip(checks.items(), (_trend_breakout(candles), _opening_breakout(candles, day))):
+        for definition in definitions:
+            # A paused strategy may be researched; replay never generates live paper events.
+            direction, reason = evaluate_rule(definition, candles, day)
+            result = checks[definition["strategy_id"]]
             result["evaluations"].append({"at": observed.isoformat(), "underlying_close": candles[-1]["close"], "direction": direction, "reason": reason})
     return {**base, "status": "READY", "reason": "Real historical NIFTY candles; technical triggers only, no historical bid/ask fills.",
             "candles": [by_time[t] for t in current], "strategies": list(checks.values())}

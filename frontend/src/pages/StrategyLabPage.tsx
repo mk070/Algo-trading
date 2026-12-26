@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { fetchJson, API_BASE } from '../api/client';
 import { TradeCardList } from '../components/TradeCardList';
-import { FnoSignalsPage } from './FnoSignalsPage';
+import { FnoStrategyLab } from './FnoStrategyLab';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -39,7 +39,7 @@ interface LabResult {
   strategy_id: string;
   holding_days: number;
   capital?: number | null;
-  legacy_capital?: boolean;
+
   total_trades: number;
   win_rate: number | null;
   expectancy_r: number | null;
@@ -69,7 +69,7 @@ interface StudySummary {
   status: string;
   start_date: string;
   capital: number;
-  legacy_capital?: boolean;
+  is_test?: boolean;
   kill_switch_triggered: boolean;
   strategies: Array<{ strategy_id: string; holding_days: number }>;
 }
@@ -170,8 +170,8 @@ const BacktestTab: React.FC = () => {
         fetchJson<LabResult[]>(`${API_BASE}/lab/results`),
       ]);
       setStrategies(strats);
-      setRuns(runsData);
-      setResults(resData);
+      setRuns(runsData.filter(r => r.capital === DEFAULT_CAPITAL));
+      setResults(resData.filter(r => r.capital === DEFAULT_CAPITAL));
     } catch (e: any) {
       setError(e.message || 'Failed to load');
     } finally {
@@ -183,7 +183,7 @@ const BacktestTab: React.FC = () => {
 
   // Depend on the boolean state, not the runs array. Each poll replaces the
   // array; clearing the previous interval without resetting its ref stopped polling.
-  const hasActiveRuns = runs.some(r => (r.capital == null || r.capital === DEFAULT_CAPITAL) && (r.status === 'PENDING' || r.status === 'RUNNING'));
+  const hasActiveRuns = runs.some(r => (r.status === 'PENDING' || r.status === 'RUNNING'));
   useEffect(() => {
     if (!hasActiveRuns) return;
     let active = true;
@@ -247,20 +247,14 @@ const BacktestTab: React.FC = () => {
   for (const r of results) {
     const key = `${r.strategy_id}-${r.holding_days}`;
     const current = resultMap[key];
-    // Prefer comparable new results; historical evidence at another capital
-    // remains visible as legacy until a current-capital run completes.
-    const comparable = r.capital === DEFAULT_CAPITAL;
-    const currentComparable = current?.capital === DEFAULT_CAPITAL;
     const newer = !current || String(r.created_at || '') > String(current.created_at || '') || (r.created_at === current.created_at && r.id > current.id);
-    if (!current || (comparable && !currentComparable) || (comparable === currentComparable && newer)) resultMap[key] = r;
+    if (newer) resultMap[key] = r;
   }
   const runMap: Record<string, LabRun> = {};
   for (const r of runs) {
     const key = `${r.strategy_id}-${r.holding_days}`;
     const existing = runMap[key];
-    const comparable = r.capital === DEFAULT_CAPITAL;
-    const existingComparable = existing?.capital === DEFAULT_CAPITAL;
-    if (!existing || (comparable && !existingComparable) || (comparable === existingComparable && new Date(r.submitted_at || '') > new Date(existing.submitted_at || ''))) {
+    if (!existing || new Date(r.submitted_at || '') > new Date(existing.submitted_at || '')) {
       runMap[key] = r;
     }
   }
@@ -363,7 +357,6 @@ const BacktestTab: React.FC = () => {
                           <div className={`text-[10px] font-medium ${(res.expectancy_r || 0) > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                             {fmtR(res.expectancy_r)}
                           </div>
-                          {res.capital !== DEFAULT_CAPITAL && <div className="text-[10px] text-amber-400">Legacy {res.capital == null ? '(capital unknown)' : formatVirtualCapital(res.capital)}</div>}
                           <div className="text-[10px] text-slate-500">{res.total_trades}tr</div>
                         </div>
                       )}
@@ -381,7 +374,7 @@ const BacktestTab: React.FC = () => {
                   return (
                     <div key={hd} className="text-xs space-y-0.5">
                       <div className="text-slate-400 font-medium">{hd}d</div>
-                      <div className={res.capital === DEFAULT_CAPITAL ? "text-slate-400" : "text-amber-400"}>{res.capital === DEFAULT_CAPITAL ? "Virtual capital" : "Legacy capital"}: {res.capital == null ? "Unknown" : formatVirtualCapital(res.capital)}</div>
+                      <div className="text-slate-400">Virtual capital: {formatVirtualCapital(DEFAULT_CAPITAL)}</div>
                       <div>Trades: <span className="text-white">{res.total_trades}</span></div>
                       <div>Win%: <span className="text-white">{res.win_rate ? `${(res.win_rate * 100).toFixed(1)}%` : '—'}</span></div>
                       <div>Exp R: <span className={`font-medium ${(res.expectancy_r || 0) > 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtR(res.expectancy_r)}</span></div>
@@ -405,7 +398,6 @@ const BacktestTab: React.FC = () => {
 const RankTab: React.FC = () => {
   const [ranked, setRanked] = useState<RankedResult[]>([]);
   const [disclaimer, setDisclaimer] = useState('');
-  const [legacyCount, setLegacyCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -424,8 +416,7 @@ const RankTab: React.FC = () => {
     try {
       const data = await fetchJson<{ ranked: RankedResult[]; disclaimer: string; legacy_results_count?: number }>(`${API_BASE}/lab/rank`);
       setRanked(data.ranked || []);
-      setDisclaimer(data.disclaimer || '');
-      setLegacyCount(data.legacy_results_count ?? 0);
+      setDisclaimer("Backtests may contain survivorship bias. Rankings screen ideas; forward paper results provide prospective evidence.");
       // Auto-select top-5
       const best = new Map<string, RankedResult>();
       for (const r of (data.ranked || []).filter(r => r.auto_selected && r.sample_ok)) {
@@ -506,7 +497,7 @@ const RankTab: React.FC = () => {
       {error && <div className="px-4 py-3 rounded-lg bg-red-950/40 border border-red-800/40 text-red-300 text-sm">{error}</div>}
       {sent && <div className="px-4 py-3 rounded-lg bg-emerald-950/40 border border-emerald-800/40 text-emerald-300 text-sm flex items-center gap-2"><CheckCircle2 className="w-4 h-4" /> Paper study created successfully. View it in the Paper tab.</div>}
 
-      <div className="text-sm text-slate-400">Ranking compares {formatVirtualCapital(DEFAULT_CAPITAL)} per strategy only. {legacyCount > 0 && <span className="text-amber-300">{legacyCount} legacy result(s) retained but excluded from this ranking.</span>} {disclaimer}</div>
+      <div className="text-sm text-slate-400">Ranking compares {formatVirtualCapital(DEFAULT_CAPITAL)} per strategy only. {disclaimer}</div>
 
       {/* Sort control */}
       <div className="flex items-center gap-2 text-sm">
@@ -641,8 +632,9 @@ const PaperTab: React.FC = () => {
     setError(null);
     try {
       const data = await fetchJson<StudySummary[]>(`${API_BASE}/lab/study`);
-      setStudies(data);
-      setSelectedStudyId(current => data.some(study => study.id === current) ? current : (data[0]?.id || null));
+      const currentStudies = data.filter(study => study.capital === DEFAULT_CAPITAL && study.is_test !== true).sort((a,b) => Number(b.status === "ACTIVE") - Number(a.status === "ACTIVE"));
+      setStudies(currentStudies);
+      setSelectedStudyId(current => currentStudies.some(study => study.id === current) ? current : (currentStudies[0]?.id || null));
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -658,7 +650,7 @@ const PaperTab: React.FC = () => {
     const controller = new AbortController();
     setDetailLoading(true);
     fetchJson<StudyDetail>(`${API_BASE}/lab/study/${selectedStudyId}`, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) setStudyDetail(value); })
+      .then(value => { if (!controller.signal.aborted && value.capital === DEFAULT_CAPITAL && value.is_test !== true) setStudyDetail(value); })
       .catch(e => { if (!controller.signal.aborted) setError(e.message); })
       .finally(() => { if (!controller.signal.aborted) setDetailLoading(false); });
     return () => controller.abort();
@@ -722,7 +714,7 @@ const PaperTab: React.FC = () => {
               >
                 <span className={`w-2 h-2 rounded-full ${s.status === 'ACTIVE' ? 'bg-emerald-400' : 'bg-slate-400'}`} />
                 {s.name}
-                <span className={s.capital === DEFAULT_CAPITAL ? "text-[10px] text-slate-300" : "text-[10px] text-amber-300"}>{s.capital === DEFAULT_CAPITAL ? "" : "Legacy "}{formatVirtualCapital(s.capital)} each</span>
+                <span className="text-[10px] text-slate-300">{formatVirtualCapital(DEFAULT_CAPITAL)} each</span>
                 {s.kill_switch_triggered && <AlertTriangle className="w-3.5 h-3.5 text-red-400" />}
               </button>
             ))}
@@ -761,7 +753,7 @@ const PaperTab: React.FC = () => {
                 {[
                   { label: 'Status', value: studyDetail.status },
                   { label: 'Start Date', value: studyDetail.start_date },
-                  { label: studyDetail.capital === DEFAULT_CAPITAL ? 'Virtual capital / strategy' : 'Legacy capital / strategy', value: fmtINR(studyDetail.capital) },
+                  { label: 'Virtual capital / strategy', value: fmtINR(studyDetail.capital) },
                   { label: 'Kill Switch', value: studyDetail.kill_switch_triggered ? '🛑 TRIGGERED' : '✓ OK' },
                   { label: 'Data Through', value: studyDetail.data_through_date || '—' },
                   { label: 'Last Evaluated', value: studyDetail.last_evaluated_at ? new Date(studyDetail.last_evaluated_at).toLocaleDateString() : '—' },
@@ -936,7 +928,7 @@ type TabId = 'backtest' | 'rank' | 'paper' | 'cards';
 const TABS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'backtest', label: 'Backtest', icon: <Activity className="w-4 h-4" /> },
   { id: 'rank', label: 'Rank & Send to Paper', icon: <ArrowUpDown className="w-4 h-4" /> },
-  { id: 'paper', label: 'Paper & Manual Promotion', icon: <FlaskConical className="w-4 h-4" /> },
+  { id: 'paper', label: 'Paper performance', icon: <FlaskConical className="w-4 h-4" /> },
   { id: 'cards', label: 'Trade Cards', icon: <LayoutList className="w-4 h-4" /> },
 ];
 
@@ -955,7 +947,7 @@ export const StrategyLabPage: React.FC = () => {
           Strategy Lab
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          {fno ? 'Indian F&O strategies, historical replay and live-market observations. No broker execution.' : <>Backtest 10 swing strategies on historical Indian NSE data, rank by evidence, and track forward paper performance. New runs and studies use {formatVirtualCapital(DEFAULT_CAPITAL)} virtual starting capital independently for each strategy.</>}
+          {fno ? 'Configure and test Indian F&O strategies. Activate saved rules for paper signals; no broker execution.' : <>Backtest 10 swing strategies on historical Indian NSE data, rank by evidence, and track forward paper performance. New runs and studies use {formatVirtualCapital(DEFAULT_CAPITAL)} virtual starting capital independently for each strategy.</>}
         </p>
       </div>
 
@@ -963,7 +955,7 @@ export const StrategyLabPage: React.FC = () => {
         <button aria-pressed={!fno} onClick={() => setSearchParams({ tab })} className={`px-4 py-2 rounded-lg text-sm font-semibold ${!fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>Swing</button>
         <button aria-pressed={fno} onClick={() => setSearchParams({ market: 'fno', tab })} className={`px-4 py-2 rounded-lg text-sm font-semibold ${fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>F&O</button>
       </div>
-      {fno ? <FnoSignalsPage /> : <>
+      {fno ? <FnoStrategyLab /> : <>
       {/* Tabs */}
       <div className="flex gap-1 p-1 rounded-lg bg-slate-900/60 border border-slate-800 w-fit">
         {TABS.map(t => (

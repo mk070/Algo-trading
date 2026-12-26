@@ -206,3 +206,78 @@ def test_pause_with_unresolved_pending_signal_is_rejected(mem_db, enable):
     service.run_paper_signals(mem_db, _snapshot(), BASE)
     with pytest.raises(ValueError):
         service.configure_strategy(mem_db, sid, False)
+
+
+def test_lab_variant_uses_updated_rule_and_independent_capital(mem_db, enable):
+    registry = service.list_lab_strategies(mem_db)
+    assert len(registry["strategies"]) == 2 and len(registry["templates"]) == 2
+    assert mem_db.query(SettingKV).filter(SettingKV.key == service.STATE_KEY).count() == 0
+    variant = service.create_lab_strategy(mem_db, "My opening range", "OPENING_RANGE", {"opening_bars": 4})
+    sid = variant["strategy_id"]
+    assert not variant["enabled"] and variant["revision"] == 1 and variant["initial_capital"] == 20000
+    paused = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert next(c for c in paused["candidates"] if c["strategy_id"] == sid)["status"] == "PAUSED"
+    assert not any(e["strategy_id"] == sid for e in paused["events"])
+    service.configure_strategy(mem_db, sid, True)
+    waiting = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert next(c for c in waiting["candidates"] if c["strategy_id"] == sid)["reason"] == "WAITING_FOR_COMPLETED_POST_OPENING_RANGE_BAR"
+    service.configure_strategy(mem_db, sid, False)
+    saved = service.update_lab_strategy(mem_db, sid, name="New opening rule", parameters={"opening_bars": 2})
+    assert saved["revision"] == 2 and saved["parameters"] == {"opening_bars": 2}
+    service.configure_strategy(mem_db, sid, True)
+    triggered = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert next(c for c in triggered["candidates"] if c["strategy_id"] == sid)["status"] == "SIGNAL"
+    event = next(e for e in triggered["events"] if e["strategy_id"] == sid)
+    assert event["strategy_revision"] == 2 and event["strategy_parameters"] == {"opening_bars": 2}
+    account = next(a for a in triggered["accounts"] if a["strategy_id"] == sid)
+    assert account["cash"] == 20000 and account["pending_signal"] and account["revision"] == 2
+    assert len(triggered["accounts"]) == 3
+    with pytest.raises(service.LabConflict):
+        service.update_lab_strategy(mem_db, sid, parameters={"opening_bars": 3})
+
+
+def test_old_state_hydrates_defaults_without_rewriting_balance_or_reading_future_data(mem_db, enable):
+    state = service._initial_state()
+    sid = next(iter(engine.STRATEGIES))
+    account = state["accounts"][sid]
+    account["cash"] = 19876.54
+    account["equity"] = 19876.54
+    account["realized_pnl"] = -123.46
+    account["candidate_session"] = "2026-12-24"
+    for a in state["accounts"].values():
+        for key in ("template", "parameters", "revision"):
+            del a[key]
+    raw = json.dumps(state)
+    mem_db.add(SettingKV(key=service.STATE_KEY, value_json=raw, updated_at=BASE))
+    mem_db.commit()
+    definitions = service.list_lab_strategies(mem_db)["strategies"]
+    original = next(d for d in definitions if d["strategy_id"] == sid)
+    assert original["parameters"] == {"lookback_bars": 20, "ema_period": 50} and original["revision"] == 1
+    assert mem_db.query(SettingKV).filter_by(key=service.STATE_KEY).one().value_json == raw
+    service.configure_strategy(mem_db, sid, False)
+    service.update_lab_strategy(mem_db, sid, parameters={"lookback_bars": 15, "ema_period": 40})
+    account = service._read_state(mem_db)["accounts"][sid]
+    assert account["cash"] == 19876.54 and account["realized_pnl"] == -123.46
+    assert account["candidate_session"] == "2026-12-24"
+    assert account["revision"] == 2
+
+
+def test_lab_rule_edit_does_not_rewrite_immutable_old_event_parameters(mem_db, enable):
+    variant = service.create_lab_strategy(mem_db, "Original ORB", "OPENING_RANGE", {"opening_bars": 2})
+    sid = variant["strategy_id"]
+    service.configure_strategy(mem_db, sid, True)
+    initial = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    original = next(e for e in initial["events"] if e["strategy_id"] == sid)
+    at = BASE + dt.timedelta(minutes=11)
+    service.run_paper_signals(mem_db, _snapshot(at), at)
+    service.configure_strategy(mem_db, sid, False)
+    service.update_lab_strategy(mem_db, sid, name="Updated ORB", parameters={"opening_bars": 4})
+    current = service.get_paper_status(mem_db, at)
+    saved = next(e for e in current["events"] if e["event_id"] == original["event_id"])
+    assert saved == original
+    assert saved["strategy_name"] == "Original ORB"
+    assert saved["strategy_revision"] == 1 and saved["strategy_parameters"] == {"opening_bars": 2}
+    account = next(a for a in current["accounts"] if a["strategy_id"] == sid)
+    assert account["revision"] == 2 and account["parameters"] == {"opening_bars": 4}
+    assert account["cash"] == 20000
+    assert not account["enabled"] and account["candidate_session"] == DAY.isoformat()

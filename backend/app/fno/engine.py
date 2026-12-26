@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from app.engine.calendars import NSE_TRADING_HOLIDAYS, is_exchange_holiday, get_session_hours
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
+from app.fno.strategy_rules import BASE_STRATEGIES, TREND, OPENING, default_definitions, validate_parameters
 
 IST = ZoneInfo("Asia/Kolkata")
 UTC = dt.timezone.utc
@@ -26,8 +27,7 @@ STOP_FRACTION = 0.25  # observed, never guaranteed; entire premium can be lost
 SLIPPAGE_FRACTION = Decimal("0.001")
 FEE_SOURCE = "https://upstox.com/brokerage-charges/"
 FEE_MODEL_DATE = "2026-12-26"
-STRATEGIES = {"NIFTY_15M_20BAR_EMA50": "15m 20-bar breakout / EMA50",
-              "NIFTY_30M_OPEN_RANGE": "30m opening-range breakout comparator"}
+STRATEGIES = {sid: name for sid, (name, _) in BASE_STRATEGIES.items()}
 
 
 def aware_time(value: Any = None) -> dt.datetime:
@@ -245,9 +245,9 @@ def _normalize_candles(snapshot: dict, now: dt.datetime) -> tuple[list, str]:
     return ordered, "OK"
 
 
-def _trend_breakout(candles: list) -> tuple[Optional[str], str]:
-    if len(candles) < 50:
-        return None, "INSUFFICIENT_EMA50_HISTORY"
+def _trend_breakout(candles: list, lookback_bars: int = 20, ema_period: int = 50) -> tuple[Optional[str], str]:
+    if len(candles) < max(lookback_bars + 1, ema_period):
+        return None, f"INSUFFICIENT_EMA{ema_period}_HISTORY"
     window = candles[-100:]
     for a, b in zip(window, window[1:]):
         t1, t2 = a["timestamp"], b["timestamp"]
@@ -262,29 +262,40 @@ def _trend_breakout(candles: list) -> tuple[Optional[str], str]:
                     return None, "MISSING_HISTORICAL_SESSION"
                 scan += dt.timedelta(days=1)
     closes = [c["close"] for c in window]
-    ema = sum(closes[:50]) / 50.0
-    for close in closes[50:]:
-        ema += (close - ema) * (2.0 / 51.0)
+    ema = sum(closes[:ema_period]) / float(ema_period)
+    for close in closes[ema_period:]:
+        ema += (close - ema) * (2.0 / (ema_period + 1))
     latest = candles[-1]["close"]
-    history = candles[-21:-1]
+    history = candles[-(lookback_bars + 1):-1]
     if latest > max(c["high"] for c in history) and latest > ema:
-        return "BULLISH", "Completed 15m close above prior 20-bar high and EMA50"
+        return "BULLISH", f"Completed 15m close above prior {lookback_bars}-bar high and EMA{ema_period}"
     if latest < min(c["low"] for c in history) and latest < ema:
-        return "BEARISH", "Completed 15m close below prior 20-bar low and EMA50"
-    return None, "NO_20BAR_BREAKOUT_ALIGNED_WITH_EMA50"
+        return "BEARISH", f"Completed 15m close below prior {lookback_bars}-bar low and EMA{ema_period}"
+    return None, f"NO_{lookback_bars}BAR_BREAKOUT_ALIGNED_WITH_EMA{ema_period}"
 
 
-def _opening_breakout(candles: list, day: dt.date) -> tuple[Optional[str], str]:
+def _opening_breakout(candles: list, day: dt.date, opening_bars: int = 2) -> tuple[Optional[str], str]:
     today = [c for c in candles if c["timestamp"].date() == day]
-    if len(today) < 3:
+    if len(today) < opening_bars + 1:
         return None, "WAITING_FOR_COMPLETED_POST_OPENING_RANGE_BAR"
-    top, bottom = max(c["high"] for c in today[:2]), min(c["low"] for c in today[:2])
+    top, bottom = max(c["high"] for c in today[:opening_bars]), min(c["low"] for c in today[:opening_bars])
     previous, current = today[-2]["close"], today[-1]["close"]
     if previous <= top < current:
-        return "BULLISH", "Completed close crosses above first 30m opening-range high"
+        return "BULLISH", f"Completed close crosses above first {opening_bars * 15}m opening-range high"
     if previous >= bottom > current:
-        return "BEARISH", "Completed close crosses below first 30m opening-range low"
+        return "BEARISH", f"Completed close crosses below first {opening_bars * 15}m opening-range low"
     return None, "NO_FRESH_OPENING_RANGE_BREAKOUT"
+
+
+def evaluate_rule(definition: dict, candles: list, day: dt.date) -> tuple[Optional[str], str]:
+    """Shared template evaluator for runtime and historical replay."""
+    template = definition["template"]
+    params = validate_parameters(template, definition["parameters"])
+    if template == TREND:
+        return _trend_breakout(candles, **params)
+    if template == OPENING:
+        return _opening_breakout(candles, day, **params)
+    raise ValueError("Unknown strategy template")
 
 
 def signal_key(strategy_id: str, timestamp: dt.datetime, direction: str) -> str:
@@ -292,19 +303,22 @@ def signal_key(strategy_id: str, timestamp: dt.datetime, direction: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def evaluate_snapshot(snapshot: dict, now: Any = None) -> dict:
+def evaluate_snapshot(snapshot: dict, now: Any = None, definitions: Optional[list[dict]] = None) -> dict:
     """Pure comparison of completed underlying candles, never a fill."""
     now = aware_time(now)
     local = now.astimezone(IST)
     snapshot = snapshot if isinstance(snapshot, dict) else {}
+    definitions = default_definitions() if definitions is None else definitions
     result = {"version": VERSION, "status": "DATA_UNAVAILABLE", "reason": "No read-only market data", "market_open": snapshot.get("market_open") if isinstance(snapshot.get("market_open"), bool) else None,
               "source": snapshot.get("source") if snapshot.get("source") == "upstox" else None,
               "as_of": snapshot.get("as_of"), "observed_at": now.isoformat(), "session_date": local.date().isoformat(),
               "underlying": "NIFTY", "spot": _number(snapshot.get("spot")), "candidates": []}
     def unavailable(status, reason):
         result.update(status=status, reason=reason)
-        result["candidates"] = [{"strategy_id": sid, "strategy_name": name, "status": status, "reason": reason,
-                                 "direction": None, "contract": None, "quantity": 0} for sid, name in STRATEGIES.items()]
+        result["candidates"] = [{"strategy_id": d["strategy_id"], "strategy_name": d["name"],
+                                 "strategy_revision": d["revision"], "status": status if d["enabled"] else "PAUSED",
+                                 "reason": reason if d["enabled"] else "Paused by owner; no new signals",
+                                 "direction": None, "contract": None, "quantity": 0} for d in definitions]
         return result
     if not any(day.year == local.year for day in NSE_TRADING_HOLIDAYS):
         return unavailable("DATA_UNAVAILABLE", "Exchange holiday calendar not populated for this year")
@@ -330,9 +344,15 @@ def evaluate_snapshot(snapshot: dict, now: Any = None) -> dict:
     if not candles:
         return unavailable("WAITING_BARS" if reason.startswith("WAITING") else "STALE_DATA", reason)
     result.update(status="READY", reason="Completed underlying candles and fresh market observation")
-    signals = (_trend_breakout(candles), _opening_breakout(candles, local.date()))
-    for (sid, name), (direction, reason) in zip(STRATEGIES.items(), signals):
-        candidate = {"strategy_id": sid, "strategy_name": name, "status": "NO_SIGNAL", "direction": direction,
+    for definition in definitions:
+        sid, name = definition["strategy_id"], definition["name"]
+        if not definition["enabled"]:
+            result["candidates"].append({"strategy_id": sid, "strategy_name": name, "strategy_revision": definition["revision"],
+                                         "status": "PAUSED", "reason": "Paused by owner; no new signals",
+                                         "direction": None, "contract": None, "quantity": 0})
+            continue
+        direction, reason = evaluate_rule(definition, candles, local.date())
+        candidate = {"strategy_id": sid, "strategy_name": name, "strategy_revision": definition["revision"], "status": "NO_SIGNAL", "direction": direction,
                      "reason": reason, "contract": None, "quantity": 0, "signal_timestamp": None, "signal_key": None}
         if direction:
             signal_time = candles[-1]["timestamp"] + dt.timedelta(minutes=15)

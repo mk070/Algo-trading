@@ -120,6 +120,33 @@ jobs:
               raise SystemExit('F&O readiness failed; no market data or paper evaluation requested.')
           PY
 
+      - name: Verify live registry and actual completed-session historical candles (manual only)
+        if: github.event_name == 'workflow_dispatch' && inputs.preflight_only
+        shell: bash
+        run: |
+          curl -fsS --connect-timeout 20 --max-time 120 \
+            -H "Authorization: Bearer $API_TOKEN" \
+            "${BACKEND_URL%/}/api/fno/lab/strategies" -o /tmp/fno_registry.json
+          curl -fsS --connect-timeout 20 --max-time 120 \
+            -H "Authorization: Bearer $API_TOKEN" \
+            "${BACKEND_URL%/}/api/fno/history" -o /tmp/fno_history.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          registry = json.loads(Path('/tmp/fno_registry.json').read_text())
+          history = json.loads(Path('/tmp/fno_history.json').read_text())
+          strategies = registry.get('strategies', [])
+          active = [s for s in strategies if s.get('enabled') is True]
+          print('Registry strategies:', len(strategies), 'active:', len(active),
+                'all independent INR 20000:', bool(strategies) and all(s.get('initial_capital') == 20000 for s in strategies))
+          print('Historical replay:', history.get('status'), 'session:', history.get('session_date'),
+                'candles:', len(history.get('candles', [])), 'real execution fills available:', history.get('fills_available'))
+          if not active or any(s.get('initial_capital') != 20000 for s in strategies):
+              raise SystemExit('F&O registry has no active independent INR 20000 configuration.')
+          if history.get('status') != 'READY' or len(history.get('candles', [])) != 25 or history.get('fills_available') is not False:
+              raise SystemExit('Historical completed-session replay was not verified; no market evaluation requested.')
+          PY
+
       - name: Evaluate current-session paper signals (no live orders)
         if: steps.readiness.outputs.run_allowed == 'true'
         shell: bash

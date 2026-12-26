@@ -34,7 +34,8 @@ def service(monkeypatch):
     return status, run
 
 
-@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/strategies/test", "PUT")])
+@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/strategies/test", "PUT"),
+    ("/lab/strategies", "GET"), ("/lab/strategies", "POST"), ("/lab/strategies/test", "PATCH")])
 def test_all_fno_routes_require_owner_token_even_in_development(service, path, method):
     client = TestClient(app)
     for headers in ({}, {"Authorization": "Bearer wrong-token"}):
@@ -160,3 +161,68 @@ def test_workflow_local_timestamp_gate_matches_schedule(tmp_path, monkeypatch, n
     expected_text = str(expected).lower()
     assert f"contact_backend={expected_text}" in output.read_text()
     assert f"run_paper={expected_text}" in output.read_text()
+
+
+def test_lab_endpoints_read_create_edit_activate_and_reject_invalid(service, mem_db):
+    from app.fno.service import STATE_KEY
+    from app.models import SettingKV
+    client = TestClient(app)
+    data = client.get("/api/fno/lab/strategies", headers=HEADERS)
+    assert data.status_code == 200 and data.headers["cache-control"].startswith("private, no-store")
+    assert len(data.json()["strategies"]) == 2 and data.json()["max_strategies"] == 6
+    assert mem_db.query(SettingKV).filter_by(key=STATE_KEY).count() == 0
+    path = "/api/fno/lab/strategies"
+    for parameters in ({"opening_bars": 10}, {"opening_bars": True}, {"opening_bars": 2.0},
+                       {"opening_bars": 2, "unsupported": 1}, {}):
+        assert client.post(path, headers=HEADERS, json={"name": "Bad variant", "template": "OPENING_RANGE",
+                                                     "parameters": parameters}).status_code == 422
+    assert client.post(path, headers=HEADERS, json={"name": "Bad variant", "template": "arbitrary",
+                                                   "parameters": {}}).status_code == 422
+    created = client.post(path, headers=HEADERS, json={"name": "A variant", "template": "OPENING_RANGE",
+                                                      "parameters": {"opening_bars": 3}})
+    assert created.status_code == 201, created.text
+    record = created.json()
+    assert record["initial_capital"] == 20000 and record["enabled"] is False
+    sid = record["strategy_id"]
+    response = client.patch(path + "/" + sid, headers=HEADERS, json={"parameters": {"opening_bars": 2}})
+    assert response.status_code == 200 and response.json()["revision"] == 2
+    assert client.put("/api/fno/strategies/" + sid, headers=HEADERS, json={"enabled": True}).status_code == 200
+    assert client.get("/api/fno/history?strategy_id=missing", headers=HEADERS).status_code == 404
+    for n in range(3):
+        response = client.post(path, headers=HEADERS, json={"name": "Variant " + str(n), "template": "OPENING_RANGE",
+                                                           "parameters": {"opening_bars": 2}})
+        assert response.status_code == 201
+    assert len(client.get(path, headers=HEADERS).json()["strategies"]) == 6
+    response = client.post(path, headers=HEADERS, json={"name": "Too many", "template": "OPENING_RANGE",
+                                                        "parameters": {"opening_bars": 2}})
+    assert response.status_code == 409
+
+
+def test_lab_active_edit_rejected(service):
+    client = TestClient(app)
+    sid = client.get("/api/fno/lab/strategies", headers=HEADERS).json()["strategies"][0]["strategy_id"]
+    assert client.patch("/api/fno/lab/strategies/" + sid, headers=HEADERS,
+                        json={"name": "Not allowed"}).status_code == 409
+
+
+def test_lab_replay_route_resolves_saved_strategy_even_when_paused(service, monkeypatch):
+    from app.fno import replay
+    from app.fno.provider import _expected_slots, IST
+    day = dt.date(2026, 12, 24)
+    end = dt.datetime.combine(day, dt.time(15, 30), IST)
+    slots = _expected_slots(day - dt.timedelta(days=10), day, end)
+    monkeypatch.setattr(replay.fno_provider, "_get",
+                        lambda _: {"candles": [[t.isoformat(), 25000, 25001, 24999, 25000, 0] for t in slots]})
+    client = TestClient(app)
+    created = client.post("/api/fno/lab/strategies", headers=HEADERS,
+                          json={"name": "Selected replay", "template": "OPENING_RANGE", "parameters": {"opening_bars": 4}}).json()
+    sid = created["strategy_id"]
+    response = client.get("/api/fno/history", headers=HEADERS,
+                          params={"strategy_id": sid, "day": day.isoformat()})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "READY" and not body["fills_available"]
+    assert len(body["strategies"]) == 1 and len(body["candles"]) == 25
+    chosen = body["strategies"][0]
+    assert chosen["strategy_id"] == sid and chosen["name"] == "Selected replay"
+    assert chosen["parameters"] == {"opening_bars": 4} and chosen["revision"] == 1 and not chosen["enabled"]

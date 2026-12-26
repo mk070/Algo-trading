@@ -33,3 +33,6 @@ Public ideas, not evidence of an edge:
 - [Medium momentum portfolio example](https://factorlab.medium.com/constructing-a-simple-momentum-portfolio-using-past-returns-1864cb6ca35f)
 - [Motilal Oswal YouTube stage-two checklist](https://www.youtube.com/watch?v=gFXDoz22j6k)
 - [Open-source breakout scanner](https://github.com/KTS-o7/open-breakout-scanner)
+
+## December 26 evidence review
+The [NSE Momentum30 official methodology](https://www.niftyindices.com/indices/equity/strategy-indices/nifty200-momentum-30) uses risk-adjusted six- and twelve-month momentum and semiannual rebalancing. That and [Chui et al. 2023](https://doi.org/10.1016/j.pacfin.2023.102193) do not validate this project's seven-session swing hypotheses. Keep the four already active paper comparisons fixed at INR 20,000 per strategy. Prior net-negative chronological tests outweigh generic momentum claims; no promotion to a money-making or live-order strategy. Additional variants require prospective, preregistered evaluation with realistic costs and sufficient independent observations.

@@ -122,26 +122,110 @@ test('Angel One candle fallback and historical cross-check remain diagnostics on
 });
 
 
-test('Strategy Lab F&O toggle loads historical replay and reviewed templates', async ({ page }) => {
-  let paused = false;
+
+test('F&O strategy configuration is separate from signal monitoring; create, edit, activate and replay saved rule', async ({ page }) => {
+  let strategies = [{ strategy_id:'FIXTURE_BREAKOUT', name:'Breakout fixture', template:'TREND_BREAKOUT', enabled:true, revision:1,
+    parameters:{lookback_bars:20, ema_period:50}, initial_capital:20000 }];
+  const templates = [{ id:'TREND_BREAKOUT', name:'Trend breakout', description:'Fixture rules', parameters:[
+    {key:'lookback_bars', label:'Lookback bars', min:5, max:40, default:20},
+    {key:'ema_period', label:'EMA period', min:20, max:60, default:50}
+  ]}];
+  let replayed = '', runCount = 0;
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
-    const path = new URL(route.request().url()).pathname;
-    if(path === '/api/fno/strategies/FIXTURE_BREAKOUT') {
-      expect(route.request().method()).toBe('PUT');
-      expect(route.request().postDataJSON()).toEqual({enabled:false});
-      paused = true;
-      return route.fulfill({json:{enabled:false}});
+    const url = new URL(route.request().url());
+    const method = route.request().method();
+    if(url.pathname === '/api/fno/lab/strategies' && method === 'GET') return route.fulfill({json:{strategies,templates,max_strategies:6}});
+    if(url.pathname === '/api/fno/lab/strategies' && method === 'POST') {
+      const payload = route.request().postDataJSON();
+      expect(payload).toEqual({name:'My variant',template:'TREND_BREAKOUT',parameters:{lookback_bars:15,ema_period:50}});
+      const created = {strategy_id:'NEW_FIXTURE',name:payload.name,template:payload.template,enabled:false,revision:1,parameters:payload.parameters,initial_capital:20000};
+      strategies = [...strategies,created];
+      return route.fulfill({json:created});
     }
-    if(path === '/api/fno/status') return route.fulfill({json:{...observed, accounts:[{...observed.accounts[0], enabled:!paused}]}});
-    if(path === '/api/fno/history') return route.fulfill({json:{status:'READY',reason:'Fixture historical bars only',session_date:'2026-12-24',source:'upstox',candles:[{timestamp:'2026-12-24T04:00:00Z',close:25000}],strategies:[]}});
+    if(url.pathname === '/api/fno/lab/strategies/NEW_FIXTURE' && method === 'PATCH') {
+      const payload = route.request().postDataJSON();
+      expect(payload).toEqual({name:'Updated variant',parameters:{lookback_bars:15,ema_period:40}});
+      strategies = strategies.map(s => s.strategy_id === 'NEW_FIXTURE' ? {...s, ...payload, revision:2} : s);
+      return route.fulfill({json:strategies[1]});
+    }
+    if(url.pathname.startsWith('/api/fno/strategies/') && method === 'PUT') {
+      const id = url.pathname.split('/').pop();
+      const payload = route.request().postDataJSON();
+      strategies = strategies.map(s => s.strategy_id === id ? {...s,enabled:payload.enabled} : s);
+      return route.fulfill({json:{strategy_id:id,enabled:payload.enabled}});
+    }
+    if(url.pathname === '/api/fno/status') return route.fulfill({json:observed});
+    if(url.pathname === '/api/fno/run') { runCount++; return route.fulfill({status:500,json:{detail:'Unexpected evaluation'}}); }
+    if(url.pathname === '/api/fno/history') {
+      replayed = url.searchParams.get('strategy_id') || '';
+      return route.fulfill({json:{status:'READY',reason:'Fixture historical bars only',session_date:'2026-12-24',source:'upstox',candles:[{timestamp:'2026-12-24T04:00:00Z',close:25000}],strategies:[]}});
+    }
     return route.fulfill({json:[]});
   });
   await page.goto('/strategy-lab?market=fno');
   await expect(page.getByRole('button',{name:'F&O',exact:true})).toHaveAttribute('aria-pressed','true');
-  await page.getByRole('button',{name:'Pause strategy'}).click();
-  await expect(page.getByRole('button',{name:'Add strategy'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'F&O strategy management'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Independent virtual accounts'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Evaluate paper signals'})).toHaveCount(0);
+  await expect(page.getByTestId('fno-lab-strategy-FIXTURE_BREAKOUT').getByRole('button',{name:'Edit strategy'})).toBeDisabled();
+  await page.getByRole('button',{name:'Add strategy'}).click();
+  await page.getByLabel('Strategy name').fill('My variant');
+  await page.getByLabel('Lookback bars').fill('15');
+  await page.getByRole('button',{name:'Create paused strategy'}).click();
+  const variant = page.getByTestId('fno-lab-strategy-NEW_FIXTURE');
+  await expect(variant.getByText('Paused',{exact:true})).toBeVisible();
+  await variant.getByRole('button',{name:'Edit strategy'}).click();
+  await page.getByLabel('Strategy name').fill('Updated variant');
+  await page.getByLabel('EMA period').fill('40');
+  await page.getByRole('button',{name:'Save configuration'}).click();
+  await expect(variant.getByRole('heading',{name:'Updated variant'})).toBeVisible();
+  await expect(variant.getByText('Revision 2',{exact:false})).toBeVisible();
+  await variant.getByRole('button',{name:'Activate strategy'}).click();
+  await expect(variant.getByText('Active',{exact:true})).toBeVisible();
+  await expect(variant.getByRole('button',{name:'Edit strategy'})).toBeDisabled();
+  await variant.getByRole('button',{name:'Select for replay'}).click();
   await page.getByRole('button',{name:'Replay latest session'}).click();
   await expect(page.getByText('Fixture historical bars only',{exact:false})).toBeVisible();
+  expect(replayed).toBe('NEW_FIXTURE');
+  await variant.getByRole('button',{name:'Pause strategy'}).click();
+  await expect(variant.getByText('Paused',{exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'View paper signals'}).click();
+  await expect(page.getByRole('heading',{name:'F&O paper signals'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Add strategy'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Pause strategy'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Replay latest session'})).toHaveCount(0);
+  await page.getByRole('link',{name:'Manage strategies in Strategy Lab'}).click();
+  await expect(page.getByRole('heading',{name:'F&O strategy management'})).toBeVisible();
   await page.getByRole('button',{name:'Swing',exact:true}).click();
   await expect(page.getByRole('button',{name:'Swing',exact:true})).toHaveAttribute('aria-pressed','true');
+  expect(runCount).toBe(0);
+});
+
+test('strategy editor handles backend rejection without phantom strategy', async ({ page }) => {
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path === '/api/fno/lab/strategies' && route.request().method() === 'POST') return route.fulfill({status:409,json:{detail:'Fixture registry limit'}});
+    if(path === '/api/fno/lab/strategies') return route.fulfill({json:{strategies:[],max_strategies:6,templates:[{id:'OPENING_RANGE',name:'Opening range',description:'Fixture rules',parameters:[{key:'opening_bars',label:'Opening bars',min:1,max:4,default:2}]}]}});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/strategy-lab?market=fno');
+  await page.getByRole('button',{name:'Add strategy'}).click();
+  await page.getByLabel('Strategy name').fill('Rejected fixture');
+  await page.getByRole('button',{name:'Create paused strategy'}).click();
+  await expect(page.getByRole('alert')).toContainText('Fixture registry limit');
+  await expect(page.getByLabel('Strategy name')).toHaveValue('Rejected fixture');
+  await expect(page.getByText('No saved strategies yet.',{exact:false})).toBeVisible();
+});
+
+test('strategy count and unresolved paper observations disable configuration controls', async ({ page }) => {
+  const entries = Array.from({length:6}, (_,i) => ({strategy_id:'LOCK_'+i,name:'Variant '+i,template:'OPENING_RANGE',enabled:i===0,parameters:{opening_bars:2},revision:1,has_open_position:i===0,has_pending_signal:i===1}));
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    if(new URL(route.request().url()).pathname === '/api/fno/lab/strategies') return route.fulfill({json:{strategies:entries,max_strategies:6,templates:[{id:'OPENING_RANGE',name:'Opening range',description:'Fixture',parameters:[{key:'opening_bars',label:'Opening bars',min:1,max:4,default:2}]}]}});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/strategy-lab?market=fno');
+  await expect(page.getByRole('button',{name:'Add strategy'})).toBeDisabled();
+  await expect(page.getByText('Strategy limit reached.',{exact:false})).toBeVisible();
+  await expect(page.getByTestId('fno-lab-strategy-LOCK_0').getByRole('button',{name:'Pause strategy'})).toBeDisabled();
+  await expect(page.getByTestId('fno-lab-strategy-LOCK_1').getByRole('button',{name:'Edit strategy'})).toBeDisabled();
 });
