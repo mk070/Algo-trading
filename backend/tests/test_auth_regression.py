@@ -98,3 +98,10 @@ def test_cloud_environment_render_triggers_production_auth_gate(client, monkeypa
     # With correct token -> authorized
     resp_auth = client.get("/api/positions", headers={"Authorization": "Bearer cloud-token-abc-987"})
     assert resp_auth.status_code in (200, 422)
+
+
+def test_liveness_reports_only_valid_deployed_commit(client, monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a"*40)
+    assert client.get("/healthz").json()["release_commit"] == "a"*40
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "not-a-git-sha")
+    assert client.get("/healthz").json()["release_commit"] is None

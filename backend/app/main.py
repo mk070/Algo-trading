@@ -1,5 +1,7 @@
 import contextlib
 import logging
+import os
+import re
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -238,7 +240,11 @@ def root():
 @app.api_route("/api/healthz", methods=["GET", "HEAD", "OPTIONS"], tags=["Health"])
 @app.api_route("/api/ping", methods=["GET", "HEAD", "OPTIONS"], tags=["Health"])
 def liveness():
-    return {"status": "HEALTHY", "service": "algo-trading-backend"}
+    # Render sets the deployed Git SHA, not a secret or API token. Exposing
+    # only a validated SHA makes rollout checks distinguish old healthy builds.
+    sha = os.getenv("RENDER_GIT_COMMIT", "")
+    return {"status": "HEALTHY", "service": "algo-trading-backend",
+            "release_commit": sha.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", sha) else None}
 
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
