@@ -168,3 +168,5 @@ jobs:
           if status not in ('READY','NO_ELIGIBLE_CONTRACT','NO_SIGNAL','MARKET_CLOSED','DISABLED','OK','ALREADY_CURRENT','ALREADY_RUNNING','ENTRY_CUTOFF','WAITING_BARS'):
               raise SystemExit('Unknown F&O paper evaluation status; inspect the protected dashboard.')
           PY
+          # One conditional, bounded later-quote observation for a still-pending signal.
+          python3 scripts/fno_pending_followup.py /tmp/fno_run.json

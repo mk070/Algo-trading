@@ -281,3 +281,54 @@ def test_lab_rule_edit_does_not_rewrite_immutable_old_event_parameters(mem_db, e
     assert account["revision"] == 2 and account["parameters"] == {"opening_bars": 4}
     assert account["cash"] == 20000
     assert not account["enabled"] and account["candidate_session"] == DAY.isoformat()
+
+
+def test_regular_fifteen_minute_cadence_expires_pending_signal(mem_db, enable):
+    """A punctual cron-only sequence cannot fill a ten-minute pending signal."""
+    at = BASE.replace(minute=2, second=0)
+    signal = service.run_paper_signals(mem_db, _snapshot(at), at)
+    assert all(a["pending_signal"] and not a["open_position"] for a in signal["accounts"])
+    later = at + dt.timedelta(minutes=15)
+    result = service.run_paper_signals(mem_db, _snapshot(later), later)
+    assert all(not a["open_position"] and not a["pending_signal"] and a["cash"] == 20000
+               for a in result["accounts"])
+    assert sum(e["event_type"] == "CANCEL" for e in result["events"]) == 2
+    assert not any(e["event_type"] == "ENTRY" for e in result["events"])
+
+
+@pytest.mark.parametrize("fresh_later_quote", [True, False])
+def test_bounded_workflow_followup_observes_once_without_invented_fills(mem_db, enable, monkeypatch, fresh_later_quote):
+    from app.api.routes_fno import _augment
+    from scripts.fno_pending_followup import follow_up, WAIT_SECONDS
+
+    monkeypatch.setattr(settings, "upstox_analytics_token", "fixture-analytics-token")
+    at = BASE.replace(minute=2, second=0)
+    clock = [at]
+    primary = _augment(service.run_paper_signals(mem_db, _snapshot(at), at), at)
+    calls = []
+
+    def sleep(seconds):
+        assert seconds == WAIT_SECONDS
+        clock[0] += dt.timedelta(seconds=seconds)
+
+    def request(method, path, timeout):
+        calls.append((method, path))
+        now = clock[0]
+        if method == "GET":
+            return _augment(service.get_paper_status(mem_db, now), now, observed_only=True)
+        assert method == "POST"
+        observed = _snapshot(now) if fresh_later_quote else _snapshot(now, contracts=[_contract(at)])
+        return _augment(service.run_paper_signals(mem_db, observed, now), now)
+
+    assert follow_up(primary, request, sleep=sleep, now=lambda: clock[0])
+    assert calls == [("GET", "/api/fno/status"), ("POST", "/api/fno/run")]
+    after = service.get_paper_status(mem_db, clock[0])
+    assert sum(e["event_type"] == "ENTRY" for e in after["events"]) == (2 if fresh_later_quote else 0)
+    if fresh_later_quote:
+        assert all(a["open_position"] and a["open_position"]["quantity"] == 65 for a in after["accounts"])
+    else:
+        assert all(a["cash"] == 20000 and not a["open_position"] for a in after["accounts"])
+    # A later invocation of the same workflow cannot fill that original signal twice.
+    later = at + dt.timedelta(minutes=15)
+    result = service.run_paper_signals(mem_db, _snapshot(later), later)
+    assert sum(e["event_type"] == "ENTRY" for e in result["events"]) == (2 if fresh_later_quote else 0)
