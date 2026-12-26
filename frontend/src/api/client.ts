@@ -88,12 +88,15 @@ export interface TrendTemplateRule {
 export interface StrategyOverlay {
   signal_id?: number;
   setup: string;
-  trigger: number;
-  entry_zone_high: number;
-  stop: number;
-  target1: number;
+  trigger: number | null;
+  entry_zone_high: number | null;
+  stop: number | null;
+  target1: number | null;
   target2?: number | null;
   state: string;
+  levels_valid?: boolean;
+  setup_session?: string | null;
+  valid_until?: string | null;
   rs_rank?: number | null;
   atr?: number | null;
   reasons: string[];
@@ -127,6 +130,7 @@ export interface BarsResponse {
   timeframe: string;
   provider: string;
   feed_status: 'LIVE' | 'DELAYED' | 'STALE' | 'DISCONNECTED';
+  market_open?: boolean;
   last_quote_time?: string | null;
   current_price?: number | null;
   bars: CandleBar[];

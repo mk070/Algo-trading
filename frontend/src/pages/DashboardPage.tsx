@@ -15,9 +15,10 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { apiClient } from '../api/client';
+import { apiClient, type StrategyOverlay } from '../api/client';
 import { AiResearchCard } from '../components/AiResearchCard';
-import { CandleChart } from '../components/CandleChart';
+import { ChartModal } from '../components/ChartModal';
+import { validPlannedSetup } from '../components/chartTradeOverlay';
 import { MarketPulseWidget } from '../components/MarketPulseWidget';
 import { SignalCard } from '../components/SignalCard';
 import { TakeTradeModal } from '../components/TakeTradeModal';
@@ -59,6 +60,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [selectedChartSymbol, setSelectedChartSymbol] = useState<string | null>(null);
+  const [selectedSetup, setSelectedSetup] = useState<StrategyOverlay | null>(null);
   const [tradeModalSignal, setTradeModalSignal] = useState<Signal | null>(null);
   const [oppFilter, setOppFilter] = useState<'ALL' | 'SETUPS' | 'APPROACHING' | 'BLOCKED' | 'HELD' | 'TREND' | 'FUNDAMENTALS' | 'NEWS' | 'RISK' | 'PASS' | 'PRE_BREAKOUT'>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -160,7 +162,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
     };
   }, [currentMarket]);
 
-  const handleOpenChart = (symbol: string) => {
+  const handleOpenChart = (symbol: string, candidate?: Signal) => {
+    // Freeze the exact clicked row. A later scan or another setup for the same
+    // symbol must not silently replace its planned prices.
+    setSelectedSetup(candidate && candidate.symbol === symbol && candidate.market === currentMarket ? {
+      signal_id: candidate.id, setup: candidate.setup, state: candidate.state,
+      trigger: candidate.trigger, stop: candidate.stop, target1: candidate.target1,
+      entry_zone_high: candidate.entry_zone_high, reasons: candidate.reasons || [],
+      setup_session: plan?.session_date || null, valid_until: candidate.valid_until || null
+    } : null);
     setSelectedChartSymbol(symbol);
   };
 
@@ -185,8 +195,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       alert(`Could not add ${symbol} to a watchlist: ${error}`);
     }
   };
-
-  const selectedSignal = plan?.signals?.find((s) => s.symbol === selectedChartSymbol);
 
   const actionableSignals = (plan?.signals || []).filter(
     (s) => s.state !== 'NO_SETUP' && s.state !== 'BLOCKED' && (s.trigger || 0) > 0 && s.setup !== 'MONITORING'
@@ -292,31 +300,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         </div>
       )}
 
-      {/* Interactive Chart Drawer / Modal if opened */}
-      {selectedChartSymbol && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-2xl relative">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-bold text-base text-white flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-indigo-400" />
-              Technical Candlestick Chart: {selectedChartSymbol}
-            </h3>
-            <button
-              onClick={() => setSelectedChartSymbol(null)}
-              className="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300"
-            >
-              Close Chart
-            </button>
-          </div>
-          <CandleChart
-            key={`${currentMarket}:${selectedChartSymbol}`}
-            symbol={selectedChartSymbol}
-            market={currentMarket}
-            trigger={selectedSignal?.trigger}
-            stop={selectedSignal?.stop}
-            target={selectedSignal?.target1}
-          />
-        </div>
-      )}
+      {/* Open the selected setup in an accessible chart modal, rather than a
+          panel above the table that is out of view when a row is clicked. */}
+      {selectedChartSymbol && <ChartModal
+        isOpen onClose={()=>{setSelectedChartSymbol(null);setSelectedSetup(null);}}
+        symbol={selectedChartSymbol} market={currentMarket} setupContext={selectedSetup}/>}
 
       {/* Market Breadth & Sector Heatmap */}
       <MarketPulseWidget
@@ -448,7 +436,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
                 <SignalCard
                   key={sig.id || sig.symbol}
                   signal={sig}
-                  onOpenChart={handleOpenChart}
+                  onOpenChart={(symbol)=>handleOpenChart(symbol,sig)}
                   onTakeTrade={(s) => setTradeModalSignal(s)}
                 />
               ))}
@@ -482,7 +470,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       {plan?.pre_breakout_watchlist && plan.pre_breakout_watchlist.length > 0 && (
         <section className="overflow-hidden rounded-xl border border-amber-800/70 bg-slate-900">
           <div className="border-b border-slate-800 p-4"><h3 className="text-sm font-bold text-amber-200">Pre-breakout watchlist ({plan.pre_breakout_watchlist.length})</h3><p className="mt-1 text-xs text-slate-400">Valid VCP base below its pivot. Trigger, stop and planned quantity are shown for review before a breakout.</p></div>
-          <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="bg-slate-950 text-slate-400"><tr><th className="p-3">Symbol</th><th className="p-3">State</th><th className="p-3">Trigger</th><th className="p-3">Stop</th><th className="p-3">Qty</th><th className="p-3">Reason</th></tr></thead><tbody className="divide-y divide-slate-800">{plan.pre_breakout_watchlist.map((item) => <tr key={item.id || item.symbol}><td className="p-3 font-semibold text-slate-100">{item.symbol}</td><td className="p-3 text-amber-300">PRE-BREAKOUT</td><td className="p-3 font-mono">{currentMarket === 'IN' ? '₹' : '$'}{item.trigger.toFixed(2)}</td><td className="p-3 font-mono text-rose-300">{currentMarket === 'IN' ? '₹' : '$'}{item.stop.toFixed(2)}</td><td className="p-3 font-mono">{item.qty || '—'}</td><td className="p-3 text-slate-400">{item.reasons?.[0] || 'Contraction and volume dry-up checks passed'}</td></tr>)}</tbody></table></div>
+          <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="bg-slate-950 text-slate-400"><tr><th className="p-3">Symbol</th><th className="p-3">State</th><th className="p-3">Trigger</th><th className="p-3">Stop</th><th className="p-3">Qty</th><th className="p-3">Reason</th><th className="p-3">Chart</th></tr></thead><tbody className="divide-y divide-slate-800">{plan.pre_breakout_watchlist.map((item) => <tr key={item.id || item.symbol}><td className="p-3 font-semibold text-slate-100">{item.symbol}</td><td className="p-3 text-amber-300">PRE-BREAKOUT</td><td className="p-3 font-mono">{currentMarket === 'IN' ? '₹' : '$'}{item.trigger.toFixed(2)}</td><td className="p-3 font-mono text-rose-300">{currentMarket === 'IN' ? '₹' : '$'}{item.stop.toFixed(2)}</td><td className="p-3 font-mono">{item.qty || '—'}</td><td className="p-3 text-slate-400">{item.reasons?.[0] || 'Contraction and volume dry-up checks passed'}</td><td className="p-3"><button aria-label={`Open ${item.symbol} pre-breakout chart`} className="min-h-[44px] px-3 rounded bg-slate-800 text-indigo-200" onClick={()=>handleOpenChart(item.symbol,item)}>Chart</button></td></tr>)}</tbody></table></div>
         </section>
       )}
 
@@ -656,18 +644,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
                           </span>
                         </td>
                         <td className="px-4 py-3 text-slate-200">
-                          {cand.trigger ? `${currentMarket === 'IN' ? '₹' : '$'}${cand.trigger.toFixed(2)}` : '—'}
+                          {validPlannedSetup(cand) && cand.trigger ? `${currentMarket === 'IN' ? '₹' : '$'}${cand.trigger.toFixed(2)}` : '—'}
                         </td>
                         <td className="px-4 py-3 text-rose-400">
-                          {cand.stop ? `${currentMarket === 'IN' ? '₹' : '$'}${cand.stop.toFixed(2)}` : '—'}
+                          {validPlannedSetup(cand) && cand.stop ? `${currentMarket === 'IN' ? '₹' : '$'}${cand.stop.toFixed(2)}` : '—'}
                         </td>
                         <td className="px-4 py-3 font-sans text-[11px] max-w-xs truncate" title={cand.blocked_reason?.note || cand.first_failing_check || cand.reasons?.[0] || 'Monitoring'}>
                           {cand.state === 'BLOCKED' && cand.blocked_reason ? <span className="text-rose-300"><strong>BLOCKED: {cand.blocked_reason.stage}</strong> / {cand.blocked_reason.check}: <span className="font-mono">{cand.blocked_reason.value}</span> vs <span className="font-mono">{cand.blocked_reason.threshold}</span></span> : <span className="text-slate-400">{cand.first_failing_check || cand.reasons?.[0] || 'Candidate monitored'}</span>}
                         </td>
                         <td className="px-4 py-3 text-right font-sans">
                           <button
-                            onClick={() => handleOpenChart(cand.symbol)}
-                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs transition-colors"
+                            onClick={() => handleOpenChart(cand.symbol,cand)}
+                            aria-label={`Open ${cand.symbol} setup chart`} className="min-h-[44px] px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs transition-colors"
                           >
                             📈 Chart
                           </button>
@@ -698,7 +686,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
               <SignalCard
                 key={sig.id || sig.symbol}
                 signal={sig}
-                onOpenChart={handleOpenChart}
+                onOpenChart={(symbol)=>handleOpenChart(symbol,sig)}
               />
             ))}
           </div>

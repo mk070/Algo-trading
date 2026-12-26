@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.db import SessionLocal
 from app.main import app
-from app.models import Signal
+from app.models import Signal, Scan
 
 
 @pytest.fixture
@@ -107,3 +107,34 @@ def test_chart_us_market_bars(client):
     assert data["market"] == "US"
     assert len(data["bars"]) > 0
     assert data["bars"][-1]["close"] > 0
+
+
+def test_monitoring_signal_cannot_expose_plan_levels(client, isolated_db_session):
+    # Legacy monitoring records can have numeric placeholder levels. Never
+    # surface those numbers as a buy/stop/target chart plan.
+    sig=Signal(symbol="RELIANCE",market="IN",setup="MONITORING",trigger=2509.1,
+               entry_zone_high=2509.1,stop=2336.91,target1=2853.48,qty=0,
+               risk_amount=0,cost_estimate=0,cost_in_r=0,rs_rank=.2,score=0,
+               atr=10,state="NO_SETUP",reasons_json='["No qualifying setup"]')
+    isolated_db_session.add(sig);isolated_db_session.flush()
+    response=client.get("/api/bars/RELIANCE?market=IN&tf=1d")
+    assert response.status_code==200
+    overlay=response.json()["strategy_overlay"]
+    assert overlay["state"]=="NO_SETUP" and not overlay["levels_valid"]
+    assert all(overlay[k] is None for k in ("trigger","entry_zone_high","stop","target1"))
+    assert overlay["reasons"]==["No qualifying setup"]
+
+
+def test_valid_plan_overlay_uses_recorded_scan_session(client, isolated_db_session):
+    scan=Scan(market="IN",session_date=datetime.date(2026,12,24),regime="BULLISH")
+    isolated_db_session.add(scan);isolated_db_session.flush()
+    sig=Signal(scan_id=scan.id,symbol="RELIANCE",market="IN",setup="VCP",
+               trigger=1220,entry_zone_high=1230,stop=1200,target1=1260,qty=4,
+               risk_amount=80,cost_estimate=4880,cost_in_r=.05,rs_rank=.8,score=80,atr=10,
+               state="VALID_SETUP",reasons_json='["Recorded qualification"]')
+    isolated_db_session.add(sig);isolated_db_session.flush()
+    response=client.get("/api/bars/RELIANCE?market=IN&tf=1d")
+    assert response.status_code==200
+    overlay=response.json()["strategy_overlay"]
+    assert overlay["levels_valid"] and overlay["setup_session"]=="2026-12-24"
+    assert overlay["trigger"]==1220 and overlay["target1"]==1260

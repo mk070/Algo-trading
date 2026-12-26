@@ -1,3 +1,4 @@
+import type { StrategyOverlay } from '../api/client';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Layers, Loader2, Maximize2, Minimize2, X, Zap } from 'lucide-react';
 import { CandleChart } from './CandleChart';
@@ -37,6 +38,7 @@ interface ChartModalProps {
   stop?: number;
   target?: number;
   tradeContext?: TradeChartContext;
+  setupContext?: StrategyOverlay | null;
 }
 
 function resolveChartPath(context?: TradeChartContext): string | null {
@@ -81,8 +83,8 @@ const visibleModal = () => Array.from(document.querySelectorAll<HTMLElement>('[r
 const chartFocusables = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))
   .filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0 && !control.closest('[inert],[aria-hidden="true"]'));
 
-export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol, market, trigger, stop, target, tradeContext }) => {
-  const [isFullScreen, setIsFullScreen] = useState(false);
+export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol, market, trigger, stop, target, tradeContext, setupContext }) => {
+  const [isFullScreen, setIsFullScreen] = useState(Boolean(setupContext));
   const [chartMode, setChartMode] = useState<'STRATEGY' | 'TRADINGVIEW'>('STRATEGY');
   const [loaded, setLoaded] = useState<{ path: string; data: TradeChartResponse } | null>(null);
   const [error, setError] = useState<{ path: string; message: string } | null>(null);
@@ -245,7 +247,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
                 fullHeight={isFullScreen} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
           ) : chartMode === 'TRADINGVIEW'
             ? <TradingViewRealtimeChart symbol={symbol} market={market} height="100%"/>
-            : <CandleChart key={`${market}:${symbol}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} fullHeight={isFullScreen}/>}
+            : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen}/>}
         </div>
         </div>
       </div>

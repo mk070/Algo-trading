@@ -1,0 +1,42 @@
+import { test, expect } from '@playwright/test';
+
+test('Setup Ready opens the exact plan in a focused modal; monitoring stock does not draw invented prices', async({page},testInfo)=>{
+  await page.setViewportSize({width:1280,height:800});
+  const base={market:'IN',setup:'VCP',trigger:121,entry_zone_high:122,stop:115,target1:133,qty:4,risk_amount:24,cost_estimate:484,cost_in_r:.1,rs_rank:.9,score:80,atr:3,gap95:1,state:'VALID_SETUP',reasons:['Real fixture qualification'],id:31};
+  const qualified={...base,symbol:'RELIANCE'};
+  const monitoring={...base,id:32,symbol:'TCS',setup:'MONITORING',state:'NO_SETUP',trigger:2509.1,stop:2336.91,target1:2853.48,qty:0};
+  const regime={market:'IN',status:'BULLISH',index_symbol:'NIFTY',last_close:25000,sma50:24000,sma200:23000,allows_entries:true,detail:'Fixture'};
+  const bars=Array.from({length:65},(_,i)=>{const d=new Date(Date.UTC(2026,9,21+i));const c=114+i*.1;return{time:d.toISOString().slice(0,10),open:c-1,high:c+2,low:c-2,close:c,volume:10000,ema50:c-2,rsi14:50};});
+  await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
+  await page.route(url=>url.pathname.startsWith('/api/'),route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/plan')return route.fulfill({json:{market:'IN',regime,session_date:'2026-12-24',signals:[],shadow_signals:[],candidate_opportunities:[qualified,monitoring],pre_breakout_watchlist:[],data_warnings:[],universe_size:2,passed_filters:2}});
+    if(path==='/api/regime')return route.fulfill({json:regime});
+    if(path.includes('/bars/'))return route.fulfill({json:{symbol:path.split('/').pop(),market:'IN',provider:'upstox',feed_status:'DELAYED',market_open:false,bars,history:{source:'upstox',price_basis:'raw',status:'READY',has_more:false},strategy_overlay:{...monitoring,levels_valid:false}}});
+    if(path==='/api/stream')return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
+    if(path==='/api/quotes')return route.fulfill({json:{}});
+    return route.fulfill({json:path.includes('value-radar')?{ideas:[],summary:{}}:[]});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Open RELIANCE setup chart'}).click();
+  const modal=page.getByRole('dialog');
+  await expect(modal).toBeVisible();
+  await expect(page.getByTestId('chart-ready')).toBeVisible();
+  await expect(page.getByTestId('setup-position-preview')).toContainText('Planned setup');
+  await expect(modal.getByText('MARKET CLOSED',{exact:true}).first()).toBeVisible();
+  await expect(page.getByTestId('setup-position-preview')).toContainText('2026-12-24');
+  await expect(modal.getByText('Planned entry: ₹121.00')).toBeVisible();
+  await expect(modal.getByText('Stop Loss: ₹115.00')).toBeVisible();
+  await expect(modal.getByText('Target: ₹133.00')).toBeVisible();
+  await expect(modal.getByRole('button',{name:'Focus setup'})).toBeVisible();
+  await modal.getByRole('button',{name:'Focus setup'}).click();
+  await modal.screenshot({path:testInfo.outputPath('planned-setup.png'),animations:'disabled'});
+  await modal.getByRole('button',{name:'Close (Esc)'}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button',{name:'Open TCS setup chart'}).click();
+  await expect(page.getByTestId('chart-ready')).toBeVisible();
+  await expect(modal.getByText('MONITORING / NO ACTIVE PLAN')).toBeVisible();
+  await expect(modal.getByText('Planned entry:',{exact:false})).toHaveCount(0);
+  await expect(modal.getByText('Stop Loss:',{exact:false})).toHaveCount(0);
+  await expect(modal.getByRole('button',{name:'Focus setup'})).toHaveCount(0);
+});

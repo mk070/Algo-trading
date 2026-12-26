@@ -17,7 +17,7 @@ from app.engine.calendars import is_market_open
 from app.engine.regime import evaluate_market_regime
 from app.engine.screener import screener_engine
 from app.engine.universe import universe_manager
-from app.models import Alert, CustomPriceAlert, DailyBar, Instrument, JobRun, LatestQuote, Position, SettingKV, Signal
+from app.models import Alert, CustomPriceAlert, DailyBar, Instrument, JobRun, LatestQuote, Position, Scan, SettingKV, Signal
 from app.notify.dispatcher import dispatcher
 from app.notify.telegram import telegram_notifier
 from app.providers.base import ProviderHealth, Quote, QuoteFreshness
@@ -270,6 +270,16 @@ def get_bars(
             .first()
         )
         if sig:
+            # Monitoring/rejected rows retain diagnostics, not executable price levels.
+            valid_states = {"VALID_SETUP", "SETUP_READY", "APPROACHING", "PRE_BREAKOUT_WATCHLIST",
+                            "TRIGGERED_PROVISIONAL", "TRIGGERED_CONFIRMED", "BUY_CONFIRMED"}
+            def valid_price(value):
+                return value is not None and math.isfinite(value) and value > 0
+            levels_valid = (sig.setup in {"VCP", "PULLBACK", "BREAKOUT"} and sig.state in valid_states
+                            and all(valid_price(v) for v in (sig.trigger, sig.stop))
+                            and sig.trigger > sig.stop)
+            scan = db.query(Scan).filter(Scan.id == sig.scan_id, Scan.market == clean_mkt).first() if sig.scan_id else None
+            setup_session = scan.session_date.isoformat() if scan and scan.session_date else None
             reasons = []
             if sig.reasons_json:
                 try:
@@ -278,7 +288,7 @@ def get_bars(
                     pass
 
             vcp_base = None
-            if kind == "daily" and sig.setup == "VCP" and len(candle_data) >= 15:
+            if levels_valid and kind == "daily" and sig.setup == "VCP" and len(candle_data) >= 15:
                 base_bars = 20
                 for r_text in reasons:
                     if "consolidation of" in r_text:
@@ -323,11 +333,14 @@ def get_bars(
             strategy_overlay = {
                 "signal_id": sig.id,
                 "setup": sig.setup,
-                "trigger": round(sig.trigger, 2),
-                "entry_zone_high": round(sig.entry_zone_high, 2),
-                "stop": round(sig.stop, 2),
-                "target1": round(sig.target1, 2),
+                "trigger": round(sig.trigger, 2) if levels_valid else None,
+                "entry_zone_high": round(sig.entry_zone_high, 2) if levels_valid and valid_price(sig.entry_zone_high) and sig.entry_zone_high >= sig.trigger else None,
+                "stop": round(sig.stop, 2) if levels_valid else None,
+                "target1": round(sig.target1, 2) if levels_valid and valid_price(sig.target1) and sig.target1 > sig.trigger else None,
                 "state": sig.state,
+                "levels_valid": levels_valid,
+                "setup_session": setup_session,
+                "valid_until": sig.valid_until.isoformat() if sig.valid_until else None,
                 "rs_rank": round(sig.rs_rank, 2) if sig.rs_rank else None,
                 "atr": round(sig.atr, 2) if sig.atr else None,
                 "reasons": reasons,

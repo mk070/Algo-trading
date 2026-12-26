@@ -36,7 +36,7 @@ import {
   Target,
 } from 'lucide-react';
 import { apiClient, CandleBar, StrategyOverlay, BarsResponse, BarsHistory } from '../api/client';
-import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, longPositionPrimitive } from './chartTradeOverlay';
+import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, longPositionPrimitive, validPlannedSetup, setupAnchorIndex, plannedSetupPrimitive } from './chartTradeOverlay';
 import { TradingViewRealtimeChart } from './TradingViewRealtimeChart';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 
@@ -78,11 +78,11 @@ interface ChartPreferences {
 }
 
 const DEFAULT_PREFS: ChartPreferences = {
-  showEma20: true,
+  showEma20: false,
   showEma50: true,
-  showSma50: true,
+  showSma50: false,
   showSma150: false,
-  showSma200: true,
+  showSma200: false,
   showVolume: true,
   showRsi: true,
   showAtr: false,
@@ -90,10 +90,10 @@ const DEFAULT_PREFS: ChartPreferences = {
   showStopLoss: true,
   showTarget1: true,
   showTarget2: true,
-  showVcpBase: true,
+  showVcpBase: false,
 };
 
-const PREFS_KEY = 'algo_trading_chart_prefs_v2';
+const PREFS_KEY = 'algo_trading_chart_prefs_v3';
 
 interface DrawingPoint {
   time: Time;
@@ -149,6 +149,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const [chartBars, setChartBars] = useState<CandleBar[]>(initialBars || []);
   const [strategyData, setStrategyData] = useState<StrategyOverlay | null>(propStrategyOverlay || null);
   const [feedStatus, setFeedStatus] = useState<'LIVE' | 'DELAYED' | 'STALE' | 'DISCONNECTED'>('DELAYED');
+  const [marketOpen,setMarketOpen]=useState<boolean|null>(null);
   const [providerName, setProviderName] = useState<string>(propProvider || 'Not loaded');
   const [lastQuoteTime, setLastQuoteTime] = useState<string | null>(null);
   const [currentPrice, setCurrentPrice] = useState<number | null>(null);
@@ -183,6 +184,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
 
   // Strategy Details drawer toggle
   const [showStrategyDrawer, setShowStrategyDrawer] = useState<boolean>(false);
+  const [showSetupTools,setShowSetupTools]=useState(false);
 
   // Manual Drawing Tools State
   const [activeTool, setActiveTool] = useState<'cursor' | 'hline' | 'trendline' | 'rect' | 'fib'>('cursor');
@@ -240,10 +242,11 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         setChartBars(old => isPolling ? mergeCandles(old, page) : page);
         if (!isPolling || !previous) updateHistory(data.history || null);
         setFeedStatus(data.feed_status || 'DELAYED');
+        setMarketOpen(typeof data.market_open==='boolean'?data.market_open:null);
         setProviderName(data.provider || data.history?.source || 'Unknown source');
         setLastQuoteTime(data.last_quote_time || null);
         setCurrentPrice(marketPrice(data.current_price) ? data.current_price : null);
-        setStrategyData(data.strategy_overlay || propStrategyOverlay || null);
+        setStrategyData(propStrategyOverlay || data.strategy_overlay || null);
       } else if (!isPolling) {
         setChartBars([]);
         updateHistory(data.history || null);
@@ -320,6 +323,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     setCurrentPrice(null);
     setLastQuoteTime(null);
     setFeedStatus('DELAYED');
+    setMarketOpen(null);
     setProviderName(propProvider || 'Not loaded');
     setPageNotice(null);
     setError(null);
@@ -382,11 +386,13 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   }, [symbol, market, staticDataset]);
 
   // Trigger, Stop, Target effective values
-  const effectiveTrigger = auditMode ? undefined : (strategyData?.trigger || propTrigger);
-  const effectiveStop = auditMode ? undefined : (strategyData?.stop || propStop);
-  const effectiveTarget = auditMode ? undefined : (strategyData?.target1 || propTarget);
-  const effectiveTarget2 = auditMode ? null : strategyData?.target2 || null;
-  const effectiveEntryHigh = auditMode ? undefined : strategyData?.entry_zone_high;
+  const planValid = !auditMode && validPlannedSetup(strategyData);
+  const effectiveTrigger = planValid ? strategyData?.trigger : undefined;
+  const effectiveStop = planValid ? strategyData?.stop : undefined;
+  const effectiveTarget = planValid ? strategyData?.target1 : undefined;
+  const effectiveTarget2 = planValid ? strategyData?.target2 : null;
+  const effectiveEntryHigh = planValid ? strategyData?.entry_zone_high : undefined;
+  const planAnchor = planValid ? setupAnchorIndex(chartBars, strategyData?.setup_session, market) : -1;
   const [useTradingViewStream, setUseTradingViewStream] = useState<boolean>(false);
 
   // Build Lightweight Chart instance
@@ -400,7 +406,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     }
 
     const container = chartContainerRef.current;
-    const chartHeight = (fullHeight || isExpanded) ? (container.clientHeight || (isExpanded ? 740 : 580)) : 560;
+    const chartHeight = container.clientHeight || (isExpanded ? 740 : 560);
 
     const chart = createChart(container, {
       width: container.clientWidth || 800,
@@ -512,6 +518,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         color,
         lineWidth: lineWidth as any,
         priceLineVisible: false,
+        lastValueVisible: false,
         crosshairMarkerVisible: false,
       });
       const data = cleanBars
@@ -524,7 +531,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     };
 
     addMaSeries('EMA 20', '#f59e0b', 1, 'ema20', prefs.showEma20);
-    addMaSeries('EMA 50', '#fb923c', 1, 'ema50', prefs.showEma50);
+    addMaSeries('EMA 50', '#3b82f6', 1, 'ema50', prefs.showEma50);
     addMaSeries('SMA 50', '#3b82f6', 1, 'sma50', prefs.showSma50);
     addMaSeries('SMA 150', '#14b8a6', 1, 'sma150', prefs.showSma150);
     addMaSeries('SMA 200', '#a855f7', 2, 'sma200', prefs.showSma200);
@@ -593,91 +600,12 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       }
     }
 
-    // 6. Strategy Overlay Levels: Trigger, Stop, Target 1, Target 2, Entry Zone
-    if (prefs.showEntryTrigger && effectiveTrigger && effectiveTrigger > 0) {
-      candleSeries.createPriceLine({
-        price: effectiveTrigger,
-        color: '#10b981',
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: `BUY TRIGGER: ${effectiveTrigger.toFixed(2)}`,
-      });
-    }
-
-    if (prefs.showEntryTrigger && effectiveEntryHigh && effectiveEntryHigh > 0 && effectiveTrigger && effectiveEntryHigh > effectiveTrigger) {
-      candleSeries.createPriceLine({
-        price: effectiveEntryHigh,
-        color: '#34d399',
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: `ENTRY CEILING: ${effectiveEntryHigh.toFixed(2)}`,
-      });
-    }
-
-    if (prefs.showStopLoss && effectiveStop && effectiveStop > 0) {
-      candleSeries.createPriceLine({
-        price: effectiveStop,
-        color: '#f43f5e',
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: `STOP LOSS: ${effectiveStop.toFixed(2)}`,
-      });
-    }
-
-    if (prefs.showTarget1 && effectiveTarget && effectiveTarget > 0) {
-      candleSeries.createPriceLine({
-        price: effectiveTarget,
-        color: '#06b6d4',
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: `TARGET 1: ${effectiveTarget.toFixed(2)}`,
-      });
-    }
-
-    if (prefs.showTarget2 && effectiveTarget2 && effectiveTarget2 > 0) {
-      candleSeries.createPriceLine({
-        price: effectiveTarget2,
-        color: '#38bdf8',
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: `TARGET 2: ${effectiveTarget2.toFixed(2)}`,
-      });
-    }
-
-    // 7. Signal Markers on Candlestick Chart
-    if (strategyData && cleanBars.length > 0) {
-      const lastBar = cleanBars[cleanBars.length - 1];
-      const state = strategyData.state || 'WATCHLIST';
-      let markerColor = '#6366f1';
-      let markerText = `SETUP: ${strategyData.setup}`;
-
-      if (state.includes('CONFIRMED')) {
-        markerColor = '#10b981';
-        markerText = `CONFIRMED (${strategyData.setup})`;
-      } else if (state.includes('PROVISIONAL') || state === 'APPROACHING') {
-        markerColor = '#f59e0b';
-        markerText = `NEAR BREAKOUT: ${effectiveTrigger?.toFixed(2)}`;
-      } else if (state === 'BLOCKED' || state === 'INVALIDATED') {
-        markerColor = '#f43f5e';
-        markerText = `${state}`;
-      }
-
-      const markers: SeriesMarker<Time>[] = [
-        {
-          time: lastBar.time as Time,
-          position: 'belowBar',
-          color: markerColor,
-          shape: 'arrowUp',
-          text: markerText,
-        },
-      ];
-
-      createSeriesMarkers(candleSeries, markers);
+    // Planned risk/reward is a bounded annotation, not full-width price lines
+    // or a recorded entry marker. Monitoring/rejected states draw nothing.
+    if (planValid && strategyData) {
+      const primitive = plannedSetupPrimitive(chart, candleSeries, cleanBars, strategyData, market,
+        {entry:prefs.showEntryTrigger,stop:prefs.showStopLoss,target:prefs.showTarget1});
+      if (primitive) candleSeries.attachPrimitive(primitive);
     }
 
     // Render only events whose exact date/candle-start is actually present.
@@ -736,6 +664,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       scale.fitContent();
       const tradeRange = auditMode ? defaultTradeRange(tradeMarkers || [], cleanBars) : null;
       if (tradeRange && tradeRange.from !== tradeRange.to) scale.setVisibleRange(tradeRange);
+      else if (planValid && strategyData) {
+        const index = setupAnchorIndex(cleanBars,strategyData.setup_session,market);
+        if(index>=0) scale.setVisibleLogicalRange({from:Math.max(0,index-42),to:index+14});
+      }
       isInitialLoadRef.current = false;
     } else if (userPanRangeRef.current) {
       try { scale.setVisibleRange(userPanRangeRef.current); }
@@ -798,6 +730,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     chartBars,
     prefs,
     timeframe,
+    planValid,
+    market,
     effectiveTrigger,
     effectiveStop,
     effectiveTarget,
@@ -904,7 +838,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
 
   // Compute VCP Base box coordinates
   const vcpBaseBox = useMemo(() => {
-    if (!strategyData?.vcp_base || !chartInstanceRef.current || !candleSeriesRef.current) return null;
+    if (!planValid || !strategyData?.vcp_base || !chartInstanceRef.current || !candleSeriesRef.current) return null;
     const base = strategyData.vcp_base;
     const chart = chartInstanceRef.current;
     const series = candleSeriesRef.current;
@@ -1039,7 +973,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
                   : 'text-slate-400'
               }
             >
-              {auditMode ? 'RECORDED' : feedStatus}
+              {auditMode ? 'RECORDED' : marketOpen===false ? 'MARKET CLOSED' : feedStatus}
             </span>
             <span className="text-slate-600">|</span>
             <span className="text-slate-400 text-[10px]">{providerName}</span>
@@ -1060,7 +994,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         <div className="px-4 py-1.5 bg-amber-950/60 border-b border-amber-800/40 flex items-center gap-2 text-[10px] text-amber-400">
           <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
           <span>
-            <strong>DELAYED DATA</strong> — Bars are EOD and may not reflect the current market price.
+            <strong>{marketOpen===false?'MARKET CLOSED':'HISTORICAL / DELAYED DATA'}</strong> — {marketOpen===false?'Last available market candles and recorded quote.':'Candles may not reflect a current trade.'}
             {currentPrice != null && (
               <> Latest quote: <strong className="text-amber-200">{market === 'IN' ? '₹' : '$'}{currentPrice.toFixed(2)}</strong></>
             )}
@@ -1072,6 +1006,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       {/* History controls: range changes zoom the observed data, never synthesize candles. */}
       {!useTradingViewStream && <div className="px-3 sm:px-5 py-2 bg-slate-950 border-b border-slate-800 flex items-center gap-2 flex-wrap text-xs">
         <span className="text-slate-400">Range</span>
+        {planValid && <button type="button" aria-expanded={showSetupTools} onClick={()=>setShowSetupTools(v=>!v)} className="min-h-[36px] px-2 rounded border border-slate-700 text-slate-300">Chart tools {showSetupTools ? '▴' : '▾'}</button>}
         {([[1,'1D'],[5,'5D'],[30,'1M'],[90,'3M'],[180,'6M'],['YTD','YTD'],[365,'1Y'],[730,'2Y'],[1826,'5Y']] as const).map(([days,label]) =>
           <button key={label} type="button" onClick={() => selectRange(days)} disabled={!chartBars.length}
             className="px-2 py-1 rounded border border-slate-800 text-slate-300 hover:bg-slate-800 disabled:opacity-40" aria-label={`Zoom range ${label}`}>{label}</button>)}
@@ -1088,8 +1023,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         {pageNotice && <p role="status" className="basis-full text-amber-300 text-[11px]">{pageNotice}</p>}
       </div>}
 
-      {/* 2. Controls & Preferences Bar: Moving Averages, Panels, Drawing Tools */}
-      <div className="px-3 sm:px-5 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 text-xs overflow-x-auto scrollbar-none">
+      {/* 2. Advanced tools are available on demand; the planned chart defaults to a clear pane. */}
+      {(!planValid || showSetupTools) && <div className="px-3 sm:px-5 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 text-xs overflow-x-auto scrollbar-none">
         {/* Moving Averages & Indicator Toggles */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="text-slate-500 text-[11px] font-semibold flex items-center gap-1">
@@ -1185,7 +1120,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </button>
 
           {/* Strategy Levels Hide/Show Toggles */}
-          {(effectiveTrigger || effectiveStop || strategyData) && (
+          {planValid && (
             <div className="flex flex-wrap items-center gap-1.5 pl-2 border-l border-slate-800">
               <span className="text-slate-500 text-[11px] font-semibold flex items-center gap-1">
                 <Target className="w-3.5 h-3.5 text-indigo-400" /> Levels:
@@ -1359,15 +1294,15 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5 text-indigo-400" />}
           </button>
         </div>
-      </div>
+      </div>}
 
       {/* 3. Strategy Header Banner: VCP / Pullback Setup, Trigger, SL, Target & Trend Template */}
       {strategyData && (
-        <div className="px-3 sm:px-5 py-2 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2 text-xs overflow-x-auto scrollbar-none">
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="px-3 sm:px-5 py-2 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2 text-xs flex-wrap">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="px-2 py-0.5 rounded font-bold bg-indigo-950 text-indigo-300 border border-indigo-800">
-                {strategyData.setup} SETUP
+                {planValid ? strategyData.setup + ' PLAN' : 'MONITORING / NO ACTIVE PLAN'}
               </span>
               <span
                 className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
@@ -1382,14 +1317,15 @@ export const CandleChart: React.FC<CandleChartProps> = ({
               </span>
             </div>
 
+            {planValid && <span data-testid="setup-position-preview" className="text-slate-400">Planned setup · not a fill{strategyData.setup_session ? ' · ' + strategyData.setup_session : ''}{planAnchor < 0 ? ' · exact setup candle unavailable' : ''}</span>}
             {effectiveTrigger && (
               <span className="font-mono text-emerald-400 font-semibold">
-                Buy Trigger: ₹{effectiveTrigger.toFixed(2)}
+                Planned entry: ₹{effectiveTrigger.toFixed(2)}
               </span>
             )}
             {effectiveEntryHigh && (
               <span className="font-mono text-teal-400 text-slate-400">
-                Zone Ceiling: ₹{effectiveEntryHigh.toFixed(2)}
+                Entry ceiling: ₹{effectiveEntryHigh.toFixed(2)}
               </span>
             )}
             {effectiveStop && (
@@ -1404,7 +1340,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {planAnchor >= 0 && <button className="min-h-[44px] px-3 rounded bg-slate-800 text-indigo-300" onClick={()=>chartInstanceRef.current?.timeScale().setVisibleLogicalRange({from:Math.max(0,planAnchor-42),to:planAnchor+14})}>Focus setup</button>}
             {/* Trend Template Pass/Fail badge */}
             {strategyData.trend_template && strategyData.trend_template.length > 0 && (
               <button
@@ -1496,7 +1433,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       )}
 
       {/* 5. Chart Body: Lightweight Charts Canvas + Interactive SVG Drawing Overlay OR TradingView Realtime */}
-      <div className={`relative w-full flex-1 ${isExpanded ? 'min-h-[460px] sm:min-h-[720px] h-full sm:h-[calc(100vh-140px)]' : 'min-h-[380px] sm:min-h-[560px] h-[400px] sm:h-[560px]'} bg-slate-950`}>
+      <div className={`relative w-full flex-1 ${planValid && !isExpanded ? 'min-h-[330px]' : isExpanded ? 'min-h-[460px] sm:min-h-[720px] h-full sm:h-[calc(100vh-140px)]' : 'min-h-[380px] sm:min-h-[560px] h-[400px] sm:h-[560px]'} bg-slate-950`}
+        style={planValid && !isExpanded ? {height:'clamp(330px, calc(100dvh - 325px), 650px)',flex:'0 0 auto'} : undefined}>
         {!staticDataset && useTradingViewStream ? (
           <TradingViewRealtimeChart
             symbol={symbol}
@@ -1552,7 +1490,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             <div
               ref={chartContainerRef}
               data-testid={isChartReady && !loading ? "chart-ready" : undefined}
-              className={`w-full ${isExpanded ? "h-full min-h-[460px] sm:min-h-[720px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
+              className={`w-full ${planValid && !isExpanded ? "h-full min-h-[330px]" : isExpanded ? "h-full min-h-[460px] sm:min-h-[720px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
             />
 
         {/* SVG Drawing Overlay */}
