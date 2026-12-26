@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.virtual_capital import VIRTUAL_CAPITAL_INR
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ HoldingDays = Annotated[int, Field(ge=1, le=60)]
 class RunRequest(BaseModel):
     strategy_id: str = Field(..., min_length=1, description="S01..S10")
     holding_days: HoldingDays
-    capital: float = Field(default=500_000.0, ge=1000, allow_inf_nan=False)
+    capital: float = Field(default=VIRTUAL_CAPITAL_INR, ge=VIRTUAL_CAPITAL_INR, le=VIRTUAL_CAPITAL_INR, allow_inf_nan=False, description="Fixed virtual INR capital per strategy")
     risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
     max_positions: int = Field(default=5, ge=1, le=20)
 
@@ -54,7 +55,7 @@ class RunRequest(BaseModel):
 class RunAllRequest(BaseModel):
     strategy_ids: Optional[List[str]] = Field(default=None, min_length=1)  # None = all enabled
     holding_days: List[HoldingDays] = Field(default_factory=lambda: [4, 7, 10, 15], min_length=1, max_length=60)
-    capital: float = Field(default=500_000.0, ge=1000, allow_inf_nan=False)
+    capital: float = Field(default=VIRTUAL_CAPITAL_INR, ge=VIRTUAL_CAPITAL_INR, le=VIRTUAL_CAPITAL_INR, allow_inf_nan=False, description="Fixed virtual INR capital per strategy")
     risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
     max_positions: int = Field(default=5, ge=1, le=20)
 
@@ -74,7 +75,7 @@ class StudyStrategySelection(BaseModel):
 class StudyCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     strategies: List[StudyStrategySelection] = Field(min_length=1, max_length=5)
-    capital: float = Field(default=500_000.0, ge=1000, allow_inf_nan=False)
+    capital: float = Field(default=VIRTUAL_CAPITAL_INR, ge=VIRTUAL_CAPITAL_INR, le=VIRTUAL_CAPITAL_INR, allow_inf_nan=False, description="Fixed virtual INR capital per strategy")
     risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
     max_positions: int = Field(default=5, ge=1, le=20)
     kill_switch_threshold_pct: float = Field(default=10.0, gt=0, le=100, allow_inf_nan=False)
@@ -195,7 +196,7 @@ def submit_run(req: RunRequest, db: Session = Depends(get_db)):
         risk_pct=req.risk_pct,
         max_positions=req.max_positions,
     )
-    return {"run_id": run_id, "status": "PENDING", "strategy_id": req.strategy_id, "holding_days": req.holding_days}
+    return {"run_id": run_id, "status": "PENDING", "strategy_id": req.strategy_id, "holding_days": req.holding_days, "capital": VIRTUAL_CAPITAL_INR}
 
 
 @router.post("/run-all")
@@ -232,9 +233,9 @@ def submit_run_all(req: RunAllRequest, db: Session = Depends(get_db)):
                 risk_pct=req.risk_pct,
                 max_positions=req.max_positions,
             )
-            submitted.append({"run_id": run_id, "strategy_id": strat.id, "holding_days": hd})
+            submitted.append({"run_id": run_id, "strategy_id": strat.id, "holding_days": hd, "capital": VIRTUAL_CAPITAL_INR})
 
-    return {"submitted": submitted, "count": len(submitted)}
+    return {"submitted": submitted, "count": len(submitted), "capital_per_strategy": VIRTUAL_CAPITAL_INR}
 
 
 @router.get("/runs")
@@ -257,6 +258,7 @@ def list_runs(
             "id": r.id,
             "strategy_id": r.strategy_id,
             "holding_days": r.holding_days,
+            "capital": r.capital,
             "status": r.status,
             "progress_pct": r.progress_pct,
             "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
@@ -304,8 +306,8 @@ def list_results(
     db: Session = Depends(get_db),
 ):
     """List backtest results."""
-    from app.lab.models_lab import LabResult
-    q = db.query(LabResult)
+    from app.lab.models_lab import LabResult, LabRun
+    q = db.query(LabResult, LabRun.capital).outerjoin(LabRun, LabResult.run_id == LabRun.id)
     if strategy_id:
         q = q.filter(LabResult.strategy_id == strategy_id)
     if holding_days:
@@ -313,21 +315,24 @@ def list_results(
     if sample_ok_only:
         q = q.filter(LabResult.sample_ok == True)
     results = q.order_by(LabResult.strategy_id, LabResult.holding_days).all()
-    return [_result_to_dict(r) for r in results]
+    return [_result_to_dict(r, capital) for r, capital in results]
 
 
 @router.get("/results/{strategy_id}")
 def get_strategy_results(strategy_id: str, db: Session = Depends(get_db)):
     """Get all results for a specific strategy."""
-    from app.lab.models_lab import LabResult
-    results = db.query(LabResult).filter(LabResult.strategy_id == strategy_id).order_by(LabResult.holding_days).all()
-    return [_result_to_dict(r) for r in results]
+    from app.lab.models_lab import LabResult, LabRun
+    results = (db.query(LabResult, LabRun.capital).outerjoin(LabRun, LabResult.run_id == LabRun.id)
+               .filter(LabResult.strategy_id == strategy_id).order_by(LabResult.holding_days).all())
+    return [_result_to_dict(r, capital) for r, capital in results]
 
 
-def _result_to_dict(r) -> Dict:
+def _result_to_dict(r, capital: Optional[float] = None) -> Dict:
     return {
         "id": r.id,
         "run_id": r.run_id,
+        "capital": capital,
+        "legacy_capital": capital != VIRTUAL_CAPITAL_INR,
         "strategy_id": r.strategy_id,
         "holding_days": r.holding_days,
         "total_trades": r.total_trades,
@@ -358,16 +363,20 @@ def _result_to_dict(r) -> Dict:
 @router.get("/rank")
 def get_ranked_results(db: Session = Depends(get_db)):
     """Return results ranked by median net expectancy with auto-selection flags."""
-    from app.lab.models_lab import LabResult
+    from app.lab.models_lab import LabResult, LabRun
     from app.lab.ranking import rank_strategies
 
-    results = db.query(LabResult).order_by(LabResult.strategy_id, LabResult.holding_days).all()
-    result_dicts = [_result_to_dict(r) for r in results]
-    ranked = rank_strategies(result_dicts)
+    results = (db.query(LabResult, LabRun.capital).outerjoin(LabRun, LabResult.run_id == LabRun.id)
+               .order_by(LabResult.strategy_id, LabResult.holding_days).all())
+    comparable = [_result_to_dict(r, capital) for r, capital in results if capital == VIRTUAL_CAPITAL_INR]
+    ranked = rank_strategies(comparable)
     return {
         "ranked": ranked,
+        "capital_per_strategy": VIRTUAL_CAPITAL_INR,
+        "legacy_results_count": len(results) - len(comparable),
         "disclaimer": (
             "Backtest on current Nifty stocks may contain survivorship bias. "
+            "Only fixed INR 20,000 runs are ranked together; legacy capital results remain historical. "
             "Rankings screen ideas; forward paper results provide prospective evidence."
         ),
     }
@@ -436,7 +445,8 @@ def create_study(req: StudyCreateRequest, db: Session = Depends(get_db)):
         db.add(ss)
 
     db.commit()
-    return {"study_id": study_id, "status": "ACTIVE", "start_date": str(start_date)}
+    return {"study_id": study_id, "status": "ACTIVE", "start_date": str(start_date),
+            "capital_per_strategy": VIRTUAL_CAPITAL_INR}
 
 
 @router.get("/study")
@@ -452,6 +462,8 @@ def list_studies(db: Session = Depends(get_db)):
             "start_date": str(s.start_date),
             "planned_end_date": str(s.planned_end_date) if s.planned_end_date else None,
             "capital": s.capital,
+            "capital_per_strategy": s.capital,
+            "legacy_capital": s.capital != VIRTUAL_CAPITAL_INR,
             "kill_switch_triggered": s.kill_switch_triggered,
             "strategies": json.loads(s.strategies_json) if s.strategies_json else [],
             "created_at": s.created_at.isoformat() if s.created_at else None,
@@ -529,6 +541,8 @@ def get_study(study_id: str, db: Session = Depends(get_db)):
         "status": study.status,
         "start_date": str(study.start_date),
         "capital": study.capital,
+        "capital_per_strategy": study.capital,
+        "legacy_capital": study.capital != VIRTUAL_CAPITAL_INR,
         "kill_switch_threshold_pct": study.kill_switch_threshold_pct,
         "kill_switch_triggered": study.kill_switch_triggered,
         "last_evaluated_at": last_eval.completed_at.isoformat() if (last_eval and last_eval.completed_at) else None,

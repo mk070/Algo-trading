@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from app.virtual_capital import VIRTUAL_CAPITAL_INR, require_virtual_capital
+
 logger = logging.getLogger(__name__)
 
 # Queue holding job specifications for sequential processing
@@ -285,7 +287,7 @@ def submit_backtest_job(
     strategy_id: str,
     holding_days: int,
     params: Dict[str, Any],
-    capital: float = 500_000.0,
+    capital: float = VIRTUAL_CAPITAL_INR,
     risk_pct: float = 0.5,
     max_positions: int = 5,
 ) -> str:
@@ -296,6 +298,7 @@ def submit_backtest_job(
     from app.lab.models_lab import LabRun
     from app.lab.engine import compute_config_hash
 
+    capital = require_virtual_capital(capital)
     config_hash = compute_config_hash(strategy_id, params, holding_days)
     run_id = str(uuid.uuid4())
 

@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.engine.ai_research_assistant import ai_research_assistant
 from app.settings import settings
+from app.virtual_capital import VIRTUAL_CAPITAL_INR
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -121,7 +122,7 @@ def get_paper_trading_overview():
             "name": strat_name,
             "status": status,
             "buffer_band": buffer_band,
-            "simulated_capital": 20000.0,
+            "simulated_capital": (replay_data.get("simulated_capital_per_strategy") if replay_data else None),
             # All metrics default to None — rendered as "No data" in the UI.
             "final_equity": None,
             "cagr_pct": None,
@@ -186,7 +187,9 @@ def get_paper_trading_overview():
         benchmark_summary["data_source"] = "HISTORICAL_REPLAY"
 
     return {
-        "disclaimer": "Simulated Research Capital (INR 20,000.00 each) — Not Deployable Broker Funds.",
+        "disclaimer": "Frozen historical replay; recorded capital is preserved. New paper studies use INR 20,000 per strategy. No broker funds.",
+        "recorded_replay_capital_per_strategy": replay_data.get("simulated_capital_per_strategy") if replay_data else None,
+        "new_paper_capital_per_strategy": VIRTUAL_CAPITAL_INR,
         "phase_status": "PHASE_4_VALIDATION_FREEZE — Prospective paper trading PAUSED. Display is historical replay only.",
         "replay_loaded": replay_loaded,
         "replay_period": replay_period,
@@ -575,7 +578,8 @@ def get_prospective_paper_overview():
             }
 
     return {
-        "disclaimer": "Simulated Research Capital (INR 17,500.00 each) — Forward Paper Observation Only. No real funds.",
+        "disclaimer": "Legacy Cycle 4 baseline (INR 17,500 per portfolio); archived account capital is preserved. New paper studies use INR 20,000 per strategy. No real funds.",
+        "new_paper_capital_per_strategy": VIRTUAL_CAPITAL_INR,
         "study_status": study_status,
         "forward_paper_trading_enabled": settings.forward_paper_trading_enabled,
         "data_source": data_src,
@@ -637,6 +641,7 @@ def get_prospective_strategy_detail(strategy_id: str):
         "orders_journal": orders_audit[-100:],
         "last_processed_date": acc_state.get("last_processed_date") if acc_state else None,
         "valuation_completeness": is_complete_val,
-        "disclaimer": "Simulated Research Capital (INR 17,500.00) — Prospective Paper Observation Only.",
+        "disclaimer": "Legacy Cycle 4 baseline (INR 17,500); archived account capital is preserved. New paper studies use INR 20,000 per strategy.",
+        "new_paper_capital_per_strategy": VIRTUAL_CAPITAL_INR,
     }
 

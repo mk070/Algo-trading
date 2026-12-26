@@ -9,6 +9,11 @@ on:
       study_id:
         description: 'Optional study ID to evaluate (leave blank for all active studies)'
         required: false
+      preflight_only:
+        description: 'Check credentials, database, paper gates and active studies without running evaluation'
+        type: boolean
+        default: false
+        required: false
 
 concurrency:
   group: lab-nightly
@@ -19,14 +24,18 @@ jobs:
     name: Trigger nightly paper evaluation
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      BACKEND_URL: ${{ secrets.BACKEND_URL }}
+      API_TOKEN: ${{ secrets.API_TOKEN }}
+      STUDY_ID: ${{ inputs.study_id }}
     steps:
       - name: Validate required repository secrets
         run: |
           MISSING=""
-          if [ -z "${{ secrets.BACKEND_URL }}" ]; then
+          if [ -z "$BACKEND_URL" ]; then
             MISSING="BACKEND_URL $MISSING"
           fi
-          if [ -z "${{ secrets.API_TOKEN }}" ]; then
+          if [ -z "$API_TOKEN" ]; then
             MISSING="API_TOKEN $MISSING"
           fi
           if [ -n "$MISSING" ]; then
@@ -34,11 +43,30 @@ jobs:
             exit 1
           fi
 
-      - name: Call nightly evaluation endpoint
-        env:
-          STUDY_ID: ${{ inputs.study_id }}
+      - name: Read-only paper readiness preflight
         run: |
-          BACKEND_URL="${{ secrets.BACKEND_URL }}"
+          query_args=()
+          if [ -n "$STUDY_ID" ]; then
+            query_args=(--url-query "study_id=$STUDY_ID")
+          fi
+          curl -fsS --retry 2 --retry-delay 15 --max-time 120 "${query_args[@]}" \
+            "${BACKEND_URL%/}/api/lab/jobs/readiness" \
+            -H "Authorization: Bearer $API_TOKEN" \
+            -o /tmp/paper_readiness.json
+          python3 -c "
+          import json, sys
+          data = json.load(open('/tmp/paper_readiness.json'))
+          print('Database:', data.get('db_status'), 'Schema:', data.get('schema_status'))
+          print('Lab enabled:', data.get('lab_paper_enabled'), 'Legacy enabled:', data.get('legacy_paper_enabled'))
+          print('Active studies:', data.get('active_studies'), 'Reason:', data.get('reason'))
+          print('Telegram:', data.get('lab_telegram_signals_enabled'), 'Configured:', data.get('telegram_configured'), 'Alerts enabled:', data.get('alerts_enabled'))
+          if data.get('status') != 'READY':
+              sys.exit('Paper readiness check failed; evaluation not triggered.')
+          "
+
+      - name: Call nightly evaluation endpoint
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preflight_only }}
+        run: |
           echo "Triggering nightly ingestion and evaluation at $BACKEND_URL/api/lab/jobs/nightly"
 
           query_args=()
@@ -46,8 +74,8 @@ jobs:
             query_args=(--url-query "study_id=$STUDY_ID")
           fi
           curl -f --retry 3 --retry-delay 30 --max-time 300 "${query_args[@]}" \
-            -X POST "${BACKEND_URL}/api/lab/jobs/nightly" \
-            -H "Authorization: Bearer ${{ secrets.API_TOKEN }}" \
+            -X POST "${BACKEND_URL%/}/api/lab/jobs/nightly" \
+            -H "Authorization: Bearer $API_TOKEN" \
             -H "Content-Type: application/json" \
             -o /tmp/eval_result.json
 

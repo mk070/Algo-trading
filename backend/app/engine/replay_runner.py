@@ -28,6 +28,7 @@ import pandas as pd
 
 from app.engine.calendars import get_expected_trading_days, is_exchange_holiday
 from app.engine.paper_broker import DeterministicPaperBroker, safe_json_serialize
+from app.virtual_capital import VIRTUAL_CAPITAL_INR, require_virtual_capital
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 def compute_performance_metrics(
     daily_snapshots: List[Dict[str, Any]],
     trades: List[Dict[str, Any]],
-    initial_capital: float = 20000.0,
+    initial_capital: float = VIRTUAL_CAPITAL_INR,
     risk_free_rate: float = 0.06,
 ) -> Dict[str, Any]:
     """Computes comprehensive quantitative performance and risk metrics."""
@@ -148,14 +149,14 @@ class HistoricalReplayRunner:
         benchmark_path: str = "data/research/benchmark_series.parquet",
         universe_path: str = "data/universe/research_universe_v1.csv",
         output_dir: str = "research/cycle4/replay_state",
-        initial_capital: float = 20000.0,
+        initial_capital: float = VIRTUAL_CAPITAL_INR,
     ):
+        self.initial_capital = require_virtual_capital(initial_capital)
         self.snapshot_path = Path(snapshot_path)
         self.benchmark_path = Path(benchmark_path)
         self.universe_path = Path(universe_path)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self.initial_capital = initial_capital
 
         if not self.snapshot_path.exists():
             raise FileNotFoundError(f"Snapshot missing: {self.snapshot_path}")
@@ -379,6 +380,17 @@ class HistoricalReplayRunner:
     def run_replay(self, stress_multiplier: float = 1.0) -> Dict[str, Any]:
         """Runs historical replay simulation for all strategies."""
         prefix = "stress_" if stress_multiplier > 1.0 else "normal_"
+        # Frozen historical results are evidence, not a destination for new runs.
+        if (self.output_dir / f"replay_{prefix}results.json").exists():
+            raise RuntimeError("Historical replay already exists; use a new output directory for a new virtual-capital test")
+        broker_dir = self.output_dir / f"broker_{prefix}run"
+        for existing_state in broker_dir.glob("*_state.json"):
+            try:
+                recorded = json.loads(existing_state.read_text(encoding="utf-8"))["initial_capital"]
+            except (OSError, ValueError, KeyError, TypeError):
+                raise RuntimeError("Existing replay account has unknown capital; use a new output directory")
+            if recorded != VIRTUAL_CAPITAL_INR:
+                raise RuntimeError("Existing replay account has legacy capital; use a new output directory")
         scenario_name = "2x Cost Stress Scenario" if stress_multiplier > 1.0 else "Normal Cost Base Scenario"
         logger.info(f"Starting Historical Replay ({scenario_name})...")
 

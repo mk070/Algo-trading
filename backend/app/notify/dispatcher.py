@@ -236,7 +236,7 @@ class NotificationDispatcher:
         # 1. Deliver to Telegram with retry (only for meaningful alert types)
         delivered = False
         retries_used = 0
-        if alert_type in self.TELEGRAM_ALLOWED_ALERT_TYPES:
+        if alert_type in self.TELEGRAM_ALLOWED_ALERT_TYPES and not settings.lab_telegram_only:
             delivered, retries_used = self._deliver_telegram_with_retry(msg_text, max_retries=max_retries)
 
         # 2. Persist to DB
@@ -299,6 +299,8 @@ class NotificationDispatcher:
         max_repeats: int = 3,
     ) -> List[int]:
         """Checks for unacknowledged critical alerts and dispatches reminders."""
+        if not settings.alerts_enabled or settings.lab_telegram_only:
+            return []
         now = datetime.datetime.utcnow()
         cutoff_min = now - datetime.timedelta(minutes=max_age_min)
         interval_cutoff = now - datetime.timedelta(minutes=repeat_interval_min)

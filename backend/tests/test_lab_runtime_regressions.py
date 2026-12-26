@@ -197,3 +197,27 @@ def test_nightly_same_session_success_skips_duplicate_fetch(monkeypatch, mem_db)
     assert result["status"] == "OK" and result["successful"] == 1
     assert result["results"][0]["already_current"] is True
     refresh.assert_not_called()
+
+
+
+def test_paper_job_readiness_is_read_only_and_excludes_test_studies(mem_db, monkeypatch):
+    from app.api import routes_lab_paper as api
+    from app.settings import settings
+
+    monkeypatch.setattr(settings, "lab_paper_enabled", True)
+    monkeypatch.setattr(settings, "forward_paper_trading_enabled", False)
+    monkeypatch.setattr(api, "check_db_health", lambda: {"status": "HEALTHY", "schema": {"status": "READY"}})
+    for sid, is_test in (("real-study", False), ("test-study", True)):
+        mem_db.add(LabStudy(id=sid, name=sid, status="ACTIVE", start_date=dt.date(2026, 12, 28),
+                            capital=17500, strategies_json="[]", is_test=is_test))
+    mem_db.flush()
+    assert api.get_job_readiness(None, mem_db)["active_studies"] == 1
+    assert api.get_job_readiness("real-study", mem_db)["status"] == "READY"
+    assert api.get_job_readiness("test-study", mem_db)["reason"] == "NO_ACTIVE_STUDIES"
+    monkeypatch.setattr(settings, "forward_paper_trading_enabled", True)
+    assert api.get_job_readiness(None, mem_db)["reason"] == "LEGACY_PAPER_ENABLED"
+    monkeypatch.setattr(settings, "forward_paper_trading_enabled", False)
+    monkeypatch.setattr(settings, "lab_paper_enabled", False)
+    assert api.get_job_readiness(None, mem_db)["reason"] == "LAB_PAPER_DISABLED"
+    monkeypatch.setattr(api, "check_db_health", lambda: {"status": "DEGRADED", "schema": {"status": "MIGRATIONS_REQUIRED"}})
+    assert api.get_job_readiness(None, mem_db)["reason"] == "DATABASE_NOT_READY"

@@ -28,6 +28,7 @@ import pandas as pd
 
 from app.engine.indicators import add_all_indicators
 from app.lab.signals import SIGNAL_FUNCTIONS
+from app.virtual_capital import VIRTUAL_CAPITAL_INR, LEGACY_PRACTICAL_CAPITAL_INR
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,33 @@ def _cost_leg(turnover: float, side: str) -> float:
 
 def _round_trip_cost(entry: float, exit_: float, qty: int) -> float:
     return _cost_leg(entry * qty, "BUY") + _cost_leg(exit_ * qty, "SELL")
+
+
+def _size_paper_entry(entry_price: float, stop_price: Optional[float], capital: float,
+                      risk_pct: float, cash: float) -> int:
+    """Shared whole-share, cash, risk, position-cap and estimated fee filter.
+
+    Both next-session previews and actual open fills must pass these same
+    safeguards; the actual open is always checked again when it arrives.
+    """
+    if not all(math.isfinite(x) for x in (entry_price, capital, risk_pct, cash)):
+        return 0
+    if entry_price <= 0 or capital <= 0 or risk_pct <= 0 or cash <= 0:
+        return 0
+    if stop_price is not None and (not math.isfinite(stop_price) or stop_price <= 0):
+        return 0
+    risk_per_share = entry_price - stop_price if stop_price is not None else entry_price * 0.02
+    if risk_per_share <= 0:
+        return 0
+    qty = min(int(capital * (risk_pct / 100.0) / risk_per_share),
+              int(capital * 0.20 / entry_price), int(cash / entry_price))
+    while qty > 0 and entry_price * qty + _cost_leg(entry_price * qty, "BUY") > cash:
+        qty -= 1
+    if qty <= 0:
+        return 0
+    if _round_trip_cost(entry_price, entry_price, qty) / (risk_per_share * qty) > 0.25:
+        return 0
+    return qty
 
 
 def make_trade_key(study_id: str, strategy_id: str, config_hash: str, symbol: str, entry_date: Any) -> str:
@@ -151,7 +179,7 @@ def evaluate_study(
     Returns a full evaluation result dict. All DB writes happen in the caller
     (persist_evaluation_result) to keep this function pure/testable.
     """
-    from app.lab.models_lab import LabStudy, LabStudyStrategy, LabStrategy, LabPaperHolding
+    from app.lab.models_lab import LabStudy, LabStudyStrategy, LabStrategy, LabPaperHolding, LabTomorrowOrder
 
     # 1. Load frozen study config
     study = db.query(LabStudy).filter(LabStudy.id == study_id).first()
@@ -213,17 +241,30 @@ def evaluate_study(
     )
     held_symbols = {h.symbol for h in existing_holdings}
 
-    # Collect held symbols and latest bar signal symbols
-    critical_symbols = set(held_symbols)
+    # Existing holdings and pending study orders remain actionable even if their
+    # symbol is stale. A last signal before the study started is merely warm-up
+    # history: it must not block a new study (e.g. a retired historical ticker).
+    existing_pending = (
+        db.query(LabTomorrowOrder).filter(
+            LabTomorrowOrder.study_id == study_id,
+            LabTomorrowOrder.status == "PENDING",
+            LabTomorrowOrder.signal_date >= study_start,
+        ).all() if db else []
+    )
+    critical_symbols = held_symbols | {o.symbol for o in existing_pending}
     for ss in study_strategies:
         s_fn = SIGNAL_FUNCTIONS.get(ss.strategy_id)
         s_params = json.loads(ss.parameters_json) if ss.parameters_json else {}
         if not s_fn:
             continue
         for sym, df in bars_dict.items():
-            if len(df) < 50:
+            if len(df) < 50 or "date" not in df.columns:
                 continue
             try:
+                dates = pd.to_datetime(df["date"]).dt.date
+                latest = dates.max()
+                if pd.isna(latest) or latest < study_start:
+                    continue
                 sig = s_fn(df, s_params)
                 if len(sig) > 0 and bool(sig.iloc[-1]):
                     critical_symbols.add(sym)
@@ -278,7 +319,7 @@ def evaluate_study(
 
     # Incomplete critical data must not overwrite existing trade/equity/holding rows.
     # Retain the stored holding snapshot and report the incomplete attempt to the audit log.
-    if stale_symbols:
+    def partial_stale_result():
         strat_by_id = {ss.strategy_id: ss for ss in study_strategies}
         held = []
         for holding in existing_holdings:
@@ -303,6 +344,9 @@ def evaluate_study(
             "registry_hash": _compute_registry_hash(study_strategies), "engine_version": ENGINE_VERSION,
             "closed_trades": [], "open_positions": held, "tomorrow_orders": {}, "daily_equity": {},
         }
+
+    if stale_symbols:
+        return partial_stale_result()
 
     # A rolling historical window must not silently restart an older study.
     if not is_test_study:
@@ -351,6 +395,21 @@ def evaluate_study(
         tomorrow_orders_by_strategy[strategy_id] = tomorrow
         daily_equity_by_strategy[strategy_id] = daily
 
+    # Replay can discover a position from an older, legitimate in-study signal
+    # that is still open on a stale ticker even before any holdings were persisted.
+    # Do not certify a current equity/trade ledger until its exit can be checked.
+    if not is_test_study and expected_last_session:
+        for position in all_open:
+            df = bars_dict.get(position.symbol)
+            if df is None or df.empty or "date" not in df.columns:
+                stale_symbols.add(position.symbol)
+                continue
+            latest = pd.to_datetime(df["date"]).dt.date.max()
+            if pd.isna(latest) or latest < expected_last_session:
+                stale_symbols.add(position.symbol)
+        if stale_symbols:
+            return partial_stale_result()
+
     status = "OK"
     return {
         "status": status,
@@ -395,7 +454,6 @@ def _evaluate_strategy(
         return [], [], [], []
 
     atr_mult = float(params.get("stop_atr_mult", 1.5))
-    risk_amount = capital * (risk_pct / 100.0)
 
     # Rebuild deterministically from the frozen study start. Seeding holdings
     # from the end of a prior evaluation would produce pre-entry exits and
@@ -522,16 +580,8 @@ def _evaluate_strategy(
                 continue
             entry_price = float(df.iloc[i]["open"]) * (1 + SLIPPAGE_PCT)
             stop_price = entry_price - atr_mult * pending["atr"] if strategy_id != "S04" else None
-            risk_ps = entry_price - stop_price if stop_price is not None else entry_price * 0.02
-            if entry_price <= 0 or risk_ps <= 0 or (stop_price is not None and stop_price <= 0):
-                continue
-            qty = min(int(risk_amount / risk_ps), int(capital * 0.20 / entry_price), int(max(0.0, cash) / entry_price))
-            while qty > 0 and entry_price * qty + _cost_leg(entry_price * qty, "BUY") > cash:
-                qty -= 1
+            qty = _size_paper_entry(entry_price, stop_price, capital, risk_pct, cash)
             if qty <= 0:
-                continue
-            est_costs = _round_trip_cost(entry_price, entry_price, qty)
-            if est_costs / (risk_ps * qty) > 0.25 or entry_price * qty > cash:
                 continue
             buy_cost = _cost_leg(entry_price * qty, "BUY")
             cash -= entry_price * qty + buy_cost
@@ -572,6 +622,7 @@ def _evaluate_strategy(
 
         # ── 2. Check for new entry signals ────────────────────────────────────
         is_latest_bar = (today == study_dates[-1]) if study_dates else False
+        preview_cash = cash
 
         for sym in syms_today:
             if sym in open_positions or sym in pending_entries or (stale_symbols and sym in stale_symbols):
@@ -597,13 +648,17 @@ def _evaluate_strategy(
                         atr = curr_bar["close"] * 0.02
                     est_entry = float(curr_bar["close"]) * (1 + SLIPPAGE_PCT)
                     stop_price = est_entry - atr_mult * atr if strategy_id != "S04" else None
-                    risk_ps = est_entry - stop_price if stop_price else est_entry * 0.02
-                    research_qty = min(int(risk_amount / risk_ps), int(capital * 0.20 / est_entry), int(max(0.0, cash) / est_entry)) if risk_ps > 0 and est_entry > 0 else 0
-                    while research_qty > 0 and est_entry * research_qty + _cost_leg(est_entry * research_qty, "BUY") > cash:
-                        research_qty -= 1
+                    research_qty = _size_paper_entry(est_entry, stop_price, capital, risk_pct, preview_cash)
                     if research_qty <= 0:
                         continue
-                    practical_qty = min(int(17500 * (risk_pct / 100.0) / risk_ps), int(17500 / est_entry)) if risk_ps > 0 else 0
+                    # New paper studies use one independent fixed virtual account per strategy.
+                    # Preserve the explicitly legacy comparison budget while applying identical guards.
+                    if capital == VIRTUAL_CAPITAL_INR:
+                        practical_qty = research_qty
+                    else:
+                        practical_qty = _size_paper_entry(est_entry, stop_price, LEGACY_PRACTICAL_CAPITAL_INR,
+                                                          risk_pct, LEGACY_PRACTICAL_CAPITAL_INR)
+                    preview_cash -= est_entry * research_qty + _cost_leg(est_entry * research_qty, "BUY")
 
                     # Build signal context
                     ctx = _build_signal_context(strategy_id, params, curr_bar)

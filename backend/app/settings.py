@@ -250,6 +250,10 @@ class AppSettings(BaseSettings):
 
     # Notifications
     alerts_enabled: bool = Field(default=False, alias="ALERTS_ENABLED")
+    # Separate opt-in paper signal delivery; global alerts switch still applies.
+    lab_telegram_signals_enabled: bool = Field(default=False, alias="LAB_TELEGRAM_SIGNALS_ENABLED")
+    # Optional Lab-only Telegram channel. Default preserves existing alerts.
+    lab_telegram_only: bool = Field(default=False, alias="LAB_TELEGRAM_ONLY")
     telegram_bot_token: Optional[str] = Field(default=None, alias="TELEGRAM_BOT_TOKEN")
     telegram_chat_id: Optional[str] = Field(default=None, alias="TELEGRAM_CHAT_ID")
 

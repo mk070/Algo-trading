@@ -12,10 +12,12 @@ a stale parquet snapshot.
 
 import datetime
 import logging
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, exists, or_
+from sqlalchemy.orm import Session, aliased
 
 from app.models import DailyBar
 from app.settings import DATA_DIR, settings
@@ -115,39 +117,38 @@ PAPER_CACHE_TTL_SECONDS = 600  # 10 minutes
 
 
 def get_indian_paper_universe_symbols() -> List[str]:
-    """Return the snapshot's Indian equities, using positive market membership.
+    """Frozen NSE research equities, excluding configured cross-market collisions.
 
-    A hard-coded US ticker blacklist missed SPY/^GSPC and index benchmarks.
-    Preserve manifest membership while intersecting with the configured NSE equity universe.
+    DailyBar's current primary key is (symbol,date), not (market,symbol,date).
+    A non-frozen or ambiguous symbol cannot safely enter paper evaluation.
+    Missing registry inputs therefore fail closed instead of silently expanding
+    the active strategy universe to an unrelated scanner universe.
     """
     import csv
     import json
-    indian_symbols = set()
-    universe_path = DATA_DIR / "universe" / "research_universe_v1.csv"
-    if universe_path.exists():
+    try:
+        universe_path = DATA_DIR / "universe" / "research_universe_v1.csv"
         with universe_path.open(encoding="utf-8-sig", newline="") as f:
-            indian_symbols.update(
-                row["symbol"] for row in csv.DictReader(f)
-                if row.get("market", "").upper() == "IN" and row.get("instrument_type", "EQUITY") == "EQUITY"
-            )
-    # The preregistered CSV is the frozen universe, not a union with the
-    # application's broader, changing scanner universe.
-    if not indian_symbols:
-        try:
-            from app.engine.universe import universe_manager
-            indian_symbols.update(s.symbol for s in universe_manager.load_universe("IN") if s.market == "IN")
-        except Exception as e:
-            logger.warning("[paper_loader] Could not load NSE universe: %s", type(e).__name__)
-    manifest_path = DATA_DIR / "research" / "research_snapshot_manifest.json"
-    if manifest_path.exists():
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            symbols = indian_symbols.intersection(data.get("symbols", []))
-            if symbols:
-                return sorted(symbols)
-        except Exception as e:
-            logger.warning("[paper_loader] Failed reading snapshot manifest: %s", type(e).__name__)
-    return sorted(indian_symbols)[:100]
+            rows = list(csv.DictReader(f))
+        indian_symbols = {
+            row["symbol"].strip().upper() for row in rows
+            if row.get("market", "").upper() == "IN" and row.get("instrument_type", "").upper() == "EQUITY"
+        }
+        us_symbols = {row["symbol"].strip().upper() for row in rows if row.get("market", "").upper() == "US"}
+        for filename in ("sp500.csv", "sp400.csv"):
+            path = DATA_DIR / "universe" / filename
+            if path.exists():
+                with path.open(encoding="utf-8-sig", newline="") as f:
+                    us_symbols.update(row["symbol"].strip().upper() for row in csv.DictReader(f) if row.get("symbol"))
+        manifest = json.loads((DATA_DIR / "research" / "research_snapshot_manifest.json").read_text(encoding="utf-8"))
+        manifest_symbols = {str(symbol).strip().upper() for symbol in manifest.get("symbols", [])}
+        collisions = indian_symbols & us_symbols
+        if collisions:
+            logger.warning("[paper_loader] Excluding cross-market symbol collisions: %s", sorted(collisions))
+        return sorted((indian_symbols & manifest_symbols) - us_symbols)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning("[paper_loader] Frozen universe unavailable: %s", type(e).__name__)
+        return []
 
 
 def load_research_bars_for_paper(
@@ -160,7 +161,7 @@ def load_research_bars_for_paper(
     """Load bars for forward paper evaluation from Neon PostgreSQL (most current).
 
     Optimized for Neon free plan:
-    - Filters by Indian instruments in SQL.
+    - Uses frozen NSE universe membership and corroborated Indian data provenance in SQL.
     - Selects only required OHLCV columns.
     - Limits to last ~400 sessions (min_date ~600 calendar days ago).
     - In-process TTL cache (10 min) to avoid duplicate egress on repeated queries.
@@ -171,26 +172,32 @@ def load_research_bars_for_paper(
     global _paper_bars_cache
     now = datetime.datetime.now(datetime.timezone.utc)
 
+    # A completed session invalidates the prior session's cache even within TTL.
+    from app.engine.calendars import get_last_completed_trading_session
+    end_date = get_last_completed_trading_session("IN")
     # Only cache the default full-universe request. Targeted reloads must not
     # replace the shared full-universe cache or return an unrelated symbol set.
     cacheable = symbols is None and min_history_bars == 220 and max_sessions == 400
     # 1. Check in-process cache
     if cacheable and not force_refresh and _paper_bars_cache["cached_at"] is not None:
         age = (now - _paper_bars_cache["cached_at"]).total_seconds()
-        if age < PAPER_CACHE_TTL_SECONDS and _paper_bars_cache["bars_dict"]:
+        if (age < PAPER_CACHE_TTL_SECONDS and _paper_bars_cache["bars_dict"]
+                and _paper_bars_cache["data_through_date"] == end_date):
             logger.debug(f"[paper_loader] Using in-process cache ({age:.0f}s old)")
             return dict(_paper_bars_cache["bars_dict"]), _paper_bars_cache["data_through_date"]
 
     bars_dict: Dict[str, pd.DataFrame] = {}
     data_through_date: Optional[datetime.date] = None
 
-    target_symbols = symbols if symbols is not None else get_indian_paper_universe_symbols()
+    # Targeted refreshes cannot introduce a renamed/foreign/non-frozen symbol.
+    canonical = set(get_indian_paper_universe_symbols())
+    target_symbols = sorted(canonical if symbols is None else canonical.intersection(symbols))
     if not target_symbols:
         return {}, None
+    if symbols is not None and set(symbols) - canonical:
+        logger.warning("[paper_loader] Rejected non-frozen requested symbols: %s", sorted(set(symbols) - canonical))
 
     # Calculate min_date for ~400 trading sessions (approx 600 calendar days)
-    from app.engine.calendars import get_last_completed_trading_session
-    end_date = get_last_completed_trading_session("IN")
     min_date = end_date - datetime.timedelta(days=int(max_sessions * 1.5))
 
     _db = db
@@ -205,6 +212,26 @@ def load_research_bars_for_paper(
     def _query_db(session) -> Tuple[Dict[str, pd.DataFrame], Optional[datetime.date]]:
         try:
             from app.models import Instrument
+            # The canonical dataset can legitimately have no instrument metadata
+            # (e.g. restored DB with market bars but an empty instrument catalog).
+            # Never assume all rows from a shared ticker are Indian: reject any
+            # explicit conflicting market metadata. Yahoo's source name alone does
+            # not indicate exchange, so require either IN metadata or recent bars
+            # from an Indian primary provider for the same frozen symbol.
+            primary_sources = ("angelone", "upstox")
+            primary = aliased(DailyBar)
+            has_primary_history = exists().where(and_(
+                primary.symbol == DailyBar.symbol,
+                primary.date >= min_date,
+                primary.date <= end_date,
+                primary.source.in_(primary_sources),
+            ))
+            has_indian_metadata = exists().where(and_(
+                Instrument.symbol == DailyBar.symbol, Instrument.market == "IN",
+            ))
+            conflicting_metadata = exists().where(and_(
+                Instrument.symbol == DailyBar.symbol, Instrument.market != "IN",
+            ))
             # Project only needed columns in SQL
             q = (
                 session.query(
@@ -220,16 +247,17 @@ def load_research_bars_for_paper(
                     DailyBar.split_adj_close,
                     DailyBar.volume,
                 )
-                .join(Instrument, Instrument.symbol == DailyBar.symbol)
                 .filter(
-                    Instrument.market == "IN",
+                    DailyBar.symbol.in_(target_symbols),
                     DailyBar.date >= min_date,
                     DailyBar.date <= end_date,
-                    DailyBar.source.notin_(["synthetic_fixture", "mock", "synthetic_fallback"]),
+                    ~conflicting_metadata,
+                    or_(
+                        DailyBar.source.in_(primary_sources),
+                        and_(DailyBar.source == "yfinance", or_(has_indian_metadata, has_primary_history)),
+                    ),
                 )
             )
-            if target_symbols:
-                q = q.filter(DailyBar.symbol.in_(target_symbols))
 
             q = q.order_by(DailyBar.symbol.asc(), DailyBar.date.asc())
             rows = q.all()
@@ -248,21 +276,30 @@ def load_research_bars_for_paper(
             result_dict: Dict[str, list] = {}
 
             for r in rows:
-                row_dict = {
-                    "date": r.date,
-                    "open": float(r.split_adj_open or r.open or 0),
-                    "high": float(r.split_adj_high or r.high or 0),
-                    "low": float(r.split_adj_low or r.low or 0),
-                    "close": float(r.split_adj_close or r.close or 0),
-                    "volume": float(r.volume or 0),
-                }
+                if r.symbol not in target_symbols:
+                    continue
+                try:
+                    row_dict = {
+                        "date": r.date,
+                        **{field: float(getattr(r, f"split_adj_{field}") if getattr(r, f"split_adj_{field}") is not None else getattr(r, field))
+                           for field in ("open", "high", "low", "close")},
+                        "volume": float(r.volume),
+                    }
+                except (TypeError, ValueError):
+                    continue
+                prices = [row_dict[field] for field in ("open", "high", "low", "close")]
+                if (not all(math.isfinite(price) and price > 0 for price in prices)
+                        or not math.isfinite(row_dict["volume"]) or row_dict["volume"] < 0
+                        or row_dict["high"] < max(row_dict["open"], row_dict["close"])
+                        or row_dict["low"] > min(row_dict["open"], row_dict["close"])):
+                    continue  # Do not invent/repair invalid prices during forward evaluation.
                 result_dict.setdefault(r.symbol, []).append(row_dict)
 
             out: Dict[str, pd.DataFrame] = {}
             for sym, items in result_dict.items():
                 df = pd.DataFrame(items)
                 df["date"] = pd.to_datetime(df["date"]).dt.date
-                df = df.sort_values("date").reset_index(drop=True)
+                df = df.sort_values("date").drop_duplicates("date", keep="last").reset_index(drop=True)
                 if len(df) >= min_history_bars:
                     out[sym] = df
 
@@ -285,30 +322,10 @@ def load_research_bars_for_paper(
         except Exception as e:
             logger.warning(f"[paper_loader] DB session failed: {e}")
 
-    # Fallback to local parquet snapshot if DB returned nothing
+    # The frozen research Parquet may be weeks behind the current market. It
+    # cannot be presented as production forward paper data on a DB outage.
     if not bars_dict:
-        logger.warning("[paper_loader] DB unavailable — falling back to local parquet snapshot")
-        snapshot_path = get_research_snapshot_path()
-        if snapshot_path and snapshot_path.exists():
-            try:
-                raw = pd.read_parquet(snapshot_path)
-                if "date" in raw.columns:
-                    raw["date"] = pd.to_datetime(raw["date"]).dt.date
-                if target_symbols:
-                    raw = raw[raw["symbol"].isin(target_symbols)]
-                raw = raw[(raw["date"] >= min_date) & (raw["date"] <= end_date)]
-                if "source" in raw.columns:
-                    raw = raw[~raw["source"].isin(["synthetic_fixture", "mock", "synthetic_fallback"])]
-                for sym, grp in raw.groupby("symbol"):
-                    df = grp.sort_values("date").reset_index(drop=True)
-                    if len(df) >= min_history_bars:
-                        bars_dict[sym] = df
-                if bars_dict:
-                    all_dates = [d for df in bars_dict.values() for d in df["date"].tolist()]
-                    data_through_date = max(all_dates) if all_dates else None
-                    logger.info(f"[paper_loader] Parquet fallback loaded {len(bars_dict)} symbols through {data_through_date}")
-            except Exception as e:
-                logger.error(f"[paper_loader] Parquet fallback also failed: {e}")
+        logger.warning("[paper_loader] No eligible current-source bars; forward evaluation must fail closed")
 
     # Update cache
     if cacheable and bars_dict:

@@ -22,6 +22,14 @@ services:
         value: false
       - key: LAB_PAPER_ENABLED
         value: true
+      # Only explicitly authorized paper research signals; never broker execution.
+      - key: ALERTS_ENABLED
+        value: true
+      - key: LAB_TELEGRAM_SIGNALS_ENABLED
+        value: true
+      # Keep previously authorized general notifications unchanged.
+      - key: LAB_TELEGRAM_ONLY
+        value: false
 
 # Daily Lab evaluation is triggered by .github/workflows/lab_nightly.yml.
 # Do not provision a Render cron service: it has a minimum monthly charge.

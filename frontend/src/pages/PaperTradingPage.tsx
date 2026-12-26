@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { VIRTUAL_CAPITAL_INR, formatVirtualCapital } from '../constants/virtualCapital';
 import {
   AlertTriangle,
   Archive,
@@ -31,7 +33,7 @@ interface StrategyCard {
   name: string;
   status: string;
   buffer_band?: string;
-  simulated_capital?: number;
+  simulated_capital?: number | null;
   final_equity?: number | null;
   cagr_pct?: number | null;
   max_drawdown_pct?: number | null;
@@ -46,6 +48,8 @@ interface ReplayOverviewData {
   disclaimer: string;
   phase_status: string;
   replay_loaded: boolean;
+  recorded_replay_capital_per_strategy?: number | null;
+  new_paper_capital_per_strategy?: number;
   replay_period?: {
     start_date?: string;
     end_date?: string;
@@ -374,7 +378,7 @@ export const PaperTradingPage: React.FC = () => {
             Paper-Trading & Strategy Observation Desk
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Controlled environment for prospective forward observation and historical counterfactual replay.
+            New paper strategies receive {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} virtual starting capital each. The panels below preserve historical replay and legacy Cycle 4 telemetry.
           </p>
         </div>
 
@@ -390,7 +394,7 @@ export const PaperTradingPage: React.FC = () => {
               }`}
             >
               <PlayCircle className="w-3.5 h-3.5" />
-              Prospective Paper Tracking
+              Legacy Cycle 4 Tracking
               <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-950/80 text-amber-300 border border-amber-800">
                 Awaiting Approval
               </span>
@@ -428,6 +432,11 @@ export const PaperTradingPage: React.FC = () => {
         </div>
       </div>
 
+      <div className="p-4 rounded-xl bg-indigo-950/40 border border-indigo-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm text-slate-200"><strong>New forward paper studies:</strong> {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} independently per strategy, no real funds. Legacy Cycle 4 is archived and should remain disabled.</div>
+        <div className="flex gap-2"><Link to="/strategy-lab?tab=paper" className="px-3 py-2 rounded-lg border border-indigo-700 text-indigo-200 text-xs font-semibold">View paper studies</Link><Link to="/strategy-lab?tab=rank" className="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold">Create new paper study</Link></div>
+      </div>
+
       {/* ======================================================================= */}
       {/* SECTION 1: PROSPECTIVE PAPER TRACKING (CYCLE 4)                         */}
       {/* ======================================================================= */}
@@ -461,7 +470,7 @@ export const PaperTradingPage: React.FC = () => {
               </span>
               <span className="flex items-center gap-1">
                 <Scale className="w-3.5 h-3.5 text-emerald-400" />
-                Capital: ₹17,500.00 / portfolio
+                Legacy baseline: ₹17,500.00 / portfolio
               </span>
             </div>
           </div>
@@ -820,7 +829,7 @@ export const PaperTradingPage: React.FC = () => {
               <Archive className="w-4 h-4 text-indigo-400 shrink-0" />
               <span>
                 <strong className="text-white">Historical Replay Lab:</strong> Evaluates strategies over frozen historical market bars (2022–2026).
-                Simulated capital: <strong className="text-emerald-400">₹20,000.00</strong> per strategy.
+                Recorded replay capital: <strong className="text-emerald-400">{replayOverview?.recorded_replay_capital_per_strategy == null ? "Not recorded" : formatVirtualCapital(replayOverview.recorded_replay_capital_per_strategy)}</strong> per strategy. New studies use {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} each.
               </span>
             </div>
 

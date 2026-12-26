@@ -87,6 +87,7 @@ def test_delivery_retry_with_backoff(monkeypatch):
 
 
 def test_repeated_notifications_for_unacknowledged_critical_alerts(mem_db, monkeypatch):
+    monkeypatch.setattr(settings, "alerts_enabled", True)
     disp = NotificationDispatcher()
     monkeypatch.setattr("app.notify.telegram.telegram_notifier.send_message", lambda text: True)
 

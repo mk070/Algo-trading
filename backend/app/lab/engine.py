@@ -20,6 +20,7 @@ import pandas as pd
 
 from app.engine.indicators import add_all_indicators, compute_atr_wilder
 from app.lab.signals import SIGNAL_FUNCTIONS
+from app.virtual_capital import VIRTUAL_CAPITAL_INR
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,7 @@ def run_single_strategy_backtest(
     params: Dict[str, Any],
     holding_days: int,
     bars_dict: Dict[str, pd.DataFrame],
-    capital: float = 500_000.0,
+    capital: float = VIRTUAL_CAPITAL_INR,
     risk_pct: float = 0.5,
     max_positions: int = 5,
     stop_atr_mult: float = 1.5,

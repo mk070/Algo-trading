@@ -1,0 +1,259 @@
+"""Paper-only Telegram delivery regressions. No real Telegram/broker calls."""
+import datetime as dt
+import json
+import logging
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.lab.models_lab import LabEvaluation, LabPaperDaily, LabPaperTrade, LabStudy, LabStudyStrategy, LabTomorrowOrder
+from app.main import app
+from app.models import Alert
+from app.notify import lab_signals
+from app.settings import settings
+
+NOW = dt.datetime(2026, 12, 28, 11, 30, tzinfo=dt.timezone.utc)  # 17:00 IST, completed NSE session
+SESSION = NOW.date()
+STUDY = "paper-fixture"
+EVAL = "paper-fixture-evaluation"
+
+
+@pytest.fixture
+def bot(monkeypatch):
+    monkeypatch.setattr(settings, "alerts_enabled", True)
+    monkeypatch.setattr(settings, "lab_paper_enabled", True)
+    monkeypatch.setattr(settings, "lab_telegram_signals_enabled", True)
+    monkeypatch.setattr(settings, "forward_paper_trading_enabled", False)
+    monkeypatch.setattr(lab_signals, "_now_utc", lambda: NOW)
+    notifier = MagicMock()
+    notifier.is_configured.return_value = True
+    notifier.send_message.return_value = True
+    monkeypatch.setattr(lab_signals, "telegram_notifier", notifier)
+    return notifier
+
+
+def _study(db, **overrides):
+    db.add(LabStudy(**{"id": STUDY, "name": "Fixture <Study>", "start_date": SESSION - dt.timedelta(days=10),
+                       "strategies_json": '[{"strategy_id":"S01","holding_days":7}]', **overrides}))
+    db.add(LabStudyStrategy(study_id=STUDY, strategy_id="S01", holding_days=7, config_hash="fixture", parameters_json="{}"))
+    db.commit()
+
+
+def _eval(db, id=EVAL, status="DONE", date=SESSION, finished=NOW, equity_rows=1):
+    db.add(LabEvaluation(id=id, study_id=STUDY, status=status, started_at=finished, completed_at=finished,
+                         data_through_date=date, equity_row_count=equity_rows))
+
+
+def _order(**kwargs):
+    return LabTomorrowOrder(**{"study_id": STUDY, "strategy_id": "S01", "config_hash": "fixture", "order_key": "fixture-order",
+        "symbol": "FIXTURE", "signal_date": SESSION, "data_through_date": SESSION, "status": "PENDING",
+        "planned_entry": 100, "stop_price": 90, "research_qty": 10, "signal_reason": "test <signal>", **kwargs})
+
+
+def _daily(db, date=SESSION):
+    db.add(LabPaperDaily(study_id=STUDY, strategy_id="S01", session_date=date, cash=100_000,
+                         invested_value=0, total_equity=100_000, peak_equity=100_000))
+
+
+def _seed(db, **overrides):
+    _study(db, **overrides)
+    _eval(db)
+    _daily(db)
+    db.add(_order())
+    db.commit()
+
+
+def _deliver(db, **kwargs):
+    return lab_signals.deliver_persisted_lab_signals(db, STUDY, EVAL, **kwargs)
+
+
+def test_default_gate_is_off_and_no_database_access(monkeypatch):
+    assert settings.lab_telegram_signals_enabled is False
+    assert settings.lab_telegram_only is False
+    db = MagicMock()
+    notifier = MagicMock()
+    monkeypatch.setattr(lab_signals, "telegram_notifier", notifier)
+    assert _deliver(db)["status"] == "SUPPRESSED"
+    db.query.assert_not_called()
+    notifier.send_message.assert_not_called()
+
+
+def test_paper_signal_and_exit_delivered_once_after_persistent_claim(bot, mem_db):
+    _seed(mem_db)
+    mem_db.add(LabPaperTrade(study_id=STUDY, strategy_id="S01", symbol="CLOSED", side="SELL", qty=5,
+                           exec_date=SESSION, fill_price=99, gross_turnover=495, net_cash_delta=10,
+                           signal_date=SESSION - dt.timedelta(days=7), data_through_date=SESSION,
+                           exit_reason="TIME_EXIT", trade_key="fixture-closed"))
+    # Historical signal from an earlier session must not produce a message today.
+    mem_db.add(_order(symbol="HISTORICAL", order_key="older", signal_date=SESSION-dt.timedelta(days=1)))
+    mem_db.commit()
+    def confirm(message):
+        # All signal claims must exist before the mocked transport is invoked.
+        claimed = mem_db.query(Alert).filter_by(type="LAB_PAPER_SIGNAL").all()
+        assert len(claimed) == 2
+        assert all(json.loads(r.payload_json)["delivery_status"] == "CLAIMED" for r in claimed)
+        assert "PAPER ONLY" in message and "No live broker order" in message
+        assert "NEXT-SESSION SIMULATED ENTRY SETUP" in message and "SIMULATED EXIT RECORDED" in message
+        assert "HISTORICAL" not in message
+        assert "Fixture &lt;Study&gt;" in message and "test &lt;signal&gt;" in message
+        return True
+    bot.send_message.side_effect = confirm
+    result = _deliver(mem_db)
+    assert result["status"] == "DELIVERED" and result["delivered"] == 2
+    bot.send_message.assert_called_once()
+    assert all(r.delivered_telegram for r in mem_db.query(Alert).filter_by(type="LAB_PAPER_SIGNAL").all())
+    # A new successful evaluation ID for the same signal/session does not duplicate messages.
+    _eval(mem_db, id="rerun", finished=NOW + dt.timedelta(minutes=1))
+    mem_db.commit()
+    result = lab_signals.deliver_persisted_lab_signals(mem_db, STUDY, "rerun", now=NOW)
+    assert result["status"] == "DEDUPLICATED" and result["duplicates"] == 2
+    bot.send_message.assert_called_once()
+
+
+@pytest.mark.parametrize("overrides", [{"is_test": True}, {"status": "PAUSED"}, {"kill_switch_triggered": True}])
+def test_ineligible_study_never_messages(bot, mem_db, overrides):
+    _seed(mem_db, **overrides)
+    assert _deliver(mem_db)["reason"] == "STUDY_NOT_ELIGIBLE"
+    bot.send_message.assert_not_called()
+    assert mem_db.query(Alert).count() == 0
+
+
+@pytest.mark.parametrize("status,date,rows", [("PARTIAL_STALE", SESSION, 0), ("STALE_DATA", SESSION, 0),
+                                                ("DONE", SESSION-dt.timedelta(days=1), 5), ("DONE", SESSION, 0)])
+def test_incomplete_and_old_evaluation_never_messages(bot, mem_db, status, date, rows):
+    _study(mem_db)
+    _eval(mem_db, status=status, date=date, equity_rows=rows)
+    _daily(mem_db)
+    mem_db.add(_order())
+    mem_db.commit()
+    assert _deliver(mem_db)["reason"] == "NO_FRESH_SUCCESSFUL_EVALUATION"
+    bot.send_message.assert_not_called()
+
+
+def test_latest_audit_stale_blocks_older_done_evaluation(bot, mem_db):
+    _seed(mem_db)
+    _eval(mem_db, id="later-stale", status="PARTIAL_STALE", finished=NOW + dt.timedelta(minutes=1), equity_rows=0)
+    mem_db.commit()
+    assert _deliver(mem_db)["reason"] == "NO_FRESH_SUCCESSFUL_EVALUATION"
+    bot.send_message.assert_not_called()
+
+
+def test_no_current_equity_suppresses_signals(bot, mem_db):
+    _study(mem_db)
+    _eval(mem_db)
+    mem_db.add(_order())
+    mem_db.commit()
+    assert _deliver(mem_db)["reason"] == "NO_COMPLETE_SESSION_EQUITY"
+    bot.send_message.assert_not_called()
+
+
+def test_empty_current_session_signals_do_not_ping_telegram(bot, mem_db):
+    _study(mem_db)
+    _eval(mem_db)
+    _daily(mem_db)
+    mem_db.commit()
+    assert _deliver(mem_db)["status"] == "NO_SIGNALS"
+    bot.send_message.assert_not_called()
+
+
+def test_late_catchup_cannot_send_prior_session_setup_after_next_open(bot, mem_db):
+    _seed(mem_db)
+    late = dt.datetime(2026, 12, 29, 4, 0, tzinfo=dt.timezone.utc)  # 09:30 IST
+    assert _deliver(mem_db, now=late)["reason"] == "NEXT_SESSION_ALREADY_OPEN"
+    bot.send_message.assert_not_called()
+
+
+def test_unconfirmed_delivery_is_audited_and_never_auto_retried(bot, mem_db):
+    _seed(mem_db)
+    bot.send_message.return_value = False
+    assert _deliver(mem_db)["status"] == "UNCONFIRMED"
+    row = mem_db.query(Alert).filter_by(type="LAB_PAPER_SIGNAL").one()
+    assert not row.delivered_telegram
+    assert json.loads(row.payload_json)["delivery_status"] == "UNCONFIRMED"
+    assert _deliver(mem_db)["status"] == "DEDUPLICATED"
+    bot.send_message.assert_called_once()
+
+
+def test_claim_commit_failure_never_sends(bot, mem_db, monkeypatch):
+    _seed(mem_db)
+    monkeypatch.setattr(mem_db, "commit", MagicMock(side_effect=RuntimeError("fixture")))
+    assert _deliver(mem_db)["status"] == "ERROR"
+    bot.send_message.assert_not_called()
+
+
+def test_manual_evaluation_api_delivers_only_after_persistence(bot, mem_db, monkeypatch):
+    _study(mem_db)
+    daily = {"session_date": SESSION, "cash": 100_000, "invested_value": 0, "total_equity": 100_000,
+             "peak_equity": 100_000, "drawdown_pct": 0, "cumulative_return_pct": 0,
+             "realized_pnl": 0, "unrealized_pnl": 0, "open_positions": 0, "trades_today": 0, "cumulative_costs": 0}
+    order = {"order_key": "fixture-order", "symbol": "FIXTURE", "config_hash": "fixture", "signal_date": SESSION,
+             "planned_entry": 100, "stop_price": 90, "research_qty": 10}
+    payload = {"status": "OK", "data_through_date": str(SESSION), "expected_session_date": str(SESSION),
+               "closed_trades": [], "open_positions": [], "daily_equity": {"S01": [daily]}, "tomorrow_orders": {"S01": [order]}}
+    monkeypatch.setattr("app.lab.evaluator.evaluate_study", lambda **kwargs: payload)
+    def confirm(_):
+        assert mem_db.query(LabEvaluation).filter_by(status="DONE").count() == 1
+        assert mem_db.query(LabTomorrowOrder).count() == 1
+        assert mem_db.query(Alert).filter_by(type="LAB_PAPER_SIGNAL").count() == 1
+        return True
+    bot.send_message.side_effect = confirm
+    response = TestClient(app).post(f"/api/lab/study/{STUDY}/evaluate")
+    assert response.status_code == 200, response.text
+    assert response.json()["telegram_signals"]["status"] == "DELIVERED"
+    bot.send_message.assert_called_once()
+
+
+def test_nightly_already_current_delivers_unsent_signals_once_without_ingestion(bot, mem_db, monkeypatch):
+    _seed(mem_db)
+    monkeypatch.setattr("app.engine.calendars.get_last_completed_trading_session", lambda *args: SESSION)
+    monkeypatch.setattr("app.lab.ingest_paper.refresh_indian_paper_bars", MagicMock(side_effect=AssertionError("must not ingest")))
+    client = TestClient(app)
+    first = client.post("/api/lab/jobs/nightly").json()
+    second = client.post("/api/lab/jobs/nightly").json()
+    assert first["results"][0]["already_current"] and first["results"][0]["telegram_signals"]["status"] == "DELIVERED"
+    assert second["results"][0]["telegram_signals"]["status"] == "DEDUPLICATED"
+    bot.send_message.assert_called_once()
+
+
+def test_optional_lab_only_mode_suppresses_legacy_telegram_without_disabling_audit(monkeypatch, mem_db):
+    from app.notify.dispatcher import NotificationDispatcher
+    monkeypatch.setattr(settings, "alerts_enabled", True)
+    dispatcher = NotificationDispatcher()
+    send = MagicMock(return_value=(True, 0))
+    monkeypatch.setattr(dispatcher, "_deliver_telegram_with_retry", send)
+    assert dispatcher.dispatch("BUY", "Legacy normal", "Fixture", db=mem_db).delivered_telegram
+    monkeypatch.setattr(settings, "lab_telegram_only", True)
+    result = dispatcher.dispatch("BUY", "Legacy Lab-only", "Fixture", db=mem_db)
+    assert result.accepted and result.persisted_db and not result.delivered_telegram
+    assert dispatcher.repeat_unacknowledged_critical_alerts(mem_db) == []
+    send.assert_called_once()
+
+
+def test_telegram_url_logging_redacts_fixture_token():
+    from app.notify.telegram import _TelegramURLRedactor
+    record = logging.LogRecord("httpx", logging.INFO, "fixture", 1, "POST %s", ("https://api.telegram.org/botfixture-token/sendMessage",), None)
+    _TelegramURLRedactor().filter(record)
+    assert "fixture-token" not in record.getMessage() and "[redacted]" in record.getMessage()
+
+
+@pytest.mark.parametrize("flag,value", [("alerts_enabled", False), ("lab_paper_enabled", False),
+                                         ("lab_telegram_signals_enabled", False), ("forward_paper_trading_enabled", True)])
+def test_any_disabled_or_conflicting_gate_blocks_before_database(bot, monkeypatch, flag, value):
+    monkeypatch.setattr(settings, flag, value)
+    db = MagicMock()
+    assert _deliver(db)["status"] == "SUPPRESSED"
+    db.query.assert_not_called()
+    bot.send_message.assert_not_called()
+
+
+def test_final_study_session_does_not_send_next_session_entries(bot, mem_db):
+    _seed(mem_db, planned_end_date=SESSION)
+    assert _deliver(mem_db)["status"] == "NO_SIGNALS"
+    bot.send_message.assert_not_called()
+
+
+def test_expired_study_never_sends_signals(bot, mem_db):
+    _seed(mem_db, planned_end_date=SESSION-dt.timedelta(days=1))
+    assert _deliver(mem_db)["reason"] == "STUDY_WINDOW_ENDED"
+    bot.send_message.assert_not_called()

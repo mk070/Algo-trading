@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.db import get_db
+from app.db import check_db_health, get_db
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -88,7 +88,11 @@ def _trigger_evaluate(study_id: str, db: Session):
             }
         evaluation_id = persist_evaluation_result(study_id=study_id, result=result, db=db)
         db.commit()
+        from app.notify.lab_signals import deliver_persisted_lab_signals
+        delivery = (deliver_persisted_lab_signals(db, study_id, evaluation_id)
+                    if result.get("status") == "OK" else {"status": "SUPPRESSED", "reason": "EVALUATION_NOT_COMPLETE"})
         return {
+            "telegram_signals": delivery,
             "status": result.get("status"),
             "evaluation_id": evaluation_id,
             "study_id": study_id,
@@ -340,6 +344,41 @@ def get_tomorrow_orders(study_id: str, db: Session = Depends(get_db)):
 
 # ─── Nightly batch evaluation ─────────────────────────────────────────────────
 
+@router.get("/jobs/readiness")
+def get_job_readiness(study_id: Optional[str] = None, db: Session = Depends(get_db)):
+    """Read-only authenticated deployment preflight; never ingest or evaluate."""
+    from app.lab.models_lab import LabStudy
+
+    health = check_db_health()
+    schema = health.get("schema") or {}
+    result = {
+        "status": "NOT_READY",
+        "db_status": health.get("status", "UNKNOWN"),
+        "schema_status": schema.get("status", "UNKNOWN"),
+        "lab_paper_enabled": bool(settings.lab_paper_enabled),
+        "legacy_paper_enabled": bool(settings.forward_paper_trading_enabled),
+        "alerts_enabled": bool(settings.alerts_enabled),
+        "lab_telegram_signals_enabled": bool(settings.lab_telegram_signals_enabled),
+        "telegram_only": bool(settings.lab_telegram_only),
+        "telegram_configured": bool(settings.telegram_bot_token and settings.telegram_chat_id),
+        "active_studies": None,
+        "requested_study_id": study_id,
+    }
+    if health.get("status") != "HEALTHY" or schema.get("status") != "READY":
+        return {**result, "reason": "DATABASE_NOT_READY"}
+    if not settings.lab_paper_enabled:
+        return {**result, "reason": "LAB_PAPER_DISABLED"}
+    if settings.forward_paper_trading_enabled:
+        return {**result, "reason": "LEGACY_PAPER_ENABLED"}
+    query = db.query(LabStudy).filter(LabStudy.status == "ACTIVE", LabStudy.is_test == False)
+    if study_id:
+        query = query.filter(LabStudy.id == study_id)
+    result["active_studies"] = query.count()
+    if not result["active_studies"]:
+        return {**result, "reason": "NO_ACTIVE_STUDIES"}
+    return {**result, "status": "READY", "reason": None}
+
+
 @router.post("/jobs/nightly")
 def run_nightly_evaluation(db: Session = Depends(get_db), study_id: Optional[str] = None):
     _require_lab_paper()
@@ -364,6 +403,7 @@ def _run_nightly_evaluation(db: Session, study_id: Optional[str] = None):
     from app.lab.persist import persist_evaluation_result
     from app.lab.ingest_paper import refresh_indian_paper_bars
     from app.engine.research_loader import load_research_bars_for_paper
+    from app.notify.lab_signals import deliver_persisted_lab_signals
 
     query = db.query(LabStudy).filter(LabStudy.status == "ACTIVE")
     if study_id:
@@ -395,6 +435,10 @@ def _run_nightly_evaluation(db: Session, study_id: Optional[str] = None):
     results = [{"study_id": sid, "study_name": name, "is_test": False, "status": "OK",
                 "already_current": True, "evaluation_id": current[sid], "data_through_date": str(latest_session)}
                for sid, name, is_test in studies if sid in current and not is_test]
+    # A previously successful evaluation may predate signal-mode activation.
+    # Durable claims deduplicate retries without re-running ingestion.
+    for entry in results:
+        entry["telegram_signals"] = deliver_persisted_lab_signals(db, entry["study_id"], entry["evaluation_id"])
     pending = [study for study in studies if study[0] not in current]
     if not pending:
         return {"status": "OK", "evaluated": len(studies), "successful": len(studies),
@@ -416,6 +460,10 @@ def _run_nightly_evaluation(db: Session, study_id: Optional[str] = None):
             if status in ("OK", "PARTIAL_STALE", "STALE_DATA"):
                 entry["evaluation_id"] = persist_evaluation_result(study_id=sid, result=result, db=db)
                 db.commit()
+                if status == "OK" and not is_test:
+                    entry["telegram_signals"] = deliver_persisted_lab_signals(db, sid, entry["evaluation_id"])
+                else:
+                    entry["telegram_signals"] = {"status": "SUPPRESSED", "reason": "TEST_OR_INCOMPLETE_EVALUATION"}
             results.append(entry)
         except Exception as e:
             db.rollback()

@@ -36,6 +36,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 import pandas as pd
 
+from app.virtual_capital import VIRTUAL_CAPITAL_INR
+
 logger = logging.getLogger(__name__)
 
 
@@ -133,7 +135,7 @@ class PaperAccount:
     Represents an isolated paper-trading account for a specific strategy candidate.
     """
 
-    def __init__(self, account_id: str, strategy_name: str, initial_capital: float = 20000.0):
+    def __init__(self, account_id: str, strategy_name: str, initial_capital: float = VIRTUAL_CAPITAL_INR):
         self.account_id = account_id
         self.strategy_name = strategy_name
         self.initial_capital = float(initial_capital)
@@ -180,7 +182,7 @@ class PaperAccount:
         acc = cls(
             account_id=data["account_id"],
             strategy_name=data.get("strategy_name", data["account_id"]),
-            initial_capital=data.get("initial_capital", 20000.0),
+            initial_capital=data.get("initial_capital", VIRTUAL_CAPITAL_INR),
         )
         acc.cash = float(data["cash"])
         acc.holdings = data.get("holdings", {})
@@ -229,7 +231,7 @@ class DeterministicPaperBroker:
         self,
         account_id: str,
         strategy_name: str,
-        initial_capital: float = 20000.0,
+        initial_capital: float = VIRTUAL_CAPITAL_INR,
     ) -> PaperAccount:
         if account_id in self.accounts:
             return self.accounts[account_id]

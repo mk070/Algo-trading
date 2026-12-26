@@ -9,6 +9,7 @@ from sqlalchemy import (
     Text, ForeignKey, Index, func,
 )
 from app.db import Base
+from app.virtual_capital import VIRTUAL_CAPITAL_INR
 
 
 class LabStrategy(Base):
@@ -37,7 +38,7 @@ class LabRun(Base):
     id = Column(String(64), primary_key=True)          # UUID4
     strategy_id = Column(String(10), nullable=False, index=True)
     holding_days = Column(Integer, nullable=False)
-    capital = Column(Float, nullable=False, default=500000.0)
+    capital = Column(Float, nullable=False, default=VIRTUAL_CAPITAL_INR)
     risk_pct = Column(Float, nullable=False, default=0.5)
     max_positions = Column(Integer, nullable=False, default=5)
     config_hash = Column(String(64), nullable=False)
@@ -137,7 +138,7 @@ class LabStudy(Base):
     status = Column(String(20), nullable=False, default="ACTIVE")
     start_date = Column(Date, nullable=False)
     planned_end_date = Column(Date, nullable=True)
-    capital = Column(Float, nullable=False, default=500000.0)
+    capital = Column(Float, nullable=False, default=VIRTUAL_CAPITAL_INR)
     risk_pct = Column(Float, nullable=False, default=0.5)
     max_positions = Column(Integer, nullable=False, default=5)
     strategies_json = Column(Text, nullable=False)
