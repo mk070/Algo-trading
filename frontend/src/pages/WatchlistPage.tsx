@@ -56,6 +56,8 @@ interface WatchlistItemData {
   day_volume: number | null;
   quote_source?: string | null;
   exchange_ts?: string | null;
+  data_session?: string | null;
+  observation_type?: 'DAILY_CLOSE' | 'STORED_QUOTE' | null;
   signal_freshness?: string;
   signal_session?: string | null;
   freshness: string;
@@ -238,6 +240,7 @@ function StockRow({
             {row.freshness === 'PREVIOUS SNAPSHOT' ? row.freshness : row.market_session_open === false && row.last_price != null ? 'MARKET CLOSED' : row.freshness === 'FRESH' && !row.is_realtime ? 'NOT REALTIME' : row.freshness}
           </span>
           {row.quote_source && <div className="text-[10px] text-slate-400">{row.quote_source}</div>}
+          {row.data_session && <time className="text-[10px] text-slate-400 whitespace-nowrap" dateTime={row.data_session}>{row.data_session}</time>}
           {row.exchange_ts && <time className="text-[10px] text-slate-400 whitespace-nowrap" dateTime={row.exchange_ts}>{new Date(row.exchange_ts).toLocaleString()}</time>}
         </td>
 

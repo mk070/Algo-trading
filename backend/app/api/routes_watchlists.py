@@ -10,6 +10,7 @@ from app.db import get_db
 from app.engine.symbol_normalizer import SymbolResolution, symbol_normalizer
 from app.models import Position, Scan, Signal, Watchlist, WatchlistItem
 from app.engine.calendars import get_last_completed_trading_session, is_market_open
+from app.engine.heatmap_snapshot import load_closed_heatmap_fields
 from app.providers.display_fields import display_fields, number_or_none
 from app.providers.manager import provider_manager
 
@@ -206,23 +207,26 @@ def get_watchlist_items(
     """Returns watchlist items with live prices, % day change, opportunity states,
     and the first failing check for stocks with no setup.
     """
-    wl = db.query(Watchlist).filter(Watchlist.id == watchlist_id, Watchlist.is_deleted == False).first()
+    wl = db.query(Watchlist.id, Watchlist.name, Watchlist.market, Watchlist.source,
+                  Watchlist.is_default, Watchlist.last_reimported_at, Watchlist.imported_at,
+                  Watchlist.created_at).filter(Watchlist.id == watchlist_id, Watchlist.is_deleted == False).first()
     if not wl:
         raise HTTPException(status_code=404, detail="Watchlist not found")
 
     items = (
-        db.query(WatchlistItem)
+        db.query(WatchlistItem.id, WatchlistItem.symbol, WatchlistItem.exchange, WatchlistItem.notes,
+                 WatchlistItem.source, WatchlistItem.added_at)
         .filter(WatchlistItem.watchlist_id == watchlist_id, WatchlistItem.is_deleted == False)
         .order_by(WatchlistItem.added_at.desc())
         .all()
     )
 
     symbols = [it.symbol for it in items]
-    quotes = provider_manager.get_quotes(symbols, market=wl.market, db=db) if symbols else {}
 
     # Check for active signals in DB to associate trigger, stop, and failure reasons
     active_signals = (
-        db.query(Signal)
+        db.query(Signal.symbol, Signal.scan_id, Signal.setup, Signal.state, Signal.rs_rank,
+                 Signal.valid_until, Signal.trigger, Signal.stop, Signal.reasons_json)
         .filter(Signal.symbol.in_(symbols), Signal.market == wl.market)
         .order_by(Signal.created_at.desc())
         .all()
@@ -231,7 +235,7 @@ def get_watchlist_items(
     for signal in active_signals:
         sig_map.setdefault(signal.symbol, signal)  # newest first; never overwrite with an older record
     scan_ids = {sig.scan_id for sig in sig_map.values() if sig.scan_id is not None}
-    scan_dates = {scan.id: scan.session_date for scan in db.query(Scan).filter(Scan.id.in_(scan_ids), Scan.market == wl.market).all()} if scan_ids else {}
+    scan_dates = {scan.id: scan.session_date for scan in db.query(Scan.id, Scan.session_date).filter(Scan.id.in_(scan_ids), Scan.market == wl.market).all()} if scan_ids else {}
     latest_completed = get_last_completed_trading_session(wl.market)
     market_open = is_market_open(wl.market)
 
@@ -242,6 +246,12 @@ def get_watchlist_items(
         .all()
     )
     held_symbols = set(row[0] for row in open_positions)
+
+    # Every row above is a materialized scalar projection, not a lazy ORM
+    # entity. End the read-only session before any external quote request.
+    snapshot_fields = {} if market_open or not symbols else load_closed_heatmap_fields(db, symbols, wl.market)[0]
+    db.close()
+    quotes = provider_manager.get_quotes(symbols, market=wl.market, db=None) if market_open and symbols else {}
 
     now = datetime.datetime.now(datetime.timezone.utc)
     last_date = wl.last_reimported_at or wl.imported_at or wl.created_at
@@ -258,7 +268,7 @@ def get_watchlist_items(
         q = quotes.get(sym)  # manager returns quotes keyed by requested symbol; do not cross-match exchanges
         sig = sig_map.get(sym)
 
-        fields = display_fields(q)
+        fields = display_fields(q) if market_open else snapshot_fields.get(sym, display_fields(None))
         last_price = fields["price"]
         day_change = fields["change_pct"]
         setup = sig.setup if sig else "MONITORING"
@@ -332,6 +342,8 @@ def get_watchlist_items(
                 "market_session_open": market_open,
                 "quote_source": fields["quote_source"],
                 "exchange_ts": fields["exchange_ts"],
+                "data_session": fields.get("data_session"),
+                "observation_type": fields.get("observation_type"),
                 "signal_freshness": "RECENT_SCAN" if recent else "HISTORICAL" if scan_date else "UNAVAILABLE",
                 "signal_session": scan_date.isoformat() if scan_date else None,
                 "setup": setup,

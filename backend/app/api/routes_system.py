@@ -3,6 +3,7 @@ import datetime
 import json
 import logging
 import math
+import threading
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -14,6 +15,7 @@ from app.db import check_db_health, get_db
 from app.engine.indicators import add_all_indicators
 from app.engine.chart_history import load_chart_history, chart_timeframe
 from app.engine.calendars import is_market_open
+from app.engine.heatmap_snapshot import load_closed_heatmap_fields
 from app.engine.regime import evaluate_market_regime
 from app.engine.screener import screener_engine
 from app.engine.universe import universe_manager
@@ -29,6 +31,7 @@ from app.telemetry import tracker, current_tag_ctx
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_heatmap_live_locks = {market: threading.Lock() for market in ("IN", "US")}
 
 
 @router.get("/health")
@@ -1707,12 +1710,31 @@ def get_heatmap(
     """
     stocks = universe_manager.load_universe(market)
     symbols = [s.symbol for s in stocks]
-    quotes = provider_manager.get_quotes(symbols, market=market, db=db) if symbols else {}
     market_open = is_market_open(market)
+    # Weekends and closed sessions need a read-only historical view, not a
+    # synchronous request to every broker fallback for thousands of names.
+    quotes, snapshot_fields, snapshot_session = {}, {}, None
+    live_snapshot = market_open
+    if market_open and symbols:
+        lock = _heatmap_live_locks[market]
+        if lock.acquire(blocking=False):
+            try:
+                # This display-only request has no transaction or DB write across
+                # a potentially slow vendor call. Do not use the execution lane.
+                quotes = provider_manager.get_quotes(symbols, market=market, db=None)
+            except Exception as exc:
+                logger.warning("Market heatmap quote refresh failed (%s)", type(exc).__name__)
+            finally:
+                lock.release()
+        # During a slow concurrent refresh or vendor outage show stored history
+        # immediately rather than start another provider chain.
+        live_snapshot = bool(quotes)
+    if not live_snapshot and symbols:
+        snapshot_fields, snapshot_session = load_closed_heatmap_fields(db, symbols, market)
     sectors_map: Dict[str, List[Dict[str, Any]]] = {}
     advancing = declining = unchanged = unavailable = fresh_changes = 0
     for s in stocks:
-        fields = display_fields(quotes.get(s.symbol))
+        fields = display_fields(quotes.get(s.symbol)) if live_snapshot else snapshot_fields.get(s.symbol, display_fields(None))
         chg_pct = fields["change_pct"]
         if chg_pct is None:
             unavailable += 1
@@ -1743,6 +1765,8 @@ def get_heatmap(
             "is_positive": avg_chg >= 0 if avg_chg is not None else None, "stocks": sec_stocks})
     sectors_list.sort(key=lambda s: len(s["stocks"]), reverse=True)
     return {"market": market, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "market_session_open": market_open, "total_stocks": len(stocks), "advancing": advancing, "declining": declining,
+        "market_session_open": market_open, "snapshot_session": snapshot_session,
+        "snapshot_kind": "MARKET_QUOTES" if live_snapshot else "COMPLETED_SESSION_HISTORY",
+        "total_stocks": len(stocks), "advancing": advancing, "declining": declining,
         "unchanged": unchanged, "unavailable": unavailable, "known_changes": advancing + declining + unchanged,
         "fresh_changes": fresh_changes, "sectors": sectors_list}

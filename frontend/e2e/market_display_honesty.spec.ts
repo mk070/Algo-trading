@@ -21,6 +21,8 @@ test('native heatmap keeps missing changes separate, labels old refresh, and swi
   await page.goto('/heatmap');
   const breadth=page.getByRole('region',{name:'Market breadth'});
   await expect(breadth).toContainText('1 Advancing (100%)');await expect(breadth).toContainText('1 Unavailable');await expect(breadth).toContainText('0 fresh realtime');
+  await expect(page.getByRole('button',{name:'Open chart MISSING'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Show unavailable (1)',exact:true}).click();
   const missing=page.locator('article').filter({has:page.getByRole('button',{name:'Open chart MISSING'})});
   await expect(missing).toContainText('Unavailable');await expect(missing).not.toContainText('0.00%');
   const known=page.locator('article').filter({has:page.getByRole('button',{name:'Open chart INDIAONLY'})});
