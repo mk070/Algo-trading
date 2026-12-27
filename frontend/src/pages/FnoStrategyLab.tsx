@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, FlaskConical, Loader2, Plus, RefreshCw, Settings2 } from 'lucide-react';
 import { API_BASE, fetchJson } from '../api/client';
 import { FnoHistoricalReplay } from './FnoHistoricalReplay';
+import { FnoResearchDraftEditor } from '../components/FnoResearchDraftEditor';
 
 interface ParameterSpec { key: string; label: string; min: number; max: number; default: number; step?: number; description?: string }
 interface Template { id: string; name: string; description: string; parameters: ParameterSpec[] }
@@ -20,7 +21,7 @@ interface Strategy {
   can_pause?: boolean;
   initial_capital?: number;
 }
-interface ResearchCandidate { strategy_id: string; name: string; kind: 'RESEARCH_ONLY' }
+interface ResearchCandidate { strategy_id: string; name: string; kind: 'RESEARCH_ONLY'; revision?:number; parameters?:Record<string,number>; parameter_specs?:ParameterSpec[] }
 interface Registry { strategies: Strategy[]; templates: Template[]; max_strategies?: number; research_candidates?: ResearchCandidate[] }
 type Draft = { id?: string; name: string; template: string; parameters: Record<string, number> };
 const number = (n: number) => n.toLocaleString('en-IN');
@@ -44,6 +45,7 @@ export function FnoStrategyLab() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [pendingToggle,setPendingToggle] = useState<string|null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [replayId, setReplayId] = useState('');
   const [replayRun, setReplayRun] = useState(0);
@@ -100,6 +102,7 @@ export function FnoStrategyLab() {
   }
 
   async function toggle(strategy: Strategy) {
+    setPendingToggle(null);
     setBusy(true); setError(''); setNotice('');
     try {
       await fetchJson(API_BASE + '/fno/strategies/' + encodeURIComponent(strategy.strategy_id), body('PUT', { enabled: !strategy.enabled }));
@@ -156,11 +159,12 @@ export function FnoStrategyLab() {
           </div>
           {blocked && <p className="text-xs text-amber-300">An unresolved virtual position or pending observation locks configuration changes.</p>}
           <div className="flex gap-2 flex-wrap items-center">
-            <button className={secondary + ' min-h-[44px]'} disabled={busy || loading || atLimit || !template} onClick={() => setDraft({name:(s.name + ' - research copy').slice(0,80),template:s.template,parameters:{...s.parameters}})}>Fine-tune copy</button>
+            <FnoResearchDraftEditor strategyId={s.strategy_id} name={s.name} revision={s.revision} parameters={s.parameters} specs={template?.parameters??[]}/>
             <button className={secondary} disabled={busy || loading || blocked || s.enabled || s.can_edit === false} onClick={() => setDraft({ id: s.strategy_id, name: s.name, template: s.template, parameters: { ...s.parameters } })}>Edit strategy</button>
-            <button className={s.enabled ? secondary : primary} disabled={busy || loading || blocked || (s.enabled && s.can_pause === false)} onClick={() => void toggle(s)}>{s.enabled ? 'Pause strategy' : 'Activate strategy'}</button>
+            <button className={s.enabled ? secondary : primary} disabled={busy || loading || blocked || (s.enabled && s.can_pause === false)} onClick={() => setPendingToggle(s.strategy_id)}>{s.enabled ? 'Pause strategy' : 'Activate strategy'}</button>
             <button className={secondary} disabled={busy} onClick={() => { setReplayId(s.strategy_id); setReplayRun(n => n + 1); replayRef.current?.scrollIntoView({ block: 'start' }); replayRef.current?.focus({ preventScroll: true }); }}>Select for replay</button>
           </div>
+          {pendingToggle===s.strategy_id&&<div role="alert" className="rounded-lg border border-amber-800 bg-amber-950/30 p-3 space-y-2"><p className="text-sm text-amber-200">{s.enabled?'Pausing stops future paper evaluations for this rule.':'Activating adds this rule to future paper evaluations.'} Avoid changing a running observation cohort. Fine-tune a research draft instead unless you intentionally want to change the paper study.</p><div className="flex flex-wrap gap-2"><button className={secondary+' min-h-[44px]'} onClick={()=>setPendingToggle(null)}>Cancel change</button><button className={primary+' min-h-[44px]'} disabled={busy||loading||blocked||(s.enabled&&s.can_pause===false)} onClick={()=>void toggle(s)}>{s.enabled?'Confirm pause':'Confirm activation'}</button></div></div>}
         </article>;
       })}
       </div>
@@ -181,7 +185,7 @@ export function FnoStrategyLab() {
     {registry && researchCandidates.length > 0 && <section aria-label="Strategy Master research" className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold text-white">Strategy Master research candidates</h3><p className="mt-1 text-sm text-slate-400">Available for historical comparison, not registered for paper execution. Compare with configured strategies before considering promotion.</p></div><Link to="/backtests?market=fno" className={primary + ' inline-flex items-center gap-2 min-h-[44px]'}>Compare all F&amp;O strategies <ArrowRight className="w-4 h-4" /></Link></div>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
-        {researchCandidates.map(s => <article key={s.strategy_id} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><h4 className="text-sm font-semibold text-white">{s.name}</h4><span className="mt-2 inline-block rounded border border-amber-800 px-2 py-1 text-xs text-amber-300">Research only</span></article>)}
+        {researchCandidates.map(s => <article key={s.strategy_id} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><h4 className="text-sm font-semibold text-white">{s.name}</h4><span className="mt-2 inline-block rounded border border-amber-800 px-2 py-1 text-xs text-amber-300">Research only</span>{s.parameters&&<p className="mt-2 text-xs text-slate-400 break-words">{Object.entries(s.parameters).map(([key,v])=>`${s.parameter_specs?.find(p=>p.key===key)?.label??key}: ${v}`).join(' · ')}</p>}<div className="mt-3"><FnoResearchDraftEditor strategyId={s.strategy_id} name={s.name} revision={s.revision} parameters={s.parameters??{}} specs={s.parameter_specs??[]}/></div></article>)}
       </div>
     </section>}
     {registry && strategies.length > 0 && <section ref={replayRef} tabIndex={-1} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-3">

@@ -34,7 +34,7 @@ def service(monkeypatch):
     return status, run
 
 
-@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/backtest", "GET"), ("/strategies/test", "PUT"),
+@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/backtest", "GET"), ("/backtest/research", "POST"), ("/strategies/test", "PUT"),
     ("/lab/strategies", "GET"), ("/lab/strategies", "POST"), ("/lab/strategies/test", "PATCH")])
 def test_all_fno_routes_require_owner_token_even_in_development(service, path, method):
     client = TestClient(app)
@@ -237,7 +237,7 @@ def test_backtest_is_private_read_only_and_bounded(service, monkeypatch):
     monkeypatch.setattr(backtest, "historical_comparison", comparison)
     monkeypatch.setattr(fno_service, "strategy_definitions", definitions)
     client = TestClient(app)
-    assert client.get("/api/fno/backtest?days=31", headers=HEADERS).status_code == 422
+    assert client.get("/api/fno/backtest?days=91", headers=HEADERS).status_code == 422
     comparison.assert_not_called()
     response = client.get("/api/fno/backtest?days=14", headers=HEADERS)
     assert response.status_code == 200
@@ -266,3 +266,102 @@ def test_custom_paused_fno_strategy_is_in_backtest_comparison(service, monkeypat
     chosen=next(x for x in result["strategies"] if x["strategy_id"]==sid)
     assert chosen["revision"]==2 and not chosen["enabled"] and chosen["parameters"]=={"opening_bars":4}
     assert chosen["closed_sample_net_pnl"] is None and result["archive_samples"]==0
+
+
+def test_research_draft_all_five_rules_private_bounded_and_no_paper_writes(service, mem_db, monkeypatch):
+    from app.fno import backtest
+    from app.fno.provider import _expected_slots, IST
+    from app.engine.calendars import get_last_completed_trading_session
+    from app.models import SettingKV
+    latest = get_last_completed_trading_session("IN", OPEN_NOW)
+    first = latest - dt.timedelta(days=13)
+    slots = _expected_slots(first-dt.timedelta(days=10), latest, dt.datetime.combine(latest,dt.time(15,30),IST))
+    provider = MagicMock(return_value={"candles":[[t.isoformat(),25000,25001,24999,25000,0] for t in slots]})
+    monkeypatch.setattr(backtest.fno_provider,"_get",provider)
+    client=TestClient(app)
+    original=client.get("/api/fno/lab/strategies",headers=HEADERS).json()
+    templates={t["id"]:t for t in original["templates"]}
+    cases=[(d,templates[d["template"]]["parameters"]) for d in original["strategies"]]+[(d,d["parameter_specs"]) for d in original["research_candidates"]]
+    endpoint="/api/fno/backtest/research"
+    for baseline,specs in cases:
+        params=dict(baseline["parameters"]); spec=specs[0]; params[spec["key"]]=spec["max"]
+        request={"strategy_id":baseline["strategy_id"],"baseline_revision":baseline["revision"],"parameters":params,"days":14}
+        before=provider.call_count
+        for wrong in ({**request,"baseline_revision":99},{**request,"days":91},{**request,"parameters":{**params,"unknown":0}},{**request,"parameters":{**params,spec["key"]:True}},{**request,"parameters":{**params,spec["key"]:10**1000}},{**request,"parameters":baseline["parameters"]},{**request,"activate":True}):
+            assert client.post(endpoint,headers=HEADERS,json=wrong).status_code==422
+        assert provider.call_count==before
+        response=client.post(endpoint,headers=HEADERS,json=request)
+        assert response.status_code==200,response.text
+        result=response.json(); assert result["status"]=="READY" and len(result["strategies"])==6
+        assert provider.call_count==before+1
+        variant=next(s for s in result["strategies"] if s["kind"]=="RESEARCH_DRAFT")
+        canonical=next(s for s in result["strategies"] if s["strategy_id"]==baseline["strategy_id"])
+        assert variant["baseline_id"]==canonical["strategy_id"] and variant["baseline_parameters"]==canonical["parameters"]==baseline["parameters"]
+        assert variant["parameters"]==params and variant["strategy_id"]!="" and len(variant["draft_fingerprint"])==64
+        assert variant["closed_sample_net_pnl"] is None and not variant["option_profit_validated"]
+        assert response.headers["cache-control"].startswith("private, no-store")
+    assert client.get("/api/fno/lab/strategies",headers=HEADERS).json()==original
+    assert mem_db.query(SettingKV).count()==0
+    service[1].assert_not_called()
+
+
+def test_90_day_fno_directional_window_uses_bounded_disjoint_chunks(service, mem_db, monkeypatch):
+    from app.fno import backtest
+    from app.fno.provider import _expected_slots, IST, DataUnavailable
+    from app.engine.calendars import get_last_completed_trading_session
+    latest=get_last_completed_trading_session("IN",OPEN_NOW)
+    windows=[]
+    def history(path):
+        end,start=map(dt.date.fromisoformat,path.rsplit("/",2)[-2:])
+        windows.append((start,end))
+        assert (end-start).days<30
+        slots=_expected_slots(start,end,dt.datetime.combine(end,dt.time(15,30),IST))
+        return {"candles":[[t.isoformat(),25000,25001,24999,25000,0] for t in slots]}
+    monkeypatch.setattr(backtest.fno_provider,"_get",history)
+    client=TestClient(app)
+    result=client.get("/api/fno/backtest?days=90",headers=HEADERS).json()
+    assert result["status"]=="READY" and result["history_requests"]==len(windows)==4
+    assert windows[0][0]==latest-dt.timedelta(days=99) and windows[-1][1]==latest
+    assert all(left[1]+dt.timedelta(days=1)==right[0] for left,right in zip(windows,windows[1:]))
+    # Special-session candles are correctly excluded; only regular hours qualify.
+    from app.engine.calendars import get_expected_trading_days, get_session_hours
+    special=[day.isoformat() for day in get_expected_trading_days("IN",latest-dt.timedelta(days=89),latest)
+             if get_session_hours("IN",day)[:2]!=(dt.time(9,15),dt.time(15,30))]
+    assert result["missing_sessions"]==special and result["archive_samples"]==0
+    assert all(s["closed_sample_net_pnl"] is None for s in result["strategies"])
+    windows.clear()
+    def fail_second(path):
+        if len(windows)==1:
+            windows.append((None,None)); raise DataUnavailable("FIXTURE_RATE_LIMIT")
+        return history(path)
+    monkeypatch.setattr(backtest.fno_provider,"_get",fail_second)
+    partial=client.get("/api/fno/backtest?days=90",headers=HEADERS).json()
+    assert partial["history_requests"]==len(windows)==2 and partial["history_unavailable_from"]
+    assert partial["missing_sessions"] and partial["evaluated_sessions"]
+
+
+def test_owner_private_aggregate_report_persists_without_raw_events_or_paper_state(service, mem_db, monkeypatch):
+    import json
+    from app.api.routes_fno import REPORT_KEY
+    from app.fno import backtest
+    from app.fno.service import STATE_KEY
+    from app.models import SettingKV
+    calls=[]
+    def compare(*args,**kwargs):
+        calls.append(1)
+        return {"status":"READY","reason":"Directional only","start_date":"2026-12-05","end_date":"2026-12-24","source":"fixture","archive_samples":0,"virtual_capital":20000,"fee_model_date":"2026-12-26","evaluated_sessions":["2026-12-24"],"missing_sessions":[],"warmup_sessions":[],"strategies":[{"strategy_id":"fixture","name":"Fixture","kind":"CURRENT_RULE","trigger_count":1,"directional_hits":1,"directional_hit_rate":100,"closed_sample_count":0,"closed_sample_net_pnl":None,"events":[{"underlying_close":12345.6,"sampled_option":{"instrument_key":"RAW_PRIVATE_FIXTURE","entry_price":100}}]}]}
+    monkeypatch.setattr(backtest,"historical_comparison",compare)
+    client=TestClient(app);path="/api/fno/backtest/report"
+    assert client.get(path).status_code==401
+    assert client.get(path,headers=HEADERS).json()["status"]=="NO_REPORT" and calls==[]
+    assert client.post(path,headers=HEADERS,json={"days":20,"strategy_id":"missing"}).status_code==422
+    run=client.post(path,headers=HEADERS,json={"days":20})
+    assert run.status_code==200 and run.json()["summary_persisted"] is True and run.json()["strategies"][0]["events"]
+    record=mem_db.query(SettingKV).filter_by(key=REPORT_KEY).one(); stored=json.loads(record.value_json)
+    assert stored["saved_summary_only"] and stored["strategies"][0]["events"]==[] and "RAW_PRIVATE_FIXTURE" not in record.value_json and "12345.6" not in record.value_json
+    assert mem_db.query(SettingKV).filter_by(key=STATE_KEY).count()==0
+    report=client.get(path,headers=HEADERS).json()
+    assert report==stored and len(calls)==1 and report["strategies"][0]["closed_sample_net_pnl"] is None
+    monkeypatch.setattr(backtest,"historical_comparison",lambda *a,**k:{"status":"DATA_UNAVAILABLE","reason":"Fixture unavailable"})
+    assert client.post(path,headers=HEADERS,json={"days":20}).json()["summary_persisted"] is False
+    assert client.get(path,headers=HEADERS).json()==stored

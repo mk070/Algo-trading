@@ -181,6 +181,7 @@ test('F&O strategy configuration is separate from signal monitoring; create, edi
   await expect(variant.getByRole('heading',{name:'Updated variant'})).toBeVisible();
   await expect(variant.getByText('Revision 2',{exact:false})).toBeVisible();
   await variant.getByRole('button',{name:'Activate strategy'}).click();
+  await variant.getByRole('button',{name:'Confirm activation'}).click();
   await expect(variant.getByText('Active',{exact:true})).toBeVisible();
   await expect(variant.getByRole('button',{name:'Edit strategy'})).toBeDisabled();
   await variant.getByRole('button',{name:'Select for replay'}).click();
@@ -188,6 +189,7 @@ test('F&O strategy configuration is separate from signal monitoring; create, edi
   await expect(page.getByText('Fixture historical bars only',{exact:false})).toBeVisible();
   expect(replayed).toBe('NEW_FIXTURE');
   await variant.getByRole('button',{name:'Pause strategy'}).click();
+  await variant.getByRole('button',{name:'Confirm pause'}).click();
   await expect(variant.getByText('Paused',{exact:true})).toBeVisible();
   await page.getByRole('link',{name:'View paper signals'}).click();
   await expect(page.getByRole('heading',{name:'F&O paper signals'})).toBeVisible();

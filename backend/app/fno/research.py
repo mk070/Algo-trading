@@ -16,6 +16,46 @@ NAMES = ("ORB_RETEST_V1", "EMA_RECLAIM_V1", "FAILED_ORB_V1", "CONTROL_ORB", "CON
 CAPITAL = 20000.0
 MIN_TRADES = 150
 
+# These are actual replay inputs, not live/paper execution parameters.
+RESEARCH_PARAMETER_SPECS = {
+    "ORB_RETEST_V1": [
+        {"key": "breakout_atr", "label": "Breakout distance (ATR)", "min": .05, "max": .5, "step": .05, "default": .10},
+        {"key": "retest_atr", "label": "Retest tolerance (ATR)", "min": .05, "max": .5, "step": .05, "default": .15},
+        {"key": "max_retest_bars", "label": "Retest wait (15m bars)", "min": 1, "max": 4, "step": 1, "default": 2},
+    ],
+    "EMA_RECLAIM_V1": [
+        {"key": "touch_atr", "label": "EMA touch tolerance (ATR)", "min": .05, "max": .5, "step": .05, "default": .15},
+        {"key": "trend_bars", "label": "Prior trend/touch bars (15m)", "min": 2, "max": 5, "step": 1, "default": 3},
+        {"key": "slope_bars", "label": "EMA slope lookback (15m bars)", "min": 2, "max": 8, "step": 1, "default": 4},
+    ],
+    "FAILED_ORB_V1": [
+        {"key": "ema_gap_atr", "label": "Maximum EMA separation (ATR)", "min": .1, "max": 1.5, "step": .1, "default": .5},
+        {"key": "range_atr", "label": "Maximum opening-range width (ATR)", "min": .5, "max": 3, "step": .1, "default": 1.5},
+        {"key": "breach_atr", "label": "False-break distance (ATR)", "min": .05, "max": .5, "step": .05, "default": .10},
+    ],
+}
+
+
+def research_parameters(strategy_id):
+    return {p["key"]: p["default"] for p in RESEARCH_PARAMETER_SPECS[strategy_id]}
+
+
+def validate_research_parameters(strategy_id, parameters):
+    if strategy_id not in RESEARCH_PARAMETER_SPECS or type(parameters) is not dict:
+        raise ValueError("Unknown research candidate or invalid parameter object.")
+    specs = RESEARCH_PARAMETER_SPECS[strategy_id]
+    if set(parameters) != {p["key"] for p in specs}:
+        raise ValueError("Supply precisely the parameters for this research candidate.")
+    normalized = {}
+    for spec in specs:
+        value = parameters[spec["key"]]
+        integer = spec["step"] == 1
+        if (type(value) not in (int, float) or (integer and type(value) is not int)
+                or not spec["min"] <= value <= spec["max"] or not math.isfinite(value)):
+            raise ValueError(f"{spec['label']} must be {'a whole number' if integer else 'a finite number'} between {spec['min']} and {spec['max']}.")
+        normalized[spec["key"]] = value if integer else float(value)
+    return normalized
+
 
 def stamp(value):
     if not isinstance(value, str):
@@ -112,12 +152,19 @@ def indicators(bars):
     return e20, e50, atr
 
 
-def replay_session(history, day):
+def replay_session(history, day, research_override=None):
     """First qualifying directional event per strategy, prior closed bars only.
 
     Multi-stage patterns consider only the first provisional breach per session,
     even on failure. Returns trigger indices/directions, no execution assumption.
     """
+    configs = {sid: research_parameters(sid) for sid in RESEARCH_PARAMETER_SPECS}
+    if research_override is not None:
+        sid, overrides = research_override
+        configs[sid] = validate_research_parameters(sid, overrides)
+    retest_params = configs["ORB_RETEST_V1"]
+    reclaim_params = configs["EMA_RECLAIM_V1"]
+    failed_params = configs["FAILED_ORB_V1"]
     bars = history + day
     e20, e50, atr = indicators(bars)
     result, offset = {}, len(history)
@@ -149,8 +196,8 @@ def replay_session(history, day):
             emit("CONTROL_EMA50", -1)
 
         if retest is None:
-            if b.close > high + .10*a or b.close < low - .10*a:
-                d = 1 if b.close > high + .10*a else -1
+            if b.close > high + retest_params["breakout_atr"]*a or b.close < low - retest_params["breakout_atr"]*a:
+                d = 1 if b.close > high + retest_params["breakout_atr"]*a else -1
                 retest = (d, j, a, None)
         elif retest is not False:
             d, first, frozen, r = retest
@@ -159,24 +206,24 @@ def replay_session(history, day):
                 if j == r + 1 and (b.close > day[r].high if d == 1 else b.close < day[r].low):
                     emit("ORB_RETEST_V1", d)
                 retest = False
-            elif j > first + 2 or d * (b.close - level) < 0:
+            elif j > first + retest_params["max_retest_bars"] or d * (b.close - level) < 0:
                 retest = False
-            elif abs((b.low if d == 1 else b.high) - level) <= .15*frozen and d*(b.close-level) > 0:
+            elif abs((b.low if d == 1 else b.high) - level) <= retest_params["retest_atr"]*frozen and d*(b.close-level) > 0:
                 retest = (d, first, frozen, j)
 
         # Each of the prior bars references its own completed EMA; the
         # tolerance uses ATR as of i-1, never confirmation-bar range.
         for d in (1, -1):
-            separated = d * (e20[i-1] - e50[i-1]) > 0 and d * (e50[i-1] - e50[i-5]) > 0
-            trend = all(d * (bars[k].close - e50[k]) > 0 for k in range(i-3, i))
-            touched = any(abs((bars[k].low if d == 1 else bars[k].high) - e20[k]) <= .15*a for k in range(i-3, i))
+            separated = d * (e20[i-1] - e50[i-1]) > 0 and d * (e50[i-1] - e50[i-1-reclaim_params["slope_bars"]]) > 0
+            trend = all(d * (bars[k].close - e50[k]) > 0 for k in range(i-reclaim_params["trend_bars"], i))
+            touched = any(abs((bars[k].low if d == 1 else bars[k].high) - e20[k]) <= reclaim_params["touch_atr"]*a for k in range(i-reclaim_params["trend_bars"], i))
             confirm = (d*(b.close - (prior.high if d == 1 else prior.low)) > 0
                        and d*(b.close-e20[i]) > 0 and d*(e20[i]-e50[i]) > 0)
             if separated and trend and touched and confirm:
                 emit("EMA_RECLAIM_V1", d)
 
-        if failed is None and abs(e20[i-1]-e50[i-1]) <= .5*a and high-low <= 1.5*a:
-            upper, lower = b.high > high + .10*a, b.low < low - .10*a
+        if failed is None and abs(e20[i-1]-e50[i-1]) <= failed_params["ema_gap_atr"]*a and high-low <= failed_params["range_atr"]*a:
+            upper, lower = b.high > high + failed_params["breach_atr"]*a, b.low < low - failed_params["breach_atr"]*a
             if upper and lower:
                 failed = False
             elif upper or lower:

@@ -181,3 +181,49 @@ def test_cli_empty_archive_and_events_fail_closed(tmp_path):
     output=subprocess.run([sys.executable,str(SCRIPT),"ledger","--events-json",str(data)],
                           capture_output=True,text=True,check=True)
     assert json.loads(output.stdout)["status"]=="INSUFFICIENT_PROMOTION_EVIDENCE"
+
+
+def test_candidate_draft_parameters_are_consumed_and_baselines_unchanged():
+    from app.fno.research import replay_session, research_parameters, validate_research_parameters
+    from app.fno.backtest import prepare_draft
+    from app.fno.strategy_rules import default_definitions
+    dates=regular_dates(6)
+    history=[bar(d,i) for d in dates[:5] for i in range(25)]
+    day=[bar(dates[-1],i) for i in range(25)]
+    day[2]=bar(dates[-1],2,100,101,99.9,100.9)
+    day[3]=bar(dates[-1],3,100.9,101.1,100.5,100.9)
+    day[4]=bar(dates[-1],4,100.9,102,100.8,101.5)
+    baseline=replay_session(history,day)
+    assert baseline["ORB_RETEST_V1"]==(4,1)
+    params=research_parameters("ORB_RETEST_V1")
+    assert replay_session(history,day,("ORB_RETEST_V1",params))==baseline
+    assert "ORB_RETEST_V1" not in replay_session(history,day,("ORB_RETEST_V1",{**params,"breakout_atr":.5}))
+    assert replay_session(history,day)==baseline
+    draft=prepare_draft(default_definitions(),"ORB_RETEST_V1",{**params,"breakout_atr":.5},1)
+    assert draft==prepare_draft(default_definitions(),"ORB_RETEST_V1",{**params,"breakout_atr":.5},1)
+    assert draft["draft_fingerprint"]!=prepare_draft(default_definitions(),"ORB_RETEST_V1",{**params,"breakout_atr":.4},1)["draft_fingerprint"]
+    with pytest.raises(ValueError): validate_research_parameters("ORB_RETEST_V1",{**params,"breakout_atr":float("nan")})
+    failed=[bar(dates[-1],i) for i in range(25)]
+    failed[2]=bar(dates[-1],2,100,100.8,99.9,100)
+    failed[3]=bar(dates[-1],3,100,100.2,99.7,99.8)
+    params=research_parameters("FAILED_ORB_V1")
+    assert replay_session(history,failed)["FAILED_ORB_V1"]==(3,-1)
+    assert "FAILED_ORB_V1" not in replay_session(history,failed,("FAILED_ORB_V1",{**params,"breach_atr":.5}))
+    trend=[]
+    for n,(d,i) in enumerate((d,i) for d in dates[:5] for i in range(25)):
+        x=90+.08*n; trend.append(bar(d,i,x-.1,x+.5,x-.5,x))
+    base=trend[-1].close
+    reclaim=[bar(dates[-1],i,base,base+.3,base-.3,base) for i in range(25)]
+    reclaim[0]=bar(dates[-1],0,base,base+.2,base-.68,base-.1)
+    reclaim[1]=bar(dates[-1],1,base-.1,base+.2,base-.62,base-.05)
+    reclaim[2]=bar(dates[-1],2,base,base+.9,base-.1,base+.7)
+    # Touch sits deliberately between .05 and .15 ATR thresholds; retain closes.
+    from app.fno.research import indicators
+    from dataclasses import replace
+    e20, _, _ = indicators(trend+reclaim)
+    for i in (0,1):
+        reclaim[i]=replace(reclaim[i],low=e20[len(trend)+i]+.10)
+    params=research_parameters("EMA_RECLAIM_V1")
+    assert replay_session(trend,reclaim)["EMA_RECLAIM_V1"]==(2,1)
+    assert replay_session(trend,reclaim,("EMA_RECLAIM_V1",params))==replay_session(trend,reclaim)
+    assert "EMA_RECLAIM_V1" not in replay_session(trend,reclaim,("EMA_RECLAIM_V1",{**params,"touch_atr":.05}))

@@ -6,6 +6,7 @@ market-data provider through the paper service; there are no broker mutations.
 """
 import datetime as dt
 import hmac
+import json
 import logging
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
@@ -226,13 +227,10 @@ def select_strategy(strategy_id: str, selection: StrategySelection, response: Re
 def lab_strategies(response: Response, db: Session = Depends(get_db)):
     _no_cache(response)
     from app.fno.service import list_lab_strategies
-    from app.fno.backtest import RESEARCH_NAMES
+    from app.fno.backtest import research_catalog
     try:
         registry = list_lab_strategies(db)
-        registry["research_candidates"] = [
-            {"strategy_id": sid, "name": name, "kind": "RESEARCH_ONLY"}
-            for sid, name in RESEARCH_NAMES.items()
-        ]
+        registry["research_candidates"] = research_catalog()
         return registry
     except Exception:
         db.rollback()
@@ -289,8 +287,8 @@ def historical_strategy_replay(response: Response, day: Optional[dt.date] = None
 def backtest_comparison(response: Response, days: int = 14, db: Session = Depends(get_db)):
     """Read-only research across current and candidate strategies; no order or ledger writes."""
     _no_cache(response)
-    if not 5 <= days <= 20:
-        raise HTTPException(status_code=422, detail="Choose 5–20 calendar days.")
+    if not 5 <= days <= 90:
+        raise HTTPException(status_code=422, detail="Choose 5–90 calendar days.")
     from app.fno.backtest import historical_comparison
     from app.fno.service import strategy_definitions
     try:
@@ -299,6 +297,116 @@ def backtest_comparison(response: Response, days: int = 14, db: Session = Depend
         db.rollback()
         logger.warning("F&O backtest evidence unavailable")
         raise HTTPException(status_code=503, detail="F&O backtest evidence unavailable.")
+
+
+class HistoricalDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    strategy_id: StrictStr
+    baseline_revision: StrictInt
+    parameters: Dict[str, Any]
+    days: StrictInt = 14
+
+
+@router.post("/backtest/research")
+def backtest_research_draft(request: HistoricalDraftRequest, response: Response, db: Session = Depends(get_db)):
+    """Read-only draft comparison on the same candles; no paper accounts or writes."""
+    _no_cache(response)
+    if not 5 <= request.days <= 90:
+        raise HTTPException(status_code=422, detail="Choose 5-90 calendar days.")
+    from app.fno.backtest import historical_comparison, prepare_draft
+    from app.fno.service import strategy_definitions
+    try:
+        definitions = strategy_definitions(db)
+        draft = prepare_draft(definitions, request.strategy_id, request.parameters, request.baseline_revision)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception:
+        db.rollback()
+        logger.warning("F&O research draft registry unavailable")
+        raise HTTPException(status_code=503, detail="F&O research draft registry unavailable.")
+    try:
+        return historical_comparison(db, _now(), definitions, request.days, draft=draft)
+    except Exception:
+        db.rollback()
+        logger.warning("F&O research draft evidence unavailable")
+        raise HTTPException(status_code=503, detail="F&O research draft evidence unavailable.")
+
+
+# Separate owner-only aggregate report key. Never stores OHLC, option quotes,
+# contract identities, individual events, or paper ledger state.
+REPORT_KEY = "fno_research:v1:last_aggregate_report"
+
+
+class HistoricalReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    days: StrictInt = 14
+    strategy_id: Optional[StrictStr] = None
+    baseline_revision: Optional[StrictInt] = None
+    parameters: Optional[Dict[str, Any]] = None
+
+
+def _aggregate_comparison(result, days):
+    fields = ("status", "reason", "start_date", "end_date", "source", "archive_samples", "virtual_capital", "fee_model_date", "fee_source", "evaluated_sessions", "missing_sessions", "warmup_sessions", "history_requests", "history_unavailable_from", "option_profit_validated", "mode")
+    strategy_fields = ("strategy_id", "name", "kind", "revision", "enabled", "parameters", "baseline_id", "baseline_revision", "baseline_parameters", "draft_fingerprint", "trigger_count", "directional_hits", "directional_hit_rate", "closed_sample_count", "unresolved_sample_count", "closed_sample_net_pnl", "closed_sample_fees", "closed_sample_win_rate", "option_profit_validated")
+    return {**{k: result[k] for k in fields if k in result},
+            "strategies": [{**{k: st[k] for k in strategy_fields if k in st}, "events": []} for st in result["strategies"]],
+            "saved_summary_only": True, "report_days": days, "completed_at": _now().isoformat()}
+
+
+@router.get("/backtest/report")
+def latest_historical_report(response: Response, db: Session = Depends(get_db)):
+    """Read last owner-private aggregate comparison; no provider requests."""
+    _no_cache(response)
+    from app.models import SettingKV
+    try:
+        row = db.query(SettingKV).filter_by(key=REPORT_KEY).first()
+        if row is None:
+            return {"status": "NO_REPORT", "reason": "No saved historical comparison yet."}
+        value = json.loads(row.value_json)
+        if not isinstance(value, dict) or value.get("status") != "READY" or not value.get("saved_summary_only"):
+            raise ValueError("Invalid saved report")
+        return value
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Saved research report unavailable.")
+
+
+@router.post("/backtest/report")
+def run_historical_report(request: HistoricalReportRequest, response: Response, db: Session = Depends(get_db)):
+    """Compute one verified comparison and save aggregate results only; never paper state."""
+    _no_cache(response)
+    if not 5 <= request.days <= 90:
+        raise HTTPException(status_code=422, detail="Choose 5–90 calendar days.")
+    fields = (request.strategy_id, request.baseline_revision, request.parameters)
+    if any(v is not None for v in fields) and not all(v is not None for v in fields):
+        raise HTTPException(status_code=422, detail="Complete draft strategy, baseline revision and parameters are required.")
+    from app.fno.backtest import historical_comparison, prepare_draft
+    from app.fno.service import strategy_definitions
+    from app.models import SettingKV
+    try:
+        definitions = strategy_definitions(db)
+        draft = prepare_draft(definitions, request.strategy_id, request.parameters, request.baseline_revision) if request.strategy_id is not None else None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="F&O research registry unavailable.")
+    try:
+        result = historical_comparison(db, _now(), definitions, request.days, **({"draft": draft} if draft else {}))
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="F&O historical evidence unavailable.")
+    if result.get("status") != "READY" or not result.get("evaluated_sessions"):
+        return {**result, "summary_persisted": False}
+    summary = _aggregate_comparison(result, request.days)
+    try:
+        db.merge(SettingKV(key=REPORT_KEY, value_json=json.dumps(summary, allow_nan=False), updated_at=_now()))
+        db.commit()
+        return {**result, "summary_persisted": True, "completed_at": summary["completed_at"], "report_days": request.days}
+    except Exception:
+        db.rollback()
+        logger.warning("F&O aggregate report storage unavailable")
+        return {**result, "summary_persisted": False, "completed_at": summary["completed_at"], "report_days": request.days}
 
 
 @router.get("/events/{event_id}/chart")

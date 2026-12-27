@@ -253,3 +253,11 @@ endorsement; don't copy restricted content or import unknown code):
 **Current outcome:** three candidate drafts and reproducible research protocol.
 No newly measured profitability or win-rate result. Frozen weekly paper study
 continues unchanged.
+
+## Historical fine-tuning (research only)
+
+Strategy Lab offers a **Fine-tune** draft on each configured EMA/ORB rule and all three independent research candidates. Drafts have no paper account, cannot activate, and do not consume any configured strategy capacity. They compare the baseline revision and bounded, genuinely consumed parameter values on the same verified completed NIFTY 15-minute sessions. Results include a content-hash draft identity and exact baseline/draft parameters, remain in the authenticated browser session memory across tab changes, and are never stored as broker data or real trades.
+
+Backtests support up to 90 calendar days of direction-only evaluation. Upstox V3 history is acquired in disjoint chunks of at most 30 calendar days, with at most four requests including a ten-day warm-up. On a provider error, no additional chunks are fetched; missing or incomplete sessions and their subsequent warm-up are explicitly excluded. The read-only comparison may still show verified earlier sessions.
+
+Direction hit rate based on index candles is not option win rate. The only available simulated premium P&L uses exact contemporaneous archived quotes, matching expiry/strike/instrument and actual executable bid/ask; missing expired option data remains absent. Drafts are exploratory and are not approved for forward-paper promotion or live execution.

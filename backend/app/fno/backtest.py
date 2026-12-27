@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import hashlib
 from collections import defaultdict
+from dateutil.relativedelta import relativedelta
 from urllib.parse import quote
 
 from app.engine.calendars import (NSE_TRADING_HOLIDAYS, get_expected_trading_days,
@@ -12,14 +14,52 @@ from app.fno.engine import (IST, OPEN_TIME, MARKET_CLOSE, ENTRY_CUTOFF, _normali
                             evaluate_rule, required_time, validate_contract, size_one_lot,
                             executable_price, option_fees, FEE_MODEL_DATE, FEE_SOURCE)
 from app.fno.provider import UNDERLYING_KEY, _expected_slots, _normalized_candles, fno_provider, DataUnavailable
-from app.fno.research import make_bar, replay_session
+from app.fno.research import (make_bar, replay_session, research_parameters, RESEARCH_PARAMETER_SPECS,
+                              validate_research_parameters)
+from app.fno.strategy_rules import validate_parameters
 from app.fno.archive import ARCHIVE_PREFIX, SAMPLE_VERSION
 from app.models import SettingKV
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
 
 M15 = dt.timedelta(minutes=15)
+MAX_RESEARCH_DAYS = 90
+HISTORY_CHUNK_DAYS = 30
 RESEARCH_NAMES = {"ORB_RETEST_V1": "Opening-range retest", "EMA_RECLAIM_V1": "EMA reclaim",
                   "FAILED_ORB_V1": "Failed opening-range breakout"}
+
+
+DRAFT_VERSION = "fno-historical-draft-v1"
+
+
+def research_catalog():
+    return [{"strategy_id": sid, "name": name, "kind": "RESEARCH_ONLY",
+             "parameters": research_parameters(sid), "parameter_specs": RESEARCH_PARAMETER_SPECS[sid],
+             "revision": 1} for sid, name in RESEARCH_NAMES.items()]
+
+
+def prepare_draft(definitions, strategy_id, parameters, baseline_revision):
+    """Resolve from trusted definitions; never use a client-supplied template or name."""
+    if strategy_id in RESEARCH_NAMES:
+        baseline = {"strategy_id": strategy_id, "name": RESEARCH_NAMES[strategy_id], "revision": 1,
+                    "parameters": research_parameters(strategy_id)}
+        values = validate_research_parameters(strategy_id, parameters)
+    else:
+        baseline = next((d for d in definitions if d["strategy_id"] == strategy_id), None)
+        if baseline is None:
+            raise ValueError("Unknown strategy.")
+        values = validate_parameters(baseline["template"], parameters)
+    if type(baseline_revision) is not int or baseline_revision != baseline["revision"]:
+        raise ValueError("Baseline changed. Reopen the strategy and edit its current parameters.")
+    if values == baseline["parameters"]:
+        raise ValueError("Change at least one parameter to compare a draft.")
+    payload = {"version": DRAFT_VERSION, "baseline_id": strategy_id, "baseline_revision": baseline_revision,
+               "baseline_parameters": baseline["parameters"], "parameters": values}
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    draft = {**payload, "strategy_id": "DRAFT_" + fingerprint, "name": baseline["name"] + " - research draft",
+             "draft_fingerprint": fingerprint, "kind": "RESEARCH_DRAFT", "events": []}
+    if "template" in baseline:
+        draft["template"] = baseline["template"]
+    return draft
 
 
 def _quote_sample(rows, day, slot):
@@ -109,7 +149,7 @@ def _option_trial(samples, day, slot, direction, signal_close, outcome_close):
             "fees": fees, "net_pnl": round((price-enter)*qty-fees, 2)}
 
 
-def compare_candles(by_time, sessions, first, definitions, samples):
+def compare_candles(by_time, sessions, first, definitions, samples, draft=None):
     """Compare the first signal per session on a shared, contiguous 100-bar warmup."""
     grouped = defaultdict(list)
     for t, row in sorted(by_time.items()):
@@ -117,8 +157,11 @@ def compare_candles(by_time, sessions, first, definitions, samples):
     strategies = {d["strategy_id"]: {"strategy_id": d["strategy_id"], "name": d["name"],
                   "kind": "CURRENT_RULE", "revision": d["revision"], "enabled": d["enabled"],
                   "parameters": d["parameters"], "events": []} for d in definitions}
-    strategies.update({sid: {"strategy_id": sid, "name": name, "kind": "RESEARCH_ONLY", "events": []}
+    strategies.update({sid: {"strategy_id": sid, "name": name, "kind": "RESEARCH_ONLY", "revision": 1, "parameters": research_parameters(sid), "events": []}
                        for sid, name in RESEARCH_NAMES.items()})
+    if draft:
+        strategies[draft["strategy_id"]] = {**draft, "events": []}
+    configured = list(definitions) + ([draft] if draft and "template" in draft else [])
     evaluated, missing, warmup, history = [], [], [], []
     for day in sessions:
         rows = grouped[day]
@@ -142,15 +185,21 @@ def compare_candles(by_time, sessions, first, definitions, samples):
                 candles, _ = _normalize_candles({"completed_candles": history + rows[:j+1]}, observed)
                 if not candles:
                     continue
-                for d in definitions:
+                for d in configured:
                     sid = d["strategy_id"]
                     if sid not in triggers:
                         direction, _ = evaluate_rule(d, candles, day)
                         if direction:
                             triggers[sid] = (j, direction)
-            for sid, (j, direction) in replay_session([make_bar(r) for r in history], [make_bar(r) for r in rows]).items():
+            research_history, research_day = [make_bar(r) for r in history], [make_bar(r) for r in rows]
+            for sid, (j, direction) in replay_session(research_history, research_day).items():
                 if sid in RESEARCH_NAMES:
                     triggers[sid] = (j, "BULLISH" if direction == 1 else "BEARISH")
+            if draft and draft["baseline_id"] in RESEARCH_NAMES:
+                variant = replay_session(research_history, research_day, (draft["baseline_id"], draft["parameters"]))
+                if draft["baseline_id"] in variant:
+                    j, direction = variant[draft["baseline_id"]]
+                    triggers[draft["strategy_id"]] = (j, "BULLISH" if direction == 1 else "BEARISH")
             for sid, (j, direction) in triggers.items():
                 delta = (1 if direction == "BULLISH" else -1) * (rows[j+2]["close"]-rows[j]["close"])
                 strategies[sid]["events"].append({"session": day.isoformat(), "trigger_at": (expected[j]+M15).isoformat(),
@@ -173,7 +222,7 @@ def compare_candles(by_time, sessions, first, definitions, samples):
             "strategies": list(strategies.values())}
 
 
-def historical_comparison(db, now, definitions, days=14):
+def historical_comparison(db, now, definitions, days=14, draft=None):
     latest = get_last_completed_trading_session("IN", now)
     first = latest - dt.timedelta(days=days-1)
     warm = first - dt.timedelta(days=10)
@@ -184,21 +233,36 @@ def historical_comparison(db, now, definitions, days=14):
             "option_profit_validated": False, "mode": "DIRECTIONAL_AND_SAMPLED_30M_OPTION_TRIAL"}
     if not all(any(d.year == year for d in NSE_TRADING_HOLIDAYS) for year in range(warm.year,latest.year+1)):
         return {**base, "reason": "Exchange calendar not verified for the requested years."}
-    if not 5 <= days <= 20:
-        raise ValueError("Choose 5–20 calendar days.")
+    if not 5 <= days <= MAX_RESEARCH_DAYS:
+        raise ValueError("Choose 5–90 calendar days.")
     sessions = get_expected_trading_days("IN", warm, latest)
-    slots = set(_expected_slots(warm, latest, dt.datetime.combine(latest, MARKET_CLOSE, IST)))
-    try:
-        data = fno_provider._get(f"/v3/historical-candle/{quote(UNDERLYING_KEY,safe='')}/minutes/15/{latest}/{warm}")
-        if not isinstance(data, dict):
-            raise DataUnavailable("INVALID_HISTORY")
-        by_time = _normalized_candles(data.get("candles"), slots)
-    except DataUnavailable:
+    # Upstox V3 allows at most a month of 15-minute history per request.
+    # Bound the request to 90 evaluation + 10 warm-up calendar days (max four).
+    by_time = {}
+    cursor = warm
+    attempted = 0
+    failed_from = None
+    while cursor <= latest:
+        end = min(latest, cursor+dt.timedelta(days=HISTORY_CHUNK_DAYS-1), cursor+relativedelta(months=1)-dt.timedelta(days=1))
+        slots = set(_expected_slots(cursor, end, dt.datetime.combine(end, MARKET_CLOSE, IST)))
+        attempted += 1
+        try:
+            data = fno_provider._get(f"/v3/historical-candle/{quote(UNDERLYING_KEY,safe='')}/minutes/15/{end}/{cursor}")
+            if not isinstance(data, dict):
+                raise DataUnavailable("INVALID_HISTORY")
+            by_time.update(_normalized_candles(data.get("candles"), slots))
+        except DataUnavailable:
+            # Fail closed from this point: do not keep requesting after a provider error.
+            failed_from = cursor.isoformat()
+            break
+        cursor = end+dt.timedelta(days=1)
+    base.update(history_requests=attempted, history_unavailable_from=failed_from)
+    if not by_time:
         return {**base, "reason": "Verified Upstox historical candles unavailable. No results inferred."}
     samples = {}
     records = db.query(SettingKV.key, SettingKV.value_json).filter(
         SettingKV.key >= ARCHIVE_PREFIX + first.isoformat() + ":",
-        SettingKV.key < ARCHIVE_PREFIX + (latest+dt.timedelta(days=1)).isoformat() + ":").limit(20*24).all()
+        SettingKV.key < ARCHIVE_PREFIX + (latest+dt.timedelta(days=1)).isoformat() + ":").limit(days*24).all()
     for key, raw in records:
         try:
             date, slot = key[len(ARCHIVE_PREFIX):].split(":")
@@ -208,7 +272,7 @@ def historical_comparison(db, now, definitions, days=14):
                 samples[(date,slot)] = sample
         except (ValueError, TypeError):
             continue
-    comparison = compare_candles(by_time, sessions, first, definitions, samples)
+    comparison = compare_candles(by_time, sessions, first, definitions, samples, draft=draft)
     return {**base, **comparison, "archive_samples": len(samples),
             "status": "READY" if comparison["evaluated_sessions"] else "DATA_UNAVAILABLE",
-            "reason": "Directional hit rate is NOT option win rate. Only exact archived bid/ask pairs produce sampled estimates; not a full strategy P&L or drawdown."}
+            "reason": ("Historical coverage incomplete after a provider error. " if failed_from else "") + "Directional hit rate is NOT option win rate. Only exact archived bid/ask pairs produce sampled estimates; not a full strategy P&L or drawdown."}
