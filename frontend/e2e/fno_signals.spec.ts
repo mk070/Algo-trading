@@ -282,3 +282,41 @@ test('F&O open paper position and events open exact option chart; expired histor
   expect(calls.filter(c=>c.path.startsWith('/api/bars/'))).toEqual([]);
   expect(calls.filter(c=>c.method!=='GET')).toEqual([]);
 });
+
+
+test('Historical rule replay lists completed NSE dates, explains storage failure, and shows no-trigger checks', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  const requested: string[]=[];
+  let paperCalls=0;
+  await page.route(url=>url.pathname.startsWith('/api/'),async r=>{
+    const u=new URL(r.request().url());
+    if(u.pathname==='/api/fno/lab/strategies') return r.fulfill({json:{strategies:[{strategy_id:'FIXTURE_REPLAY',name:'Fixture opening rule',template:'OPENING_RANGE',enabled:true,revision:1,parameters:{opening_bars:2}}],templates:[],max_strategies:6}});
+    if(u.pathname==='/api/fno/history/sessions') return r.fulfill({json:{status:'READY',reason:'Completed regular sessions',latest_completed_session:'2026-12-24',sessions:['2026-12-24','2026-12-23']}});
+    if(u.pathname==='/api/fno/history'){
+      expect(u.searchParams.get('strategy_id')).toBe('FIXTURE_REPLAY');
+      const day=u.searchParams.get('day') || 'latest'; requested.push(day);
+      if(day==='latest') return r.fulfill({status:503,json:{detail:'Strategy storage is busy (database connection pool timeout). Retry replay shortly; no historical provider request was made.'}});
+      expect(day).toBe('2026-12-23');
+      return r.fulfill({json:{status:'READY',reason:'Verified historical checks only',session_date:day,source:'upstox',verified_session_bars:25,expected_session_bars:25,required_warmup_bars:0,candles:[{timestamp:day+'T04:00:00Z',close:25000}],strategies:[{strategy_id:'FIXTURE_REPLAY',name:'Fixture opening rule',revision:1,parameters:{opening_bars:2},evaluation_status:'READY',evaluations:[{at:day+'T04:15:00Z',underlying_close:25000,direction:null,reason:'WAITING_FOR_COMPLETED_POST_OPENING_RANGE_BAR'},{at:day+'T05:00:00Z',underlying_close:25000,direction:null,reason:'NO_FRESH_OPENING_RANGE_BREAKOUT'}]}]}});
+    }
+    if(u.pathname==='/api/fno/run' || (u.pathname.startsWith('/api/fno/strategies/')&&r.request().method()!=='GET')) paperCalls++;
+    if(u.pathname==='/api/stream') return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
+    return r.fulfill({json:[]});
+  });
+  await page.goto('/strategy-lab?market=fno');
+  await expect(page.getByRole('option',{name:'Latest completed (2026-12-24)'})).toHaveCount(1);
+  expect(requested).toEqual([]);
+  await page.getByRole('button',{name:'Replay latest session'}).click();
+  await expect(page.getByRole('alert')).toContainText('database connection pool timeout');
+  await page.getByLabel('Replay session',{exact:true}).selectOption('2026-12-23');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByRole('button',{name:'Replay selected session'}).click();
+  await expect(page.getByText('Replay ready',{exact:true})).toBeVisible();
+  await expect(page.getByText('Verified completed candles: 25 / 25')).toBeVisible();
+  await expect(page.getByText('2 historical checks · 0 technical triggers')).toBeVisible();
+  await page.getByText('View all 2 completed-candle checks').click();
+  await expect(page.getByText('no fresh opening range breakout',{exact:true})).toBeVisible();
+  expect(requested).toEqual(['latest','2026-12-23']);
+  expect(paperCalls).toBe(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+});

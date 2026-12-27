@@ -8,6 +8,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from app.api import routes_fno
+from app.fno import service as fno_service
 from app.main import app
 from app.settings import settings
 
@@ -34,7 +35,7 @@ def service(monkeypatch):
     return status, run
 
 
-@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/backtest", "GET"), ("/backtest/research", "POST"), ("/strategies/test", "PUT"),
+@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/history/sessions", "GET"), ("/backtest", "GET"), ("/backtest/research", "POST"), ("/strategies/test", "PUT"),
     ("/lab/strategies", "GET"), ("/lab/strategies", "POST"), ("/lab/strategies/test", "PATCH")])
 def test_all_fno_routes_require_owner_token_even_in_development(service, path, method):
     client = TestClient(app)
@@ -365,3 +366,117 @@ def test_owner_private_aggregate_report_persists_without_raw_events_or_paper_sta
     monkeypatch.setattr(backtest,"historical_comparison",lambda *a,**k:{"status":"DATA_UNAVAILABLE","reason":"Fixture unavailable"})
     assert client.post(path,headers=HEADERS,json={"days":20}).json()["summary_persisted"] is False
     assert client.get(path,headers=HEADERS).json()==stored
+
+
+def test_replay_calendar_is_private_and_provider_free(service, monkeypatch):
+    from app.fno import replay
+    provider = MagicMock(side_effect=AssertionError("unexpected historical call"))
+    registry = MagicMock(side_effect=AssertionError("unexpected database call"))
+    monkeypatch.setattr(replay.fno_provider, "_get", provider)
+    monkeypatch.setattr(fno_service, "strategy_definitions", registry)
+    response = TestClient(app).get("/api/fno/history/sessions", headers=HEADERS)
+    assert response.status_code == 200 and response.headers["cache-control"].startswith("private, no-store")
+    assert response.json()["latest_completed_session"] == "2026-12-24"
+    provider.assert_not_called()
+    registry.assert_not_called()
+
+
+def test_replay_pool_timeout_is_specific_and_never_requests_provider(service, monkeypatch):
+    from sqlalchemy.exc import TimeoutError
+    from app.fno import replay
+    provider = MagicMock(side_effect=AssertionError("unexpected historical call"))
+    monkeypatch.setattr(replay, "historical_replay", provider)
+    monkeypatch.setattr(fno_service, "strategy_definitions", MagicMock(side_effect=TimeoutError("private connection detail")))
+    response = TestClient(app).get("/api/fno/history", headers=HEADERS)
+    assert response.status_code == 503
+    assert "database connection pool timeout" in response.json()["detail"]
+    assert "no historical provider request" in response.json()["detail"]
+    assert "private connection detail" not in response.text and response.headers["cache-control"].startswith("private, no-store")
+    provider.assert_not_called()
+
+
+def test_replay_returns_connection_to_pool_before_historical_io(monkeypatch):
+    from fastapi import Response
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import QueuePool
+    from app.fno import replay
+    from app.fno.strategy_rules import default_definitions
+    engine = create_engine("sqlite:///:memory:", poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=0.1)
+    try:
+        with Session(engine) as db:
+            def read_registry(session):
+                session.execute(text("SELECT 1"))
+                assert engine.pool.checkedout() == 1
+                return default_definitions()
+            def historical_io(*_, **kwargs):
+                assert engine.pool.checkedout() == 0 and not db.in_transaction()
+                # Another read can borrow the only connection while replay runs.
+                with engine.connect() as connection:
+                    assert connection.execute(text("SELECT 1")).scalar() == 1
+                assert len(kwargs["definitions"]) == 2
+                return {"status": "READY"}
+            monkeypatch.setattr(fno_service, "strategy_definitions", read_registry)
+            monkeypatch.setattr(replay, "historical_replay", historical_io)
+            assert routes_fno.historical_strategy_replay(Response(), db=db)["status"] == "READY"
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("route", ["comparison", "research_draft", "aggregate_report"])
+def test_historical_comparisons_release_pool_before_provider_and_compute(route, monkeypatch):
+    import json
+    from fastapi import Response
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import QueuePool
+    from app.fno import backtest
+    from app.fno.provider import _expected_slots, IST
+    from app.fno.strategy_rules import default_definitions
+    from app.models import SettingKV
+    engine = create_engine("sqlite:///:memory:", poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=0.1)
+    SettingKV.__table__.create(engine)
+    compare = backtest.compare_candles
+    provider_calls = []
+    try:
+        with Session(engine) as db:
+            def read_registry(session):
+                session.execute(text("SELECT 1"))
+                assert engine.pool.checkedout() == 1
+                return default_definitions()
+            def history(path):
+                assert engine.pool.checkedout() == 0 and not db.in_transaction()
+                with engine.connect() as connection:
+                    assert connection.execute(text("SELECT 1")).scalar() == 1
+                provider_calls.append(path)
+                end,start=map(dt.date.fromisoformat,path.rsplit("/",2)[-2:])
+                slots=_expected_slots(start,end,dt.datetime.combine(end,dt.time(15,30),IST))
+                return {"candles":[[t.isoformat(),25000,25001,24999,25000,0] for t in slots]}
+            def compare_without_pool(*args, **kwargs):
+                assert engine.pool.checkedout() == 0 and not db.in_transaction()
+                with engine.connect() as connection:
+                    assert connection.execute(text("SELECT 1")).scalar() == 1
+                return compare(*args, **kwargs)
+            monkeypatch.setattr(fno_service, "strategy_definitions", read_registry)
+            monkeypatch.setattr(backtest.fno_provider, "_get", history)
+            monkeypatch.setattr(backtest, "compare_candles", compare_without_pool)
+            monkeypatch.setattr(routes_fno, "_now", lambda: OPEN_NOW)
+            if route == "comparison":
+                result=routes_fno.backtest_comparison(Response(), days=14, db=db)
+            elif route == "research_draft":
+                req=routes_fno.HistoricalDraftRequest(strategy_id="NIFTY_15M_20BAR_EMA50", baseline_revision=1, parameters={"lookback_bars":15,"ema_period":50}, days=14)
+                result=routes_fno.backtest_research_draft(req, Response(), db=db)
+                assert any(s["kind"] == "RESEARCH_DRAFT" for s in result["strategies"])
+            else:
+                result=routes_fno.run_historical_report(routes_fno.HistoricalReportRequest(days=14), Response(), db=db)
+                assert result["summary_persisted"]
+            assert result["status"] == "READY" and len(provider_calls) == 1 and engine.pool.checkedout() == 0
+            rows=db.query(SettingKV).all()
+            if route == "aggregate_report":
+                assert len(rows)==1 and rows[0].key == routes_fno.REPORT_KEY
+                report=json.loads(rows[0].value_json)
+                assert report["saved_summary_only"] and all(not s["events"] for s in report["strategies"])
+            else:
+                assert rows == []
+    finally:
+        engine.dispose()

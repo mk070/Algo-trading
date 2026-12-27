@@ -264,18 +264,42 @@ def update_strategy(strategy_id: str, config: StrategyPatch, response: Response,
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+@router.get("/history/sessions")
+def historical_replay_sessions(response: Response):
+    """Read-only exchange-calendar selection; no DB or provider request."""
+    _no_cache(response)
+    from app.fno.replay import replay_session_catalog
+    return replay_session_catalog(_now())
+
+
 @router.get("/history")
 def historical_strategy_replay(response: Response, day: Optional[dt.date] = None,
                                strategy_id: Optional[str] = None, db: Session = Depends(get_db)):
     _no_cache(response)
+    from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeoutError
     from app.fno.replay import historical_replay
     from app.fno.service import strategy_definitions
     try:
         definitions = strategy_definitions(db)
-    except Exception:
-        db.rollback()
-        logger.warning("F&O Lab strategy storage unavailable for replay")
-        raise HTTPException(status_code=503, detail="F&O Lab strategy storage unavailable.")
+        # Definitions are independent dictionaries, not ORM objects. End the
+        # read-only transaction before provider I/O so a slow historical request
+        # cannot retain one of the limited Neon pool connections.
+        db.close()
+    except Exception as exc:
+        try:
+            db.close()
+        except Exception as close_error:
+            logger.warning("F&O replay read close failed (%s)", type(close_error).__name__)
+        logger.warning("F&O Lab strategy storage unavailable for replay (%s)", type(exc).__name__)
+        if isinstance(exc, PoolTimeoutError):
+            detail = "Strategy storage is busy (database connection pool timeout). Retry replay shortly; no historical provider request was made."
+        elif isinstance(exc, DBAPIError):
+            detail = "Strategy storage is temporarily unreachable. Retry replay; no historical provider request was made."
+        elif isinstance(exc, (ValueError, TypeError, KeyError)):
+            detail = "Saved strategy configuration could not be verified. Reopen Strategy Lab or check System Health; no historical provider request was made."
+        else:
+            detail = "F&O Lab strategy storage unavailable. Retry replay; no historical provider request was made."
+        raise HTTPException(status_code=503, detail=detail, headers={"Cache-Control": "private, no-store"}) from None
     if strategy_id is not None:
         definitions = [d for d in definitions if d["strategy_id"] == strategy_id]
         if not definitions:
@@ -292,7 +316,9 @@ def backtest_comparison(response: Response, days: int = 14, db: Session = Depend
     from app.fno.backtest import historical_comparison
     from app.fno.service import strategy_definitions
     try:
-        return historical_comparison(db, _now(), strategy_definitions(db), days)
+        definitions = strategy_definitions(db)
+        db.close()  # Release registry read connection before bounded provider history I/O.
+        return historical_comparison(db, _now(), definitions, days)
     except Exception:
         db.rollback()
         logger.warning("F&O backtest evidence unavailable")
@@ -317,6 +343,7 @@ def backtest_research_draft(request: HistoricalDraftRequest, response: Response,
     from app.fno.service import strategy_definitions
     try:
         definitions = strategy_definitions(db)
+        db.close()  # Comparison will reacquire only when it reads archived evidence.
         draft = prepare_draft(definitions, request.strategy_id, request.parameters, request.baseline_revision)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -385,6 +412,7 @@ def run_historical_report(request: HistoricalReportRequest, response: Response, 
     from app.models import SettingKV
     try:
         definitions = strategy_definitions(db)
+        db.close()  # Comparison will reacquire only when it reads archived evidence.
         draft = prepare_draft(definitions, request.strategy_id, request.parameters, request.baseline_revision) if request.strategy_id is not None else None
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))

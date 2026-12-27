@@ -263,6 +263,9 @@ def historical_comparison(db, now, definitions, days=14, draft=None):
     records = db.query(SettingKV.key, SettingKV.value_json).filter(
         SettingKV.key >= ARCHIVE_PREFIX + first.isoformat() + ":",
         SettingKV.key < ARCHIVE_PREFIX + (latest+dt.timedelta(days=1)).isoformat() + ":").limit(days*24).all()
+    # Rows are detached key/JSON values. Return the pool slot before CPU-heavy
+    # comparison. A report route can reopen its session for the aggregate write.
+    db.close()
     for key, raw in records:
         try:
             date, slot = key[len(ARCHIVE_PREFIX):].split(":")
