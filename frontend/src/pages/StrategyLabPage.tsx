@@ -50,6 +50,10 @@ interface LabResult {
   max_drawdown_pct: number | null;
   sharpe_ratio: number | null;
   total_pnl: number | null;
+  total_costs?: number | null;
+  data_start_date?: string | null;
+  data_end_date?: string | null;
+  universe_symbols?: number | null;
   sample_ok: boolean;
   sample_label: string | null;
   rank?: number | null;
@@ -147,7 +151,7 @@ const DisclaimerBanner: React.FC = () => (
 
 // ─── Tab: Backtest ────────────────────────────────────────────────────────────
 
-const BacktestTab: React.FC = () => {
+export const BacktestTab: React.FC = () => {
   const [strategies, setStrategies] = useState<LabStrategy[]>([]);
   const [runs, setRuns] = useState<LabRun[]>([]);
   const [results, setResults] = useState<LabResult[]>([]);
@@ -377,8 +381,13 @@ const BacktestTab: React.FC = () => {
                       <div className="text-slate-400 font-medium">{hd}d</div>
                       <div className="text-slate-400">Virtual capital: {formatVirtualCapital(DEFAULT_CAPITAL)}</div>
                       <div>Trades: <span className="text-white">{res.total_trades}</span></div>
-                      <div>Win%: <span className="text-white">{res.win_rate ? `${(res.win_rate * 100).toFixed(1)}%` : '—'}</span></div>
+                      <div>Win%: <span className="text-white">{res.win_rate != null ? `${(res.win_rate * 100).toFixed(1)}%` : '—'}</span></div>
                       <div>Exp R: <span className={`font-medium ${(res.expectancy_r || 0) > 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtR(res.expectancy_r)}</span></div>
+                      <div>Net P&amp;L: <span className="text-white">{res.total_trades > 0 ? fmtINR(res.total_pnl) : '—'}</span></div>
+                      <div>Charges: <span className="text-white">{fmtINR(res.total_costs)}</span></div>
+                      <div>Profit factor: <span className="text-white">{res.profit_factor == null ? '—' : res.profit_factor.toFixed(2)}</span></div>
+                      <div className="text-slate-400">Historical data: {res.data_start_date ?? 'Unknown'} – {res.data_end_date ?? 'Unknown'} · {res.universe_symbols ?? 'Unknown'} symbols</div>
+                      <div className="text-slate-400">Run: {res.created_at ? new Date(res.created_at).toLocaleDateString('en-IN') : 'Unknown'}</div>
                       <div>CAGR: <span className="text-white">{fmtPct(res.cagr_pct)}</span></div>
                       <div>MDD: <span className="text-red-400">{fmtPct(res.max_drawdown_pct)}</span></div>
                       <div>{sampleBadge(res.sample_ok, res.sample_label)}</div>

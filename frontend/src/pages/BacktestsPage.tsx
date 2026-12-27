@@ -4,6 +4,8 @@ import { apiClient } from '../api/client';
 import { BacktestMetrics, MonteCarloData, ScenarioLabResult } from '../types';
 import { VIRTUAL_CAPITAL_INR } from '../constants/virtualCapital';
 import { ChartModal } from '../components/ChartModal';
+import { FnoBacktestPanel } from './FnoBacktestPanel';
+import { BacktestTab } from './StrategyLabPage';
 
 interface BacktestsPageProps {
   currentMarket: 'IN' | 'US';
@@ -12,7 +14,7 @@ interface BacktestsPageProps {
 const TRADE_PAGE_SIZE = 20;
 
 export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) => {
-  const [activeTab, setActiveTab] = useState<'BACKTEST' | 'SCENARIO_LAB' | 'DATA_COVERAGE'>('BACKTEST');
+  const [activeTab, setActiveTab] = useState<'SWING_LAB' | 'BACKTEST' | 'FNO' | 'SCENARIO_LAB' | 'DATA_COVERAGE'>(currentMarket === 'IN' ? 'SWING_LAB' : 'BACKTEST');
 
   // Backtest state
   const [running, setRunning] = useState(false);
@@ -86,6 +88,7 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
     const submittedMarket = currentMarket;
     try {
       setRunning(true);
+      setMetrics(null); setMonteCarlo(null); setTrades([]); setTradeCount(null); setDataCoverage(null);
       const res = await apiClient.runBacktest({
         market: submittedMarket,
         capital,
@@ -132,9 +135,10 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
   const visibleTrades = trades.slice(pageStart, pageStart + TRADE_PAGE_SIZE);
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
       {/* Top Segmented Mode Selector */}
-      <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
+        {currentMarket === 'IN' && <button onClick={() => setActiveTab('SWING_LAB')} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold ${activeTab === 'SWING_LAB' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white bg-slate-900'}`}><Activity className="w-4 h-4" />Swing strategies</button>}
         <button
           onClick={() => setActiveTab('BACKTEST')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
@@ -142,8 +146,9 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
           }`}
         >
           <Activity className="w-4 h-4" />
-          Strategy Backtest & Acceptance Gates
+          Legacy VCP / pullback
         </button>
+        {currentMarket === 'IN' && <button onClick={() => setActiveTab('FNO')} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold ${activeTab === 'FNO' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white bg-slate-900'}`}><Activity className="w-4 h-4" />F&amp;O backtest</button>}
         <button
           onClick={() => setActiveTab('SCENARIO_LAB')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
@@ -151,7 +156,7 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
           }`}
         >
           <Compass className="w-4 h-4" />
-          Swing Replay & Scenario Lab (Spec 12.6)
+          Swing scenario lab
         </button>
         <button
           onClick={() => setActiveTab('DATA_COVERAGE')}
@@ -160,21 +165,21 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
           }`}
         >
           <Database className="w-4 h-4" />
-          Historical Data & Research Readiness (Spec 12.8)
+          Data coverage
         </button>
       </div>
 
-      {activeTab === 'BACKTEST' ? (
+      {activeTab === 'SWING_LAB' && currentMarket === 'IN' ? <><header><h1 className="text-lg font-semibold text-white">Swing strategy backtests</h1><p className="text-sm text-slate-400">Run the registered strategies with current fixed virtual capital; results are historical research, separate from the forward paper study.</p></header><BacktestTab /></> : activeTab === 'FNO' && currentMarket === 'IN' ? <FnoBacktestPanel /> : activeTab === 'BACKTEST' || activeTab === 'FNO' || activeTab === 'SWING_LAB' ? (
         <>
           {/* Backtest Header & Controls */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div>
               <h1 className="text-xl font-bold text-white flex items-center gap-2">
                 <Activity className="w-5 h-5 text-indigo-400" />
-                Strategy Backtesting & Acceptance Gates
+                Swing strategy backtesting
               </h1>
               <p className="text-xs text-slate-400">
-                Event-driven daily simulation strictly enforcing conservative fill rules (Section 12.2) and full trading costs.
+                Daily historical simulation with conservative fills and full trading costs. These legacy VCP/pullback rules are distinct from the current Strategy Lab paper cohort.
               </p>
               <p className="mt-1 text-[11px] text-amber-300">Max drawdown uses daily mark-to-market equity, includes open positions and liquidates remaining positions at the test end.</p>
             </div>
@@ -409,7 +414,7 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
             <div>
               <h1 className="text-xl font-bold text-white flex items-center gap-2">
                 <Compass className="w-5 h-5 text-indigo-400" />
-                Swing Replay & Scenario Lab (Spec 12.6)
+                Swing scenario lab
               </h1>
               <p className="text-xs text-slate-400">
                 Point-in-time analogue matching + block bootstrap forward simulation. Informational research tool only.

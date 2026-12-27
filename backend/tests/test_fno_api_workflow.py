@@ -34,7 +34,7 @@ def service(monkeypatch):
     return status, run
 
 
-@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/strategies/test", "PUT"),
+@pytest.mark.parametrize("path,method", [("/status", "GET"), ("/readiness", "GET"), ("/run", "POST"), ("/history", "GET"), ("/backtest", "GET"), ("/strategies/test", "PUT"),
     ("/lab/strategies", "GET"), ("/lab/strategies", "POST"), ("/lab/strategies/test", "PATCH")])
 def test_all_fno_routes_require_owner_token_even_in_development(service, path, method):
     client = TestClient(app)
@@ -226,3 +226,19 @@ def test_lab_replay_route_resolves_saved_strategy_even_when_paused(service, monk
     chosen = body["strategies"][0]
     assert chosen["strategy_id"] == sid and chosen["name"] == "Selected replay"
     assert chosen["parameters"] == {"opening_bars": 4} and chosen["revision"] == 1 and not chosen["enabled"]
+
+
+def test_backtest_is_private_read_only_and_bounded(service, monkeypatch):
+    from app.fno import backtest, service as fno_service
+    comparison = MagicMock(return_value={"status": "DATA_UNAVAILABLE", "strategies": []})
+    definitions = MagicMock(return_value=[])
+    monkeypatch.setattr(backtest, "historical_comparison", comparison)
+    monkeypatch.setattr(fno_service, "strategy_definitions", definitions)
+    client = TestClient(app)
+    assert client.get("/api/fno/backtest?days=31", headers=HEADERS).status_code == 422
+    comparison.assert_not_called()
+    response = client.get("/api/fno/backtest?days=14", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.headers["cache-control"].startswith("private, no-store")
+    comparison.assert_called_once()
+    service[1].assert_not_called()

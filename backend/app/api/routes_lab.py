@@ -307,7 +307,7 @@ def list_results(
 ):
     """List backtest results."""
     from app.lab.models_lab import LabResult, LabRun
-    q = db.query(LabResult, LabRun.capital).outerjoin(LabRun, LabResult.run_id == LabRun.id)
+    q = db.query(LabResult, LabRun).outerjoin(LabRun, LabResult.run_id == LabRun.id)
     if strategy_id:
         q = q.filter(LabResult.strategy_id == strategy_id)
     if holding_days:
@@ -315,23 +315,26 @@ def list_results(
     if sample_ok_only:
         q = q.filter(LabResult.sample_ok == True)
     results = q.order_by(LabResult.strategy_id, LabResult.holding_days).all()
-    return [_result_to_dict(r, capital) for r, capital in results]
+    return [_result_to_dict(r, run.capital if run else None, run) for r, run in results]
 
 
 @router.get("/results/{strategy_id}")
 def get_strategy_results(strategy_id: str, db: Session = Depends(get_db)):
     """Get all results for a specific strategy."""
     from app.lab.models_lab import LabResult, LabRun
-    results = (db.query(LabResult, LabRun.capital).outerjoin(LabRun, LabResult.run_id == LabRun.id)
+    results = (db.query(LabResult, LabRun).outerjoin(LabRun, LabResult.run_id == LabRun.id)
                .filter(LabResult.strategy_id == strategy_id).order_by(LabResult.holding_days).all())
-    return [_result_to_dict(r, capital) for r, capital in results]
+    return [_result_to_dict(r, run.capital if run else None, run) for r, run in results]
 
 
-def _result_to_dict(r, capital: Optional[float] = None) -> Dict:
+def _result_to_dict(r, capital: Optional[float] = None, run=None) -> Dict:
     return {
         "id": r.id,
         "run_id": r.run_id,
         "capital": capital,
+        "data_start_date": run.data_start_date.isoformat() if run is not None and run.data_start_date else None,
+        "data_end_date": run.data_end_date.isoformat() if run is not None and run.data_end_date else None,
+        "universe_symbols": run.universe_symbols if run is not None else None,
         "legacy_capital": capital != VIRTUAL_CAPITAL_INR,
         "strategy_id": r.strategy_id,
         "holding_days": r.holding_days,

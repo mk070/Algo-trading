@@ -279,6 +279,22 @@ def historical_strategy_replay(response: Response, day: Optional[dt.date] = None
     return historical_replay(_now(), day, definitions=definitions)
 
 
+@router.get("/backtest")
+def backtest_comparison(response: Response, days: int = 14, db: Session = Depends(get_db)):
+    """Read-only research across current and candidate strategies; no order or ledger writes."""
+    _no_cache(response)
+    if not 5 <= days <= 20:
+        raise HTTPException(status_code=422, detail="Choose 5–20 calendar days.")
+    from app.fno.backtest import historical_comparison
+    from app.fno.service import strategy_definitions
+    try:
+        return historical_comparison(db, _now(), strategy_definitions(db), days)
+    except Exception:
+        db.rollback()
+        logger.warning("F&O backtest evidence unavailable")
+        raise HTTPException(status_code=503, detail="F&O backtest evidence unavailable.")
+
+
 @router.get("/events/{event_id}/chart")
 def get_event_chart(event_id: str, response: Response, db: Session = Depends(get_db)):
     """Exact stored paper event audit; read-only option candle history."""

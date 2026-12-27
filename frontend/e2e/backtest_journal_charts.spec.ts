@@ -28,6 +28,7 @@ test('legacy backtest uses 20k initial capital and paginates every returned prev
     return route.fulfill({json:[]});
   });
   await page.goto('/backtests');
+  await page.getByRole('button',{name:'Legacy VCP / pullback'}).click();
   await expect(page.getByLabel('Capital:')).toHaveValue('20000');
   await page.getByRole('button',{name:'Run Backtest'}).click();
   await expect(page.getByText('50 of 120 generated trades returned.',{exact:false})).toBeVisible();
