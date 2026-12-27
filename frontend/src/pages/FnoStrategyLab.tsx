@@ -20,7 +20,8 @@ interface Strategy {
   can_pause?: boolean;
   initial_capital?: number;
 }
-interface Registry { strategies: Strategy[]; templates: Template[]; max_strategies?: number }
+interface ResearchCandidate { strategy_id: string; name: string; kind: 'RESEARCH_ONLY' }
+interface Registry { strategies: Strategy[]; templates: Template[]; max_strategies?: number; research_candidates?: ResearchCandidate[] }
 type Draft = { id?: string; name: string; template: string; parameters: Record<string, number> };
 const number = (n: number) => n.toLocaleString('en-IN');
 const paperCapital = '₹20,000';
@@ -72,6 +73,7 @@ export function FnoStrategyLab() {
 
   const strategies = registry?.strategies || [];
   const templates = registry?.templates || [];
+  const researchCandidates = registry?.research_candidates || [];
   const activeCount = strategies.filter(s => s.enabled).length;
   const atLimit = typeof registry?.max_strategies === "number" && strategies.length >= registry.max_strategies;
   const selectedTemplate = templates.find(t => t.id === draft?.template);
@@ -118,6 +120,7 @@ export function FnoStrategyLab() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link to="/backtests?market=fno" className={secondary + ' flex items-center gap-2'}>Open backtests <ArrowRight className="w-4 h-4" /></Link>
           <Link to="/fno-signals" className={secondary + ' flex items-center gap-2'}>View paper signals <ArrowRight className="w-4 h-4" /></Link>
           <button onClick={() => void load()} disabled={loading || busy} className={secondary + ' flex items-center gap-2'}><RefreshCw className={'w-4 h-4 ' + (loading ? 'animate-spin' : '')} /> Refresh registry</button>
         </div>
@@ -173,6 +176,12 @@ export function FnoStrategyLab() {
         <p className="text-xs text-slate-400">Changing a rule does not rewrite old observations or create an option fill. New variants start paused; each uses {paperCapital} virtual capital.</p>
         <button type="submit" className={primary} disabled={!draftValid || busy || loading}>{busy ? 'Saving…' : draft.id ? 'Save configuration' : 'Create paused strategy'}</button>
       </form>}
+    </section>}
+    {registry && researchCandidates.length > 0 && <section aria-label="Strategy Master research" className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-3">
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold text-white">Strategy Master research candidates</h3><p className="mt-1 text-sm text-slate-400">Available for historical comparison, not registered for paper execution. Compare with configured strategies before considering promotion.</p></div><Link to="/backtests?market=fno" className={primary + ' inline-flex items-center gap-2 min-h-[44px]'}>Compare all F&amp;O strategies <ArrowRight className="w-4 h-4" /></Link></div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
+        {researchCandidates.map(s => <article key={s.strategy_id} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><h4 className="text-sm font-semibold text-white">{s.name}</h4><span className="mt-2 inline-block rounded border border-amber-800 px-2 py-1 text-xs text-amber-300">Research only</span></article>)}
+      </div>
     </section>}
     {registry && strategies.length > 0 && <section ref={replayRef} tabIndex={-1} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-3">
       <div className="flex items-center gap-2"><FlaskConical className="w-5 h-5 text-indigo-400" /><h3 className="font-semibold text-white">Historical rule evaluation</h3></div>

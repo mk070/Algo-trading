@@ -170,6 +170,8 @@ def test_lab_endpoints_read_create_edit_activate_and_reject_invalid(service, mem
     data = client.get("/api/fno/lab/strategies", headers=HEADERS)
     assert data.status_code == 200 and data.headers["cache-control"].startswith("private, no-store")
     assert len(data.json()["strategies"]) == 2 and data.json()["max_strategies"] == 6
+    assert {item["strategy_id"] for item in data.json()["research_candidates"]} == {"ORB_RETEST_V1", "EMA_RECLAIM_V1", "FAILED_ORB_V1"}
+    assert all(item["kind"] == "RESEARCH_ONLY" for item in data.json()["research_candidates"])
     assert mem_db.query(SettingKV).filter_by(key=STATE_KEY).count() == 0
     path = "/api/fno/lab/strategies"
     for parameters in ({"opening_bars": 10}, {"opening_bars": True}, {"opening_bars": 2.0},

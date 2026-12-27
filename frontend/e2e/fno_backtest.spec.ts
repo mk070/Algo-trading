@@ -53,3 +53,23 @@ test('Swing latest dataset run uses the explicit research window and never shows
   await expect(page.getByText('2026-11-05',{exact:false})).toBeVisible();
   await expect(page.getByText('150 / 100 trades',{exact:false})).toBeVisible();
 });
+
+
+test('Strategy Master candidates are visible in the Lab and link to the F&O comparison without activation', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.route(url=>url.pathname.startsWith('/api/'), async route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path === '/api/fno/lab/strategies') return route.fulfill({json:{strategies:[],templates:[], research_candidates:[{strategy_id:'ORB_RETEST_V1',name:'Opening-range retest',kind:'RESEARCH_ONLY'},{strategy_id:'EMA_RECLAIM_V1',name:'EMA reclaim',kind:'RESEARCH_ONLY'},{strategy_id:'FAILED_ORB_V1',name:'Failed opening-range breakout',kind:'RESEARCH_ONLY'}]}});
+    if(path === '/api/stream') return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/strategy-lab?market=fno');
+  const candidates = page.getByRole('region',{name:'Strategy Master research'});
+  await expect(candidates.getByText('Research only',{exact:true})).toHaveCount(3);
+  await expect(candidates.getByRole('button',{name:'Activate strategy'})).toHaveCount(0);
+  await candidates.getByRole('link',{name:'Compare all F&O strategies'}).click();
+  await expect(page.getByRole('tab',{name:'F&O backtest'})).toHaveAttribute('aria-selected','true');
+  await expect(page.getByRole('button',{name:'Run comparison'})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+});

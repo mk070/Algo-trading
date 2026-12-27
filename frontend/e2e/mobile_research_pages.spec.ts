@@ -70,7 +70,8 @@ for (const width of [320,360,390]) {
       expect(box.height).toBeGreaterThanOrEqual(44);
     }
     await expect(page.getByText(strategy.name,{exact:true})).toBeVisible();
-    await expect(page.getByTestId('run-S01-7')).toBeVisible();
+    await expect(page.getByTestId('run-S01-7')).toHaveCount(0);
+    await expect(page.getByRole('link',{name:'Open Swing backtests'})).toBeVisible();
     await views.getByRole('button',{name:'Paper performance'}).click();
     const plan = page.getByRole('region',{name:'Manual trading plan, scroll horizontally'});
     await expect(plan).toBeVisible();

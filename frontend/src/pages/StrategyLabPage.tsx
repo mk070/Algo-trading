@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { VIRTUAL_CAPITAL_INR, formatVirtualCapital } from '../constants/virtualCapital';
 import {
   Activity, AlertTriangle, ArrowUpDown, BarChart3, CheckCircle2, ChevronDown, ChevronRight,
@@ -976,10 +976,31 @@ const PaperTab: React.FC = () => {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-type TabId = 'backtest' | 'rank' | 'paper' | 'cards';
+function SwingStrategyCatalog() {
+  const [strategies, setStrategies] = useState<LabStrategy[]>([]);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchJson<LabStrategy[]>(`${API_BASE}/lab/strategies`, {signal: controller.signal}).then(data => { if (!controller.signal.aborted) setStrategies(data); }).catch(e => { if (!controller.signal.aborted) setError(e.message || 'Unable to load strategies'); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, []);
+  return <section className="space-y-4" aria-label="Swing strategy catalog">
+    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 flex flex-wrap justify-between items-start gap-4">
+      <div><h2 className="text-lg font-semibold text-white">Swing strategy catalog</h2><p className="mt-1 text-sm text-slate-400">Review the strategy rules and minimum history. Test performance in Backtests; research eligibility does not mean a strategy is active in paper trading.</p></div>
+      <Link to="/backtests" className="rounded-lg bg-indigo-600 px-4 py-3 min-h-[44px] text-sm font-semibold text-white">Open Swing backtests</Link>
+    </div>
+    {loading && <p role="status" className="text-sm text-slate-400">Loading strategy catalog…</p>}
+    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+    {!loading && !error && !strategies.length && <p className="text-sm text-slate-400">No strategy definitions found.</p>}
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{strategies.map(s => <article key={s.id} className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><div className="flex flex-wrap justify-between gap-2"><div><span className="text-xs text-indigo-300">{s.id}</span><h3 className="text-base font-semibold text-white">{s.name}</h3></div><span className="text-xs text-slate-300">{s.enabled ? 'Available for research' : 'Disabled'}</span></div><p className="text-sm text-slate-400">{s.description}</p><p className="text-xs text-slate-400">Minimum history: {s.min_history_bars} candles</p><details className="text-sm text-slate-300"><summary className="cursor-pointer">Rule parameters</summary><dl className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">{Object.entries(s.parameters || {}).map(([key,value]) => <div key={key} className="min-w-0 rounded bg-slate-950 p-2 break-words"><dt className="text-xs text-slate-400">{key.replace(/_/g,' ')}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></details></article>)}</div>
+  </section>;
+}
+
+type TabId = 'catalog' | 'rank' | 'paper' | 'cards';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-  { id: 'backtest', label: 'Backtest', icon: <Activity className="w-4 h-4" /> },
+  { id: 'catalog', label: 'Strategies', icon: <FlaskConical className="w-4 h-4" /> },
   { id: 'rank', label: 'Rank & Send to Paper', icon: <ArrowUpDown className="w-4 h-4" /> },
   { id: 'paper', label: 'Paper performance', icon: <FlaskConical className="w-4 h-4" /> },
   { id: 'cards', label: 'Trade Cards', icon: <LayoutList className="w-4 h-4" /> },
@@ -989,7 +1010,7 @@ export const StrategyLabPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const fno = searchParams.get('market') === 'fno';
   const requestedTab = searchParams.get('tab');
-  const tab: TabId = TABS.some(t => t.id === requestedTab) ? requestedTab as TabId : 'backtest';
+  const tab: TabId = TABS.some(t => t.id === requestedTab) ? requestedTab as TabId : 'catalog';
 
   return (
     <div className="space-y-5">
@@ -1000,7 +1021,7 @@ export const StrategyLabPage: React.FC = () => {
           Strategy Lab
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          {fno ? 'Configure and test Indian F&O strategies. Activate saved rules for paper signals; no broker execution.' : <>Backtest 10 swing strategies on historical Indian NSE data, rank by evidence, and track forward paper performance. New runs and studies use {formatVirtualCapital(DEFAULT_CAPITAL)} virtual starting capital independently for each strategy.</>}
+          {fno ? 'Configure and test Indian F&O strategies. Activate saved rules for paper signals; no broker execution.' : <>Review Swing strategy definitions, select a paper study, and review forward evidence. Run historical comparisons in Backtests. New runs and studies use {formatVirtualCapital(DEFAULT_CAPITAL)} virtual starting capital independently for each strategy.</>}
         </p>
       </div>
 
@@ -1027,7 +1048,7 @@ export const StrategyLabPage: React.FC = () => {
 
       {/* Tab content */}
       <div>
-        {tab === 'backtest' && <BacktestTab />}
+        {tab === 'catalog' && <SwingStrategyCatalog />}
         {tab === 'rank' && <RankTab />}
         {tab === 'paper' && <PaperTab />}
         {tab === 'cards' && <TradeCardList />}

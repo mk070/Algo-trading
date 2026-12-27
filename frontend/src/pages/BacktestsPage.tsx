@@ -18,7 +18,8 @@ type ResearchTool = 'BACKTEST' | 'SCENARIO_LAB' | 'DATA_COVERAGE';
 
 export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) => {
   const [params] = useSearchParams();
-  const [module, setModule] = useState<'SWING' | 'FNO'>('SWING');
+  const [module, setModule] = useState<'SWING' | 'FNO'>(params.get('market') === 'fno' ? 'FNO' : 'SWING');
+  useEffect(() => setModule(params.get('market') === 'fno' ? 'FNO' : 'SWING'), [params]);
   const tool = params.get('tool');
   const advanced: ResearchTool | null = tool === 'legacy' ? 'BACKTEST' : tool === 'scenario' ? 'SCENARIO_LAB' : tool === 'coverage' ? 'DATA_COVERAGE' : null;
   // Keep existing research tools/data accessible via explicit diagnostic links,

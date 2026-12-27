@@ -226,8 +226,14 @@ def select_strategy(strategy_id: str, selection: StrategySelection, response: Re
 def lab_strategies(response: Response, db: Session = Depends(get_db)):
     _no_cache(response)
     from app.fno.service import list_lab_strategies
+    from app.fno.backtest import RESEARCH_NAMES
     try:
-        return list_lab_strategies(db)
+        registry = list_lab_strategies(db)
+        registry["research_candidates"] = [
+            {"strategy_id": sid, "name": name, "kind": "RESEARCH_ONLY"}
+            for sid, name in RESEARCH_NAMES.items()
+        ]
+        return registry
     except Exception:
         db.rollback()
         logger.warning("F&O Lab registry unavailable")
