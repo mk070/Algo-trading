@@ -94,6 +94,7 @@ def run_single_strategy_backtest(
     risk_pct: float = 0.5,
     max_positions: int = 5,
     stop_atr_mult: float = 1.5,
+    evaluation_start: Optional[Any] = None,
 ) -> Tuple[List[LabTradeRecord], Dict[str, Any]]:
     """Run a deterministic, cash-funded, next-open historical backtest.
 
@@ -148,6 +149,12 @@ def run_single_strategy_backtest(
             rows_by_date.setdefault(d, {})[sym] = i
 
     all_dates = sorted(calendar_dates)
+    # Warm-up input is used only for indicators; no historical trades or equity
+    # observations before the explicit evaluation boundary.
+    if evaluation_start is not None:
+        evaluation_start = pd.to_datetime(evaluation_start).date()
+        if evaluation_start not in calendar_dates:
+            raise ValueError("Evaluation start must be an observed market session")
     risk_amount = capital * (risk_pct / 100.0)
     cash = float(capital)
     equity_curve: List[float] = []
@@ -179,6 +186,8 @@ def run_single_strategy_backtest(
         ))
 
     for date_idx, today in enumerate(all_dates):
+        if evaluation_start is not None and today < evaluation_start:
+            continue
         rows = rows_by_date.get(today, {})
 
         # 1. Existing positions that must exit at this session's opening price.
@@ -296,7 +305,9 @@ def run_single_strategy_backtest(
         equity_curve[-1] = cash
 
     all_trades.sort(key=lambda t: (t.exit_date, t.symbol, t.entry_date))
-    summary = _compute_summary(all_trades, capital, equity_curve, all_dates[0] if all_dates else None, all_dates[-1] if all_dates else None)
+    summary = _compute_summary(all_trades, capital, equity_curve, evaluation_start if evaluation_start is not None else (all_dates[0] if all_dates else None), all_dates[-1] if all_dates else None)
+    if evaluation_start is not None:
+        summary["evaluation_start"] = str(evaluation_start)
     summary.update(diagnostic)
     return all_trades, summary
 

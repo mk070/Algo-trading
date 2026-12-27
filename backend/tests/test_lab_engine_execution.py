@@ -176,3 +176,13 @@ def test_research_variant_preserves_effective_parameters_and_diagnostics(mem_db,
     from app.api.routes_lab import _result_to_dict
     shown=_result_to_dict(result,20000,mem_db.query(LabRun).filter_by(id=run.id).one())
     assert shown["data_window"]=="variant" and shown["parameter_snapshot"]["ema_len"]==25 and shown["sample_diagnostics"]["raw_signal_count"]==1
+
+
+def test_explicit_warmup_boundary_prevents_pre_evaluation_signals_and_fills():
+    df=bars(signals=(45,50,55))
+    boundary=df.loc[52,"date"]
+    trades,summary=run({"A":df},capital=100000,evaluation_start=boundary)
+    assert len(trades)==1 and trades[0].signal_date==df.loc[55,"date"] and trades[0].entry_date==df.loc[56,"date"]
+    assert summary["raw_signal_count"]==1 and summary["evaluation_start"]==str(boundary)
+    with pytest.raises(ValueError, match="observed market session"):
+        run({"A":df},capital=100000,evaluation_start="2030-01-01")
