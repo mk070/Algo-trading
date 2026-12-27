@@ -7,11 +7,19 @@ const csp = deployment.headers.flatMap((rule: any) => rule.headers).find((header
 // All market requests and third-party potential requests are intercepted. The
 // production CSP is applied to the offline built SPA document so the browser,
 // not a source regex, verifies script execution isolation.
-test('native charts and independent heatmap links never embed scripts in the authenticated origin', async ({ page }) => {
+test('native charts and sandboxed heatmap frames never embed scripts in the authenticated origin', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 850 });
   await page.addInitScript(() => sessionStorage.setItem('algo_trading_api_token', 'offline-fixture-token'));
   let thirdPartyRequests = 0;
-  await page.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => { thirdPartyRequests++; return route.abort(); });
+  let widgetFrames = 0;
+  await page.route(url => !['127.0.0.1','localhost'].includes(url.hostname), route => {
+    const url=new URL(route.request().url());
+    if(url.hostname==='www.tradingview-widget.com'&&url.pathname==='/embed-widget/stock-heatmap/') {
+      widgetFrames++;
+      return route.fulfill({contentType:'text/html',body:`<p id="isolation">Checking</p><script>try{const x=parent.sessionStorage.getItem('algo_trading_api_token');document.getElementById('isolation').textContent='TOKEN_ACCESS:'+x}catch(e){document.getElementById('isolation').textContent='ISOLATED'}</script>`});
+    }
+    thirdPartyRequests++;return route.abort();
+  });
   await page.route(url => url.pathname.startsWith('/api/'), route => {
     const url = new URL(route.request().url());
     const market = url.searchParams.get('market') || 'IN';
@@ -38,7 +46,14 @@ test('native charts and independent heatmap links never embed scripts in the aut
   await expect(heatmap).toHaveAttribute('rel', 'noopener noreferrer');
   await expect(heatmap).toHaveAttribute('referrerpolicy', 'no-referrer');
   await expect(page.getByRole('link', { name: 'Native heatmap' })).toHaveAttribute('href', '/heatmap');
-  await expect(page.locator('iframe, script[src*="tradingview.com"]')).toHaveCount(0);
+  const embedded=page.getByTitle('BSE Sensex interactive stock heatmap');
+  await expect(embedded).toBeVisible();
+  await expect(embedded).toHaveAttribute('sandbox','allow-scripts allow-popups allow-popups-to-escape-sandbox');
+  await expect(embedded).toHaveAttribute('referrerpolicy','no-referrer');
+  await expect(page.frameLocator('iframe[title="BSE Sensex interactive stock heatmap"]').getByText('ISOLATED',{exact:true})).toBeVisible();
+  expect(widgetFrames).toBeGreaterThan(0);
+  expect(await page.evaluate(()=>sessionStorage.getItem('algo_trading_api_token'))).toBe('offline-fixture-token');
+  await expect(page.locator('script[src*="tradingview.com"]')).toHaveCount(0);
 
   await page.locator('header').getByRole('button', { name: 'United States', exact: true }).click();
   await page.getByTestId('market-pulse-SPY').click();
@@ -50,7 +65,8 @@ test('native charts and independent heatmap links never embed scripts in the aut
   await expect(chart.getByRole('button', { name: 'External TV reference' })).toHaveCount(0);
   await expect(chart.getByRole('button', { name: 'TradingView reference' })).toHaveCount(0);
   await expect(chart.getByRole('button', { name: 'Zoom range 1Y' })).toBeVisible();
-  await expect(page.locator('iframe, script[src*="tradingview.com"]')).toHaveCount(0);
+  await expect(chart.locator('iframe')).toHaveCount(0);
+  await expect(page.locator('script[src*="tradingview.com"]')).toHaveCount(0);
   expect(thirdPartyRequests).toBe(0);
 
   const blocked = await page.evaluate(() => new Promise<boolean>(resolve => {

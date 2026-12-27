@@ -7,6 +7,7 @@ import { TradingViewStockHeatmap } from '../components/TradingViewStockHeatmap';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 
 type Market = 'IN' | 'US';
+type HeatmapView = 'NSE' | 'BSE' | 'US';
 interface StockHeatmapItem {
   symbol: string; name: string; sector: string; industry?: string;
   price: number | null; change: number | null; change_pct: number | null; volume: number | null;
@@ -30,7 +31,7 @@ function tileStyle(pct: number | null) {
   if (pct < -.05) return 'bg-rose-950/70 border-rose-800 text-rose-100';
   return 'bg-slate-800/80 border-slate-700 text-slate-200';
 }
-function HeatmapWorkspace({ market, onMarketChange }: { market: Market; onMarketChange: (market: Market) => void }) {
+function HeatmapWorkspace({ market, view, onViewChange }: { market: Market; view: HeatmapView; onViewChange: (view: HeatmapView) => void }) {
   const [data, setData] = useState<HeatmapResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +41,6 @@ function HeatmapWorkspace({ market, onMarketChange }: { market: Market; onMarket
   const [auto, setAuto] = useState(true);
   const [chart, setChart] = useState<string | null>(null);
   const [fundamental, setFundamental] = useState<string | null>(null);
-  const [bothRefs, setBothRefs] = useState(false);
   const request = useRef<AbortController | null>(null);
   const refresh = useCallback(async (silent = false) => {
     if (silent && request.current) return;
@@ -59,14 +59,14 @@ function HeatmapWorkspace({ market, onMarketChange }: { market: Market; onMarket
       if (request.current === controller && !controller.signal.aborted) { request.current = null; setLoading(false); }
     }
   }, [market]);
-  useEffect(() => { void refresh(); return () => { request.current?.abort(); request.current = null; }; }, [refresh]);
+  useEffect(() => { if(view==='BSE'){request.current?.abort();request.current=null;setLoading(false);return;} void refresh(); return () => { request.current?.abort(); request.current = null; }; }, [refresh,view]);
   useEffect(() => {
-    if (!auto) return;
+    if (!auto || view==='BSE') return;
     const poll = () => { if (isTabVisible() && isMarketOpenClient(market)) void refresh(true); };
     const timer = setInterval(poll, 60_000);
     document.addEventListener('visibilitychange', poll);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
-  }, [auto, market, refresh]);
+  }, [auto, market, refresh, view]);
   const shown = useMemo(() => (data?.sectors ?? []).filter(s => sectorFilter === 'ALL' || s.name === sectorFilter).map(s => ({...s, stocks: s.stocks.filter(st => `${st.symbol} ${st.name}`.toLowerCase().includes(query.trim().toLowerCase())).sort((a,b) => {
     if (a.change_pct == null) return b.change_pct == null ? 0 : 1;
     if (b.change_pct == null) return -1;
@@ -81,13 +81,16 @@ function HeatmapWorkspace({ market, onMarketChange }: { market: Market; onMarket
   const percent = (n: number) => known > 0 ? `${(n/known*100).toFixed(0)}%` : '—';
   return <div className="flex min-w-0 flex-col gap-4 pb-12">
     <header className="rounded-2xl border border-slate-800 bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="flex items-center gap-2 font-bold text-lg text-white"><LayoutGrid className="w-5 h-5 text-emerald-400"/> Market Sector Heatmap</h1><p className="text-xs text-slate-400 mt-1">Monitored stocks, coloured by reported day move. Equal-size tiles; not weighted by market cap.</p></div>
+      <div><h1 className="flex items-center gap-2 font-bold text-lg text-white"><LayoutGrid className="w-5 h-5 text-emerald-400"/> Market Sector Heatmap</h1><p className="text-xs text-slate-400 mt-1">NSE broker-data sector map, BSE Sensex and US market-cap references. Market-data source is labelled.</p></div>
       <div className="flex flex-wrap items-center gap-2">
-        {(['IN','US'] as const).map(m => <button key={m} onClick={()=>onMarketChange(m)} aria-pressed={market===m} className={`px-3 py-2 min-h-[44px] rounded-xl text-xs font-medium border ${market===m?'bg-indigo-600 text-white border-indigo-500':'bg-slate-800 text-slate-300 border-slate-700'}`}>{m==='IN'?'India (NSE)':'United States'}</button>)}
-        <button className="px-3 py-2 min-h-[44px] rounded-xl border border-slate-700 text-xs text-slate-200" onClick={()=>setAuto(v=>!v)} aria-pressed={auto}>{auto?'Auto refresh (60s)':'Auto refresh paused'}</button>
-        <button className="p-3 rounded-xl border border-slate-700 text-slate-300" aria-label="Refresh heatmap" onClick={()=>void refresh()} disabled={loading}><RefreshCw className={`w-4 h-4 ${loading?'animate-spin':''}`}/></button>
+        {(['NSE','BSE','US'] as const).map(m => <button key={m} onClick={()=>onViewChange(m)} aria-pressed={view===m} className={`px-3 py-2 min-h-[44px] rounded-xl text-xs font-medium border ${view===m?'bg-indigo-600 text-white border-indigo-500':'bg-slate-800 text-slate-300 border-slate-700'}`}>{m==='NSE'?'India (NSE)':m==='BSE'?'BSE Sensex':'United States'}</button>)}
+        {view!=='BSE'&&<><button className="px-3 py-2 min-h-[44px] rounded-xl border border-slate-700 text-xs text-slate-200" onClick={()=>setAuto(v=>!v)} aria-pressed={auto}>{auto?'Auto refresh (60s)':'Auto refresh paused'}</button>
+        <button className="p-3 rounded-xl border border-slate-700 text-slate-300" aria-label="Refresh heatmap" onClick={()=>void refresh()} disabled={loading}><RefreshCw className={`w-4 h-4 ${loading?'animate-spin':''}`}/></button></>}
       </div>
     </header>
+    {view==='BSE'&&<TradingViewStockHeatmap market="IN" height={650}/>}
+    {view==='US'&&<TradingViewStockHeatmap market="US" height={650}/>}
+    {view!=='BSE'&&<>
     {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-amber-900 bg-amber-950/30 text-amber-200 text-xs"><span><AlertCircle className="inline w-4 h-4 mr-2"/>{data?'Refresh failed. Displaying previous snapshot, not current quotes.':'Market data unavailable.'} {error}</span><button className="px-3 py-2 rounded-lg border border-amber-800" onClick={()=>void refresh()}>Retry</button></div>}
     <section aria-label="Market breadth" className="p-4 rounded-2xl border border-slate-800 bg-slate-900 space-y-3">
       <div className="flex flex-wrap gap-2 items-center justify-between"><h2 className="font-semibold text-sm text-white">{label} breadth</h2><span className="text-xs text-slate-400">{snapshot ? `Snapshot received ${snapshot}${marketClosed ? ' · Market closed' : ''}` : 'No snapshot yet'}</span></div>
@@ -95,16 +98,20 @@ function HeatmapWorkspace({ market, onMarketChange }: { market: Market; onMarket
     </section>
     <div className="flex flex-wrap gap-2"><label className="flex items-center gap-2 flex-1 min-w-[160px] rounded-xl border border-slate-700 px-3 bg-slate-900"><Search className="w-4 h-4 text-slate-500"/><input aria-label="Search stocks" placeholder="Search stocks" value={query} onChange={e=>setQuery(e.target.value)} className="w-full min-w-0 bg-transparent py-3 text-sm text-white outline-none"/></label><select aria-label="Sector" value={sectorFilter} onChange={e=>setSectorFilter(e.target.value)} className="max-w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"><option value="ALL">All sectors</option>{data?.sectors.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select><select aria-label="Sort day move" value={sort} onChange={e=>setSort(e.target.value as typeof sort)} className="max-w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"><option value="ACTIVITY">Absolute move</option><option value="DESC">Gainers first</option><option value="ASC">Losers first</option></select></div>
     <div className="text-xs text-slate-400 flex flex-wrap gap-2"><span className="text-emerald-300">Advancing</span><span className="text-slate-300">Unchanged</span><span className="text-rose-300">Declining</span><span className="border border-dashed border-slate-600 px-1 rounded">Unavailable</span></div>
-    {shown.map(s=><section key={s.name} className="rounded-2xl border border-slate-800 bg-slate-900 p-3 sm:p-4 space-y-3"><header className="flex flex-wrap justify-between items-center gap-2"><h3 className="font-semibold text-sm text-white">{s.name}</h3><span className="text-xs text-slate-300">Sector avg: {fmtPct(s.average_change_pct)} · {s.known_changes}/{s.count} known</span></header><div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-2">{s.stocks.map(st=><article key={st.symbol} className={`rounded-xl border p-3 min-w-0 ${tileStyle(st.change_pct)}`}><div className="flex items-start gap-1 justify-between"><button className="min-w-0 text-left font-semibold text-sm break-words" onClick={()=>setChart(st.symbol)} aria-label={`Open chart ${st.symbol}`}>{st.symbol}</button><button aria-label={`Fundamentals ${st.symbol}`} onClick={()=>setFundamental(st.symbol)} className="shrink-0 p-1"><BookOpen className="w-4 h-4"/></button></div><p className="text-[10px] truncate" title={st.name}>{st.name}</p><div className="mt-2 flex flex-wrap gap-1 justify-between text-xs font-mono"><span>{st.price==null?'—':`${market==='IN'?'₹':'$'}${st.price.toFixed(2)}`}</span><strong>{fmtPct(st.change_pct)}</strong></div><div className="mt-1 text-[10px] break-words">{error?'Previous snapshot':marketClosed&&st.price!=null?'MARKET CLOSED':st.freshness??'UNAVAILABLE'}{st.quote_source?` · ${st.quote_source}`:''}</div>{st.exchange_ts && <time className="text-[10px] text-slate-300" dateTime={st.exchange_ts}>{new Date(st.exchange_ts).toLocaleString()}</time>}</article>)}</div></section>)}
+    <div aria-label={market==='IN'?'NSE visual sector heatmap':'US broker-data sector heatmap'} className="grid grid-cols-1 xl:grid-cols-2 gap-3">{shown.map(s=><section key={s.name} className="rounded-2xl border border-slate-800 bg-slate-900 p-3 sm:p-4 space-y-3"><header className="flex flex-wrap justify-between items-center gap-2"><h3 className="font-semibold text-sm text-white">{s.name}</h3><span className="text-xs text-slate-300">Sector avg: {fmtPct(s.average_change_pct)} · {s.known_changes}/{s.count} known</span></header><div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5">{s.stocks.map(st=><article key={st.symbol} className={`rounded-xl border p-3 min-w-0 ${tileStyle(st.change_pct)}`}><div className="flex items-start gap-1 justify-between"><button className="min-w-0 text-left font-semibold text-sm break-words" onClick={()=>setChart(st.symbol)} aria-label={`Open chart ${st.symbol}`}>{st.symbol}</button><button aria-label={`Fundamentals ${st.symbol}`} onClick={()=>setFundamental(st.symbol)} className="shrink-0 p-1"><BookOpen className="w-4 h-4"/></button></div><p className="text-[10px] truncate" title={st.name}>{st.name}</p><div className="mt-2 flex flex-wrap gap-1 justify-between text-xs font-mono"><span>{st.price==null?'—':`${market==='IN'?'₹':'$'}${st.price.toFixed(2)}`}</span><strong>{fmtPct(st.change_pct)}</strong></div><div className="mt-1 text-[10px] break-words">{error?'Previous snapshot':marketClosed&&st.price!=null?'MARKET CLOSED':st.freshness??'UNAVAILABLE'}{st.quote_source?` · ${st.quote_source}`:''}</div>{st.exchange_ts && <time className="text-[10px] text-slate-300" dateTime={st.exchange_ts}>{new Date(st.exchange_ts).toLocaleString()}</time>}</article>)}</div></section>)}</div>
     {data && !shown.length && <p className="rounded-xl border border-slate-800 p-6 text-center text-sm text-slate-400">{data.total_stocks?'No stocks match the filters.':'No monitored constituents are available.'}</p>}
-    <details className="rounded-xl border border-slate-800 bg-slate-900 p-4"><summary className="cursor-pointer text-sm text-slate-300">External heatmap reference (not our quote feed)</summary><div className="mt-3 space-y-3"><button onClick={()=>setBothRefs(v=>!v)} className="text-xs px-2 py-1 border border-slate-700 rounded">{bothRefs?'Only selected market':'Both external market references'}</button><TradingViewStockHeatmap market={market} height={120} hasTopBar={false}/>{bothRefs && <TradingViewStockHeatmap market={market==='IN'?'US':'IN'} height={120} hasTopBar={false}/>}</div></details>
+    <p className="text-xs text-slate-500">Native equal-size tiles represent reported day moves for monitored constituents, not market-cap weighting. TradingView does not currently offer the NSE Nifty benchmark in its embedded stock heatmap.</p>
+    </>}
+
     {fundamental && <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/80"><div className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-xl bg-slate-900 p-4 border border-slate-800"><button aria-label="Close fundamentals" onClick={()=>setFundamental(null)} className="absolute top-4 right-4 p-2"><X className="w-4 h-4"/></button><FundamentalReport symbol={fundamental} market={market}/></div></div>}
     {chart && <ChartModal isOpen onClose={()=>setChart(null)} symbol={chart} market={market}/>}
   </div>;
 }
 export function HeatmapPage({currentMarket,onMarketChange}:HeatmapPageProps) {
   const [localMarket,setLocalMarket]=useState(currentMarket);
-  useEffect(()=>setLocalMarket(currentMarket),[currentMarket]);
+  const [view,setView]=useState<HeatmapView>(currentMarket==='US'?'US':'NSE');
+  useEffect(()=>{setLocalMarket(currentMarket);setView(previous=>currentMarket==='US'?'US':previous==='BSE'?'BSE':'NSE');},[currentMarket]);
   const market=onMarketChange?currentMarket:localMarket;
-  return <HeatmapWorkspace key={market} market={market} onMarketChange={onMarketChange??setLocalMarket}/>;
+  const selectView=(next:HeatmapView)=>{setView(next);(onMarketChange??setLocalMarket)(next==='US'?'US':'IN')};
+  return <HeatmapWorkspace key={market} market={market} view={view} onViewChange={selectView}/>;
 }

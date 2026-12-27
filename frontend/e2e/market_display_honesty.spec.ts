@@ -50,3 +50,16 @@ test('watchlist missing day move is not zero and failed refresh is visible', asy
   await expect(page.getByRole('alert')).toContainText('Showing previous snapshot');await expect(row).toContainText('PREVIOUS SNAPSHOT');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
 });
+
+
+test('NSE broker-data heatmap and BSE/US visual frames have distinct exchange tabs',async({page})=>{
+  await page.setViewportSize({width:390,height:844});let calls:string[]=[];
+  await page.route(u=>!['localhost','127.0.0.1'].includes(u.hostname),r=>{const url=new URL(r.request().url());return url.hostname==='www.tradingview-widget.com'?r.fulfill({contentType:'text/html',body:'<p>Independent heatmap fixture</p>'}):r.abort();});
+  await page.route(u=>u.pathname.startsWith('/api/'),r=>{const path=new URL(r.request().url());if(path.pathname==='/api/heatmap') {const market=path.searchParams.get('market')||'IN';calls.push(market);return r.fulfill({json:{market,timestamp:'2026-12-24T10:00:00Z',market_session_open:false,total_stocks:1,advancing:1,declining:0,unchanged:0,unavailable:0,known_changes:1,fresh_changes:0,sectors:[{name:'Technology',count:1,known_changes:1,average_change_pct:1,stocks:[{symbol:market==='IN'?'INDIAONLY':'USONLY',name:'Fixture stock',sector:'Technology',price:100,change:1,change_pct:1,volume:1000,freshness:'DELAYED',is_realtime:false}]}]}});}if(path.pathname==='/api/stream')return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});return r.fulfill({json:[]});});
+  await page.goto('/heatmap');await expect(page.getByRole('button',{name:'Open chart INDIAONLY'})).toBeVisible();await expect(page.locator('iframe')).toHaveCount(0);
+  await page.getByRole('button',{name:'BSE Sensex',exact:true}).click();
+  const bse=page.getByTitle('BSE Sensex interactive stock heatmap');await expect(bse).toBeVisible();expect(JSON.parse(decodeURIComponent(new URL((await bse.getAttribute('src'))!).hash.slice(1))).dataSource).toBe('SENSEX');await expect(page.getByRole('button',{name:'Open chart INDIAONLY'})).toHaveCount(0);
+  await page.getByRole('button',{name:'United States',exact:true}).last().click();
+  const us=page.getByTitle('US S&P 500 interactive stock heatmap');await expect(us).toBeVisible();expect(JSON.parse(decodeURIComponent(new URL((await us.getAttribute('src'))!).hash.slice(1))).dataSource).toBe('SPX500');await expect(page.getByRole('button',{name:'Open chart USONLY'})).toBeVisible();await expect(bse).toHaveCount(0);
+  await page.getByRole('button',{name:'India (NSE)',exact:true}).last().click();await expect(page.getByRole('button',{name:'Open chart INDIAONLY'})).toBeVisible();await expect(page.locator('iframe')).toHaveCount(0);expect(calls).toContain('US');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+});
