@@ -195,9 +195,13 @@ class DeepCache:
         metadata=json.loads(row[0])
         # A terminal backfill is not complete market coverage. Subset metadata
         # preserves source PARTIAL and uses deliberately distinct state labels.
-        prefix="SUBSET_" if metadata.get("cohort_mode")=="VERIFIED_SUBSET" else ""
+        if metadata.get("cohort_mode")=="DERIVED_VERIFIED_SUBSET_TERMINAL_EXCLUSIONS":
+            state="DERIVED_RESEARCH_TERMINAL" if retry==0 else "DERIVED_RESEARCH_INCOMPLETE"
+        else:
+            prefix="SUBSET_" if metadata.get("cohort_mode")=="VERIFIED_SUBSET" else ""
+            state=prefix+("COMPLETE" if retry==0 else "PARTIAL")
         return {**metadata,"cohort_id":cohort,"status_counts":counts,"ready_count":counts.get("READY",0),
-                "pending_or_retry":retry,"coverage_state":prefix+("COMPLETE" if retry==0 else "PARTIAL")}
+                "pending_or_retry":retry,"coverage_state":state}
 
     def details(self, cohort, limit=100, offset=0):
         if not 1 <= limit <= 500 or offset < 0:

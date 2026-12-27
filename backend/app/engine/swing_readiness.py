@@ -304,13 +304,19 @@ def _blocked(report, reason):
             "research_status":reason,"coverage":report,"strategies":[],"unresolved_live_gates":UNRESOLVED,"severe_2x_fee_capacity":severe_fee_capacity()}
 
 
-def evaluate_readiness(cache,cohort,*,allow_verified_subset=False,evaluate=False):
+def evaluate_readiness(cache,cohort,*,allow_verified_subset=False,allow_derived_subset=False,evaluate=False):
     """Read only the named cohort. Costly historical replays require explicit evaluate."""
     report=cache.report(cohort)
     subset=report.get("cohort_mode")=="VERIFIED_SUBSET"
-    if subset and not allow_verified_subset:
+    derived=report.get("cohort_mode")=="DERIVED_VERIFIED_SUBSET_TERMINAL_EXCLUSIONS"
+    if derived:
+        if not allow_derived_subset:
+            return _blocked(report,"EXPLICIT_DERIVED_SUBSET_OPT_IN_REQUIRED")
+        from app.engine.nse_deep_terminal_exclusions import is_reviewed_derived
+        complete=is_reviewed_derived(report)
+    elif subset and not allow_verified_subset:
         return _blocked(report,"EXPLICIT_VERIFIED_SUBSET_OPT_IN_REQUIRED")
-    if subset:
+    elif subset:
         complete=report.get("coverage_state")=="SUBSET_COMPLETE" and report.get("source_discovery_coverage_state")=="PARTIAL"
     else:
         complete=report.get("coverage_state")=="COMPLETE"
@@ -323,6 +329,8 @@ def evaluate_readiness(cache,cohort,*,allow_verified_subset=False,evaluate=False
             or sum(counts.values())!=members or counts.get("READY",0)!=ready):
         return _blocked(report,"NO_VERIFIED_COMPLETE_INPUTS_OR_INCONSISTENT_COUNTS")
     allowed_statuses={"READY","NO_DATA","OVERLAP_REVIEW","CORPORATE_ACTION_REVIEW","INCOMPLETE_HISTORY"}
+    if derived:
+        allowed_statuses.add("TERMINAL_DIAGNOSTIC_EXCLUDED")
     if not set(counts)<=allowed_statuses:
         return _blocked(report,"UNRESOLVED_OR_UNKNOWN_MEMBER_STATES")
     if subset:
@@ -341,6 +349,10 @@ def evaluate_readiness(cache,cohort,*,allow_verified_subset=False,evaluate=False
         return _blocked(report,"LOCKED_REGISTRY_OR_CAPITAL_CHANGED")
     if engine_hashes()!=ENGINE_HASHES:
         return _blocked(report,"LOCKED_SIGNAL_EXECUTION_OR_INDICATOR_CODE_CHANGED")
+    if derived:
+        from app.engine.nse_deep_terminal_exclusions import verify_derived_content
+        if not verify_derived_content(cache,cohort,report):
+            return _blocked(report,"DERIVED_CONTENT_FINGERPRINT_CHANGED")
     data=cache.research_inputs(cohort)
     if any(data["metadata"].get(k)!=report.get(k) for k in
            ("coverage_state","source_audit","target","calendar_fingerprint","ready_count","members_count","status_counts")):
@@ -386,11 +398,12 @@ def main():
     parser.add_argument("--cache",type=Path,required=True)
     parser.add_argument("--cohort",required=True)
     parser.add_argument("--verified-subset",action="store_true",help="Explicit survivor-subset research opt-in")
+    parser.add_argument("--derived-subset",action="store_true",help="Explicit reviewed terminal-exclusion research snapshot opt-in")
     parser.add_argument("--evaluate",action="store_true",help="Explicitly run all fixed historical and stress experiments; no provider calls")
     args=parser.parse_args()
     try:
         result=evaluate_readiness(nse_deep_history.DeepCache(args.cache),args.cohort,
-                                  allow_verified_subset=args.verified_subset,evaluate=args.evaluate)
+                                  allow_verified_subset=args.verified_subset,allow_derived_subset=args.derived_subset,evaluate=args.evaluate)
     except (ValueError,RuntimeError,KeyError,OSError,sqlite3.Error) as exc:
         result=_blocked(None,"EVIDENCE_INPUT_OR_PROTOCOL_ERROR")
         result["error"]=str(exc)[:300]
