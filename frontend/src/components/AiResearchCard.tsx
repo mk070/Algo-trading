@@ -40,6 +40,7 @@ export interface AiStatusPayload {
   ai_agents_enabled: boolean;
   gemini_enabled: boolean;
   agent_flags?: Record<string, boolean>;
+  provider_status?: { gemini_configured?: boolean };
   quota?: {
     daily_limit: number;
     used_today: number;
@@ -122,34 +123,26 @@ export function AiResearchCard({
 }: AiResearchCardProps) {
   const [state, setState] = useState<LoadState>({ kind: 'idle' });
   const [analyzing, setAnalyzing] = useState(false);
+  const [canAnalyze, setCanAnalyze] = useState(false);
 
   const load = useCallback(async () => {
     setState({ kind: 'loading' });
     try {
-      const statusData = aiStatus ?? (await getSharedAiStatus());
+      const statusData = aiStatus ?? (await getSharedAiStatus().catch(() => ({ ai_agents_enabled: false, gemini_enabled: false } as AiStatusPayload)));
 
-      if (!statusData.ai_agents_enabled || !statusData.gemini_enabled) {
-        setState({
-          kind: 'disabled',
-          reason:
-            'AI research is currently disabled. Enable AI_AGENTS_ENABLED, AI_GEMINI_ENABLED, and individual agent flags in platform settings.',
-        });
-        return;
-      }
-
-      if (statusData.quota?.quota_exhausted) {
-        setState({
-          kind: 'quota_exhausted',
-          used_today: statusData.quota.used_today,
-          daily_limit: statusData.quota.daily_limit,
-        });
-        return;
-      }
+      const enabled = statusData.ai_agents_enabled && statusData.gemini_enabled && statusData.provider_status?.gemini_configured !== false;
+      const available = enabled && !statusData.quota?.quota_exhausted;
+      setCanAnalyze(available);
+      const noCache = () => {
+        if (!enabled) return {kind: 'disabled', reason: 'New AI requests are unavailable. Rule-based setup evidence and paper trading are unaffected.'} as LoadState;
+        if (statusData.quota?.quota_exhausted) return {kind: 'quota_exhausted', used_today: statusData.quota.used_today, daily_limit: statusData.quota.daily_limit} as LoadState;
+        return {kind: 'not_analyzed'} as LoadState;
+      };
 
       if (variant === 'news' && newsEventId) {
         const newsResp = await apiClient.getAiNewsAnalysis(newsEventId);
         if (newsResp.status === 'NOT_ANALYZED') {
-          setState({ kind: 'not_analyzed' });
+          setState(noCache());
           return;
         }
         const a = newsResp.analysis || {};
@@ -170,12 +163,12 @@ export function AiResearchCard({
       }
 
       const [data, fullResp] = await Promise.all([
-        apiClient.getAiResearch(symbol),
-        variant === 'full' ? apiClient.getAiResearchFull(symbol).catch(() => null) : Promise.resolve(null),
+        apiClient.getAiResearch(symbol, market),
+        variant === 'full' ? apiClient.getAiResearchFull(symbol, market).catch(() => null) : Promise.resolve(null),
       ]);
 
       if (data.status === 'NOT_ANALYZED' && (!fullResp || fullResp.status === 'NOT_ANALYZED')) {
-        setState({ kind: 'not_analyzed' });
+        setState(noCache());
         return;
       }
 
@@ -195,7 +188,7 @@ export function AiResearchCard({
       const msg = err instanceof Error ? err.message : String(err);
       setState({ kind: 'error', message: msg });
     }
-  }, [symbol, variant, newsEventId, aiStatus]);
+  }, [symbol, market, variant, newsEventId, aiStatus]);
 
   useEffect(() => {
     if (symbol) void load();
@@ -210,13 +203,11 @@ export function AiResearchCard({
           : await apiClient.analyzeAiResearch(symbol, market, newsEventId);
 
       if (data.status === 'DISABLED') {
-        setState({ kind: 'disabled', reason: data.reason ?? 'AI research is disabled.' });
+        resetAiStatusCache();
+        await load();
       } else if (data.status === 'QUOTA_EXHAUSTED') {
-        setState({
-          kind: 'quota_exhausted',
-          used_today: data.used_today ?? 0,
-          daily_limit: data.daily_limit ?? 0,
-        });
+        resetAiStatusCache();
+        await load();
       } else {
         resetAiStatusCache();
         await load();
@@ -277,7 +268,7 @@ export function AiResearchCard({
             </div>
             <button
               onClick={triggerAnalysis}
-              disabled={analyzing}
+              disabled={analyzing || !canAnalyze}
               className="rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
             >
               {analyzing ? 'Analyzing…' : 'Run AI Research'}
@@ -303,12 +294,16 @@ export function AiResearchCard({
               )}
             </div>
 
+            {!canAnalyze && <p className="text-[11px] text-amber-300">Cached research only; new requests are unavailable.</p>}
+            {state.data.generated_at && <p className="text-[10px] text-slate-400">Historical research snapshot. Not a live signal.</p>}
             {/* Summary */}
+            {variant === "news" && <p className="text-[11px] text-amber-300">Headline-level classification only; verify the linked original filing or article.</p>}
             {state.data.summary && (
               <p className="text-xs text-slate-300 leading-relaxed">{state.data.summary}</p>
             )}
 
-            {/* Full 6-agent breakdown for Stock Detail view */}
+            {/* Latest stage outputs can be from different cached runs. */}
+            {variant === 'full' && state.fullAgents && <p className="text-[10px] text-slate-500">Latest cached stages may have different timestamps.</p>}
             {variant === 'full' && state.fullAgents && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
                 {state.fullAgents.news_intelligence?.output && (
@@ -341,10 +336,11 @@ export function AiResearchCard({
                 )}
                 {state.fullAgents.technical_research?.output && (
                   <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 text-[11px]">
-                    <div className="font-semibold text-sky-300 mb-1">4. Technical Explanation</div>
+                    <div className="font-semibold text-sky-300 mb-1">4. Technical Explanation ({state.fullAgents.technical_research.model_id === "deterministic-evidence-v2" ? "local rules" : "historical AI"})</div>
                     <p className="text-slate-300">
                       {state.fullAgents.technical_research.output.plain_english_explanation}
                     </p>
+                    {(state.fullAgents.technical_research.output.key_levels_explained || []).map((level: string, idx: number) => <p className="text-slate-300" key={idx}>{level}</p>)}
                   </div>
                 )}
                 {state.fullAgents.risk_review?.output && (
@@ -376,7 +372,7 @@ export function AiResearchCard({
                   {state.data.evidence.slice(0, 4).map((ev, i) => (
                     <li key={i} className="flex items-start gap-1.5 text-[11px] text-slate-300">
                       <span className="mt-1.5 inline-block h-1.5 w-1.5 rounded-full bg-violet-400 flex-shrink-0" />
-                      {ev.source_url ? (
+                      {ev.source_url && /^https?:\/\//i.test(ev.source_url) ? (
                         <a
                           href={ev.source_url}
                           target="_blank"
@@ -418,7 +414,7 @@ export function AiResearchCard({
               </span>
               <button
                 onClick={triggerAnalysis}
-                disabled={analyzing}
+                disabled={analyzing || !canAnalyze}
                 className="text-[11px] text-violet-300 hover:text-violet-200 underline disabled:opacity-50"
               >
                 {analyzing ? 'Refreshing…' : 'Refresh'}

@@ -86,6 +86,7 @@ def run_news_intelligence(
         logger.warning(f"[Orchestrator] NewsEvent {news_event_id} not found")
         return None
 
+    event_market = "US" if event.source in {"sec_edgar", "fed_rss"} else "IN"
     event_data = {
         "id": event.id,
         "symbol": event.symbol,
@@ -95,13 +96,13 @@ def run_news_intelligence(
         "url": event.url or "",
         "severity": event.severity,
         "category": event.category,
-        "market": "IN",
+        "market": event_market,
     }
 
-    input_hash = _make_news_hash(event.symbol, event.title, str(event.published_at), event.url or "")
+    input_hash = _make_news_hash(event.symbol, event.title, str(event.published_at), event.url or "", event.id)
 
     # Check cache BEFORE consuming quota
-    cached = _load_cached_execution(db, "news_intelligence", event.symbol, input_hash)
+    cached = _load_cached_execution(db, "news_intelligence", event.symbol, input_hash, event_market)
     if cached:
         logger.debug(f"[Orchestrator] Cache hit for news_intelligence event {news_event_id}")
         try:
@@ -109,6 +110,12 @@ def run_news_intelligence(
         except Exception:
             pass  # Cache miss on schema mismatch — re-run
 
+    if (event.category or "").upper() in {"ROUTINE", "BOARD_MEETING_GENERAL"}:
+        from app.ai.agents.news_intelligence_agent import run_news_intelligence as _run
+        return _run(event_data=event_data, provider=gemini_adapter)
+
+    if not gemini_adapter.is_available():
+        return None
     if not quota_guard.check_and_consume(
         "news_intelligence",
         db=db,
@@ -126,7 +133,7 @@ def run_news_intelligence(
         db=db,
         agent_name="news_intelligence",
         symbol=event.symbol,
-        market="IN",
+        market=event_market,
         input_hash=input_hash,
         input_record_ids=[news_event_id],
         result=result,
@@ -148,6 +155,10 @@ def run_company_research(
     if not quota_guard.is_agent_enabled("company_research"):
         return None
 
+    from app.models import NewsEvent
+    seed = db.query(NewsEvent).filter(NewsEvent.id == news_event_id, NewsEvent.symbol == symbol).first()
+    if seed is None or (market == "IN" and seed.source in {"sec_edgar", "fed_rss"}) or (market == "US" and seed.source in {"nse_rss", "rbi_rss"}):
+        return None
     news_output = run_news_intelligence(news_event_id, db)
     if news_output is None or not news_output.is_valid:
         return None
@@ -159,14 +170,17 @@ def run_company_research(
         )
         return None
 
-    input_hash = _make_symbol_hash(symbol, str(news_event_id))
-    cached = _load_cached_execution(db, "company_research", symbol, input_hash)
+    fundamentals, instrument_meta = _load_symbol_data(db, symbol, market)
+    input_hash = _context_hash(symbol, market, "company", [news_output.model_dump(mode="json"), fundamentals, instrument_meta])
+    cached = _load_cached_execution(db, "company_research", symbol, input_hash, market)
     if cached:
         try:
             return CompanyResearchOutput(**cached)
         except Exception:
             pass
 
+    if not gemini_adapter.is_available():
+        return None
     if not quota_guard.check_and_consume(
         "company_research",
         db=db,
@@ -175,8 +189,6 @@ def run_company_research(
     ):
         logger.info(f"[Orchestrator] Company Research blocked by quota guard for {symbol}")
         return None
-
-    fundamentals, instrument_meta = _load_symbol_data(db, symbol, market)
 
     from app.ai.agents.company_research_agent import run_company_research as _run
     result = _run(
@@ -225,7 +237,20 @@ def run_full_research(
 
     # --- Agent 1: News Intelligence ---
     news_output: Optional[NewsIntelligenceOutput] = None
+    if not news_event_id:
+        from app.models import NewsEvent
+        allowed = ["nse_rss", "rbi_rss"] if market == "IN" else ["sec_edgar", "fed_rss"]
+        recent = (db.query(NewsEvent.id)
+            .filter(NewsEvent.symbol == symbol, NewsEvent.source.in_(allowed),
+                    NewsEvent.published_at >= datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7),
+                    NewsEvent.materiality.in_(["HIGH", "MEDIUM"]) | NewsEvent.severity.in_(["RED", "AMBER"]))
+            .order_by(NewsEvent.published_at.desc()).first())
+        news_event_id = recent[0] if recent else None
     if news_event_id:
+        from app.models import NewsEvent
+        seed = db.query(NewsEvent).filter(NewsEvent.id == news_event_id, NewsEvent.symbol == symbol).first()
+        if seed is None or (market == "IN" and seed.source in {"sec_edgar", "fed_rss"}) or (market == "US" and seed.source in {"nse_rss", "rbi_rss"}):
+            raise ValueError("News seed does not match requested symbol and market")
         news_output = run_news_intelligence(news_event_id, db)
         results["news_intelligence"] = news_output.model_dump() if news_output else None
 
@@ -237,21 +262,21 @@ def run_full_research(
         and news_output.materiality in _ESCALATION_THRESHOLD
         and quota_guard.is_agent_enabled("company_research")
     ):
-        cr_hash = _make_symbol_hash(symbol, str(news_event_id))
-        cached_cr = _load_cached_execution(db, "company_research", symbol, cr_hash)
+        fundamentals, instrument_meta = _load_symbol_data(db, symbol, market)
+        cr_hash = _context_hash(symbol, market, "company", [news_output.model_dump(mode="json"), fundamentals, instrument_meta])
+        cached_cr = _load_cached_execution(db, "company_research", symbol, cr_hash, market)
         if cached_cr:
             try:
                 company_output = CompanyResearchOutput(**cached_cr)
             except Exception:
                 company_output = None
 
-        if company_output is None and quota_guard.check_and_consume(
+        if company_output is None and gemini_adapter.is_available() and quota_guard.check_and_consume(
             "company_research",
             db=db,
             provider=gemini_adapter.provider_name,
             model_id=gemini_adapter.model_id,
         ):
-            fundamentals, instrument_meta = _load_symbol_data(db, symbol, market)
             from app.ai.agents.company_research_agent import run_company_research as _run_cr
             company_output = _run_cr(
                 news_output=news_output,
@@ -269,22 +294,22 @@ def run_full_research(
     # --- Agent 3: Market Context ---
     market_output: Optional[MarketContextOutput] = None
     if quota_guard.is_agent_enabled("market_context"):
-        mc_hash = _make_symbol_hash(symbol, "market_context")
-        cached_mc = _load_cached_execution(db, "market_context", symbol, mc_hash)
+        regime_data = _load_latest_regime(db, market)
+        _, instrument_meta = _load_symbol_data(db, symbol, market)
+        mc_hash = _context_hash(symbol, market, "market_context", [regime_data, instrument_meta])
+        cached_mc = _load_cached_execution(db, "market_context", symbol, mc_hash, market)
         if cached_mc:
             try:
                 market_output = MarketContextOutput(**cached_mc)
             except Exception:
                 market_output = None
 
-        if market_output is None and quota_guard.check_and_consume(
+        if market_output is None and regime_data and gemini_adapter.is_available() and quota_guard.check_and_consume(
             "market_context",
             db=db,
             provider=gemini_adapter.provider_name,
             model_id=gemini_adapter.model_id,
         ):
-            regime_data = _load_latest_regime(db, market)
-            _, instrument_meta = _load_symbol_data(db, symbol, market)
             from app.ai.agents.market_context_agent import run_market_context
             market_output = run_market_context(
                 symbol=symbol,
@@ -297,47 +322,36 @@ def run_full_research(
             _persist_execution(db, "market_context", symbol, market, mc_hash, [], market_output)
         results["market_context"] = market_output.model_dump() if market_output else None
 
-    # --- Agent 4: Technical Research ---
+    # --- Agent 4: Local technical explanation (no external request) ---
     technical_output: Optional[TechnicalResearchOutput] = None
     if quota_guard.is_agent_enabled("technical_research"):
-        tr_hash = _make_symbol_hash(symbol, "technical")
-        cached_tr = _load_cached_execution(db, "technical_research", symbol, tr_hash)
+        signal_data = _load_latest_signal(db, symbol, market)
+        tr_hash = _context_hash(symbol, market, "technical-local-v2", [signal_data, datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5, minutes=30))).date()])
+        cached_tr = _load_cached_execution(db, "technical_research", symbol, tr_hash, market)
         if cached_tr:
             try:
                 technical_output = TechnicalResearchOutput(**cached_tr)
             except Exception:
-                technical_output = None
-
-        if technical_output is None and quota_guard.check_and_consume(
-            "technical_research",
-            db=db,
-            provider=gemini_adapter.provider_name,
-            model_id=gemini_adapter.model_id,
-        ):
-            signal_data = _load_latest_signal(db, symbol)
+                pass
+        if technical_output is None:
             from app.ai.agents.technical_research_agent import run_technical_research
-            technical_output = run_technical_research(
-                symbol=symbol,
-                provider=gemini_adapter,
-                signal_data=signal_data,
-                market=market,
-            )
-            _record_agent_outcome(technical_output, db)
+            technical_output = run_technical_research(symbol=symbol, signal_data=signal_data, market=market)
             _persist_execution(db, "technical_research", symbol, market, tr_hash, [], technical_output)
         results["technical_research"] = technical_output.model_dump() if technical_output else None
 
     # --- Agent 5: Risk Review ---
     risk_output: Optional[RiskReviewOutput] = None
     if quota_guard.is_agent_enabled("risk_review"):
-        rr_hash = _make_symbol_hash(symbol, f"risk|{news_event_id or 'none'}")
-        cached_rr = _load_cached_execution(db, "risk_review", symbol, rr_hash)
+        rr_hash = _context_hash(symbol, market, "risk", [results[k] for k in ("news_intelligence", "company_research", "market_context", "technical_research")])
+        cached_rr = _load_cached_execution(db, "risk_review", symbol, rr_hash, market)
         if cached_rr:
             try:
                 risk_output = RiskReviewOutput(**cached_rr)
             except Exception:
                 risk_output = None
 
-        if risk_output is None and quota_guard.check_and_consume(
+        has_public_research = any(item and item.is_valid and getattr(item, "error_code", None) != "SKIPPED" for item in (news_output, company_output))
+        if risk_output is None and has_public_research and gemini_adapter.is_available() and quota_guard.check_and_consume(
             "risk_review",
             db=db,
             provider=gemini_adapter.provider_name,
@@ -350,7 +364,7 @@ def run_full_research(
                 news_output=news_output,
                 company_output=company_output,
                 market_output=market_output,
-                technical_output=technical_output,
+                technical_output=None,
                 market=market,
             )
             _record_agent_outcome(risk_output, db)
@@ -360,15 +374,27 @@ def run_full_research(
     # --- Agent 6: Final Decision ---
     final_output: Optional[FinalResearchOutput] = None
     if quota_guard.is_agent_enabled("final_decision"):
-        fd_hash = _make_symbol_hash(symbol, f"final|{news_event_id or 'none'}")
-        cached_fd = _load_cached_execution(db, "final_decision", symbol, fd_hash)
+        fd_hash = _context_hash(symbol, market, "final", [results[k] for k in ("news_intelligence", "company_research", "market_context", "technical_research", "risk_review")])
+        cached_fd = _load_cached_execution(db, "final_decision", symbol, fd_hash, market)
         if cached_fd:
             try:
                 final_output = FinalResearchOutput(**cached_fd)
+                from app.ai.models import AiResearchAssessment, AiAgentExecution
+                assessment = (db.query(AiResearchAssessment.id).join(AiAgentExecution, AiResearchAssessment.agent_execution_id == AiAgentExecution.id)
+                    .filter(AiResearchAssessment.symbol == symbol, AiResearchAssessment.market == market, AiAgentExecution.input_hash == fd_hash)
+                    .order_by(AiResearchAssessment.generated_at.desc()).first())
+                if assessment:
+                    results["assessment_id"] = assessment[0]
             except Exception:
                 final_output = None
 
-        if final_output is None and quota_guard.check_and_consume(
+        has_public_research = any(item and item.is_valid and getattr(item, "error_code", None) != "SKIPPED" for item in (news_output, company_output))
+        if final_output is None and not has_public_research:
+            from app.ai.agents.final_decision_agent import run_final_decision
+            final_output = run_final_decision(symbol=symbol, provider=gemini_adapter, market=market)
+            exec_id = _persist_execution(db, "final_decision", symbol, market, fd_hash, [], final_output)
+            results["assessment_id"] = _persist_assessment(db, symbol, market, final_output, agent_execution_id=exec_id)
+        if final_output is None and has_public_research and gemini_adapter.is_available() and quota_guard.check_and_consume(
             "final_decision",
             db=db,
             provider=gemini_adapter.provider_name,
@@ -381,7 +407,7 @@ def run_full_research(
                 news_output=news_output,
                 company_output=company_output,
                 market_output=market_output,
-                technical_output=technical_output,
+                technical_output=None,
                 risk_output=risk_output,
                 market=market,
             )
@@ -414,7 +440,7 @@ def _load_symbol_data(
         from app.models import FundamentalSnapshot, Instrument
         snap = (
             db.query(FundamentalSnapshot)
-            .filter(FundamentalSnapshot.symbol == symbol)
+            .filter(FundamentalSnapshot.symbol == symbol, FundamentalSnapshot.market == market)
             .order_by(FundamentalSnapshot.as_of.desc())
             .first()
         )
@@ -467,25 +493,26 @@ def _load_latest_regime(db: Session, market: str) -> Optional[Dict[str, Any]]:
             return {
                 "regime": scan.regime,
                 "session_date": str(scan.session_date),
-                "regime_detail_json": scan.regime_detail_json,
+                # Only categorical regime and timestamp leave the local market-data boundary.
             }
     except Exception as exc:
         logger.warning(f"[Orchestrator] Could not load regime for market {market}: {exc}")
     return None
 
 
-def _load_latest_signal(db: Session, symbol: str) -> Optional[Dict[str, Any]]:
+def _load_latest_signal(db: Session, symbol: str, market: str = "IN") -> Optional[Dict[str, Any]]:
     """Load the most recent Signal record for the symbol."""
     try:
         from app.models import Signal
         sig = (
             db.query(Signal)
-            .filter(Signal.symbol == symbol)
+            .filter(Signal.symbol == symbol, Signal.market == market)
             .order_by(Signal.created_at.desc())
             .first()
         )
         if sig:
             return {
+                "id": sig.id,
                 "setup": sig.setup,
                 "trigger": sig.trigger,
                 "stop": sig.stop,
@@ -502,8 +529,8 @@ def _load_latest_signal(db: Session, symbol: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _make_news_hash(symbol: str, headline: str, published_at: str, url: str) -> str:
-    raw = f"{symbol}|{headline}|{published_at}|{url}"
+def _make_news_hash(symbol: str, headline: str, published_at: str, url: str, event_id: Optional[int] = None) -> str:
+    raw = f"v2|{event_id}|{symbol}|{headline}|{published_at}|{url}"
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -512,11 +539,17 @@ def _make_symbol_hash(symbol: str, suffix: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
+def _context_hash(symbol: str, market: str, stage: str, evidence: Any) -> str:
+    raw = json.dumps([symbol, market, stage, evidence, gemini_adapter.model_id], sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
 def _load_cached_execution(
     db: Session,
     agent_name: str,
     symbol: str,
     input_hash: str,
+    market: str = "IN",
 ) -> Optional[Dict[str, Any]]:
     """Return cached output_json if a fresh valid execution exists."""
     try:
@@ -527,6 +560,7 @@ def _load_cached_execution(
             .filter(
                 AiAgentExecution.agent_name == agent_name,
                 AiAgentExecution.symbol == symbol,
+                AiAgentExecution.market == market,
                 AiAgentExecution.input_hash == input_hash,
                 AiAgentExecution.is_valid.is_(True),
                 AiAgentExecution.generated_at >= cutoff,
@@ -651,14 +685,17 @@ def run_material_news_batch(db: Session, limit: int = 3, source_filter: Optional
     # whose country is known, avoiding US events in India-only scheduled batches.
     if source_filter is not None:
         query = query.filter(NewsEvent.source.in_(source_filter))
+    from sqlalchemy import or_
+    query = query.filter(or_(NewsEvent.category.is_(None), NewsEvent.category.notin_(["ROUTINE", "BOARD_MEETING_GENERAL"])))
     events = query.order_by(NewsEvent.published_at.desc()).limit(limit * 3).all()
 
     analyzed = 0
     for ev in events:
         if analyzed >= limit:
             break
-        input_hash = _make_news_hash(ev.symbol, ev.title, str(ev.published_at), ev.url or "")
-        if _load_cached_execution(db, "news_intelligence", ev.symbol, input_hash):
+        input_hash = _make_news_hash(ev.symbol, ev.title, str(ev.published_at), ev.url or "", ev.id)
+        event_market = "US" if ev.source in {"sec_edgar", "fed_rss"} else "IN"
+        if _load_cached_execution(db, "news_intelligence", ev.symbol, input_hash, event_market):
             continue
         res = run_news_intelligence(ev.id, db)
         if res is None:
@@ -709,9 +746,10 @@ def run_shortlisted_research_batch(
         if existing:
             continue
 
+        forbidden_sources = ["sec_edgar", "fed_rss"] if market == "IN" else ["nse_rss", "rbi_rss"]
         latest_ev = (
             db.query(NewsEvent)
-            .filter(NewsEvent.symbol == sym)
+            .filter(NewsEvent.symbol == sym, NewsEvent.source.notin_(forbidden_sources), NewsEvent.published_at >= datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7))
             .order_by(NewsEvent.published_at.desc())
             .first()
         )

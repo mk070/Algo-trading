@@ -2,6 +2,7 @@ import collections
 import datetime
 import json
 import logging
+import math
 import threading
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -693,8 +694,10 @@ def get_opportunity_dossier(
     rs_rank = sig.rs_rank if sig else 0.5
     has_valid_setup = bool(
         sig and sig.setup and sig.setup not in ("MONITORING", "NO_SETUP", "")
-        and sig.trigger is not None and sig.trigger > 0
-        and sig.stop is not None and sig.stop > 0
+        and sig.state in {"VALID_SETUP", "APPROACHING", "TRIGGERED_PROVISIONAL", "TRIGGERED_CONFIRMED"}
+        and (sig.valid_until is None or sig.valid_until >= datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5, minutes=30))).date())
+        and all(v is not None and math.isfinite(v) for v in (sig.trigger, sig.stop, sig.target1))
+        and 0 < sig.stop < sig.trigger < sig.target1
     )
     setup_name = sig.setup if (sig and sig.setup) else "NO_SETUP"
     trigger = sig.trigger if has_valid_setup else None
@@ -767,8 +770,8 @@ def get_opportunity_dossier(
     ai_thesis = ai_research_assistant.analyze_candidate_thesis(
         symbol=sym,
         sector=sector,
-        current_price=last_price or (trigger or 0.0),
-        momentum_score=rs_rank,
+        current_price=last_price or None,
+        momentum_score=sig.rs_rank if sig else None,
         regime_status=regime_status,
         catalysts=catalysts + unverified_catalysts,
         fundamental_lights=fund_dict,
@@ -786,7 +789,7 @@ def get_opportunity_dossier(
         "market": market,
         "sector": sector,
         "tier": tier,
-        "last_price": last_price or trigger,
+        "last_price": last_price or None,
         "setup": {
             "pattern": setup_name,
             "trigger": round(trigger, 2) if trigger is not None else None,

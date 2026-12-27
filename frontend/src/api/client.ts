@@ -576,12 +576,12 @@ export const apiClient = {
     return fetchJson(`${API_BASE}/ai/news/${eventId}/analyze`, { method: 'POST' });
   },
 
-  async getAiResearch(symbol: string) {
-    return fetchJson(`${API_BASE}/ai/research/${encodeURIComponent(symbol)}`);
+  async getAiResearch(symbol: string, market: string = "IN") {
+    return fetchJson(`${API_BASE}/ai/research/${encodeURIComponent(symbol)}?market=${encodeURIComponent(market)}`);
   },
 
-  async getAiResearchFull(symbol: string) {
-    return fetchJson(`${API_BASE}/ai/research/${encodeURIComponent(symbol)}/full`);
+  async getAiResearchFull(symbol: string, market: string = "IN") {
+    return fetchJson(`${API_BASE}/ai/research/${encodeURIComponent(symbol)}/full?market=${encodeURIComponent(market)}`);
   },
 
   async analyzeAiResearch(symbol: string, market: string = 'IN', newsEventId?: number) {
@@ -592,7 +592,7 @@ export const apiClient = {
     });
   },
 
-  async getAiResearchHistory(symbol: string, limit: number = 10) {
-    return fetchJson(`${API_BASE}/ai/research/${encodeURIComponent(symbol)}/history?limit=${limit}`);
+  async getAiResearchHistory(symbol: string, limit: number = 10, market: string = "IN") {
+    return fetchJson(`${API_BASE}/ai/research/${encodeURIComponent(symbol)}/history?limit=${limit}&market=${encodeURIComponent(market)}`);
   },
 };

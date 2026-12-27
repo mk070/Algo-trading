@@ -16,9 +16,10 @@ import json
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
+from sqlalchemy.orm import Session
+from app.db import get_db
 
-from app.engine.ai_research_assistant import ai_research_assistant
 from app.settings import settings
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
 
@@ -284,20 +285,21 @@ def get_replay_results(stress: bool = False):
 
 
 @router.get("/paper-trading/ai-notes")
-def get_ai_research_notes(symbol: Optional[str] = None):
-    """
-    Returns AI research assistant notes: Bull vs Bear arguments, filings summary, and post-trade reviews.
-    Informational layer only.
-    """
-    target_sym = symbol or "RELIANCE.NS"
-    notes = ai_research_assistant.analyze_candidate_thesis(
-        symbol=target_sym,
-        sector="Energy & Conglomerate",
-        current_price=2750.45,
-        momentum_score=2.85,
-        regime_status="BULL_REGIME",
-    )
-    return notes
+def get_ai_research_notes(symbol: Optional[str] = None, db: Session = Depends(get_db)):
+    """Use actual stored dossier evidence; no provider call, fake price or sample ticker."""
+    from app.api.routes_plan import get_opportunity_dossier
+    from app.models import Instrument, Signal
+    import re
+    if not symbol:
+        return {"status": "INSUFFICIENT_DATA", "analysis_source": "RULE_BASED_EVIDENCE", "message": "Select an NSE symbol."}
+    target = symbol.strip().upper().removesuffix(".NS")
+    if not re.fullmatch(r"[A-Z0-9.\-&]{1,50}", target):
+        raise HTTPException(422, "Invalid NSE symbol")
+    exists = (db.query(Instrument.id).filter(Instrument.symbol == target, Instrument.market == "IN").first()
+              or db.query(Signal.id).filter(Signal.symbol == target, Signal.market == "IN").first())
+    if not exists:
+        return {"status": "INSUFFICIENT_DATA", "symbol": target, "analysis_source": "RULE_BASED_EVIDENCE", "message": "No stored Indian-market evidence for this symbol."}
+    return {**get_opportunity_dossier(target, "IN", db)["ai_thesis"], "status": "OK"}
 
 
 # ---------------------------------------------------------------------------

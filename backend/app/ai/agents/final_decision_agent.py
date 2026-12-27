@@ -90,6 +90,14 @@ def run_final_decision(
     Returns:
         FinalResearchOutput with final_status, confidence_basis, evidence.
     """
+    # Never spend a model request on a dossier without independent source evidence.
+    has_evidence = any(item and item.is_valid and getattr(item, "error_code", None) != "SKIPPED" for item in (news_output, company_output))
+    if not has_evidence:
+        return FinalResearchOutput(agent_name=AgentName.FINAL_DECISION, symbol=symbol, market=market,
+            model_id="deterministic-evidence-v2", provider="local_rules", latency_sec=0.0,
+            is_valid=True, final_status=ResearchStatus.INSUFFICIENT_DATA,
+            confidence_basis="No independently supplied research evidence; no investment conclusion.",
+            requires_human_review=True, is_execution_instruction=False)
     # Build dossier summary
     sections: List[str] = []
 
@@ -189,6 +197,12 @@ def run_final_decision(
         high_risks = [f for f in risk_output.risk_flags if f.severity == "HIGH"]
         if high_risks:
             requires_human_review = True
+            if final_status == ResearchStatus.WATCH:
+                final_status = ResearchStatus.MONITOR
+    else:
+        requires_human_review = True
+        if final_status == ResearchStatus.WATCH:
+            final_status = ResearchStatus.INSUFFICIENT_DATA
 
     return FinalResearchOutput(
         agent_name=AgentName.FINAL_DECISION,

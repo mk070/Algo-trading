@@ -21,6 +21,8 @@ STRICT FIREWALL:
 import datetime
 import json
 import logging
+import math
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -50,31 +52,32 @@ class AiResearchAssistant:
         fundamental factor checks, news catalysts, and explicit invalidation thresholds.
         STRICT FIREWALL: Informational analysis only — zero control over deterministic execution.
         """
-        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M IST")
+        now_str = datetime.datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
 
         bull_points: List[str] = []
         bear_points: List[str] = []
-        price_desc = f"{current_price:.2f}" if (current_price is not None and current_price > 0) else "N/A"
-        citations: List[str] = [
-            f"Exchange Price Snapshot ({symbol} closing {price_desc})",
-            f"Sector Group ({sector})",
-            f"Market Regime Tracker ({regime_status})",
-        ]
+        citations: List[str] = []
+        if isinstance(current_price, (int, float)) and math.isfinite(current_price) and current_price > 0:
+            citations.append(f"Stored price snapshot ({symbol}: {current_price:.2f}; not a live quote)")
+        if sector and sector.upper() not in {"UNKNOWN", "GENERAL"}:
+            citations.append(f"Stored sector group ({sector})")
+        if regime_status and regime_status.upper() != "UNKNOWN":
+            citations.append(f"Stored market regime ({regime_status})")
 
         # 1. Technical & Momentum Structural Evidence
         has_valid_setup = bool(
             setup_details
             and setup_details.get("pattern") in ("VCP", "BREAKOUT", "PULLBACK")
-            and setup_details.get("trigger") is not None
-            and setup_details.get("stop") is not None
+            and all(isinstance(setup_details.get(k), (int, float)) and math.isfinite(setup_details[k]) for k in ("trigger", "stop"))
+            and 0 < setup_details["stop"] < setup_details["trigger"]
         )
         if has_valid_setup:
             pat = setup_details["pattern"]
             trig = setup_details["trigger"]
             st = setup_details["stop"]
-            risk_pct = setup_details.get("risk_pct", round((trig - st) / trig * 100.0, 1) if trig > st else 5.0)
+            risk_pct = (trig - st) / trig * 100.0
             bull_points.append(
-                f"Minervini {pat} consolidation structure with defined pivot at {trig:.2f} and tight risk of {risk_pct:.1f}%."
+                f"Recorded {pat} setup has a planned trigger at {trig:.2f} and trigger-to-stop distance of {risk_pct:.1f}%; not an executed trade."
             )
         else:
             pat = setup_details.get("pattern", "NO_SETUP") if setup_details else "NO_SETUP"
@@ -82,13 +85,14 @@ class AiResearchAssistant:
                 bear_points.append(
                     f"No confirmed technical breakout trigger (pattern: {pat}). Monitoring for constructive base formation."
                 )
-            if momentum_score is not None:
-                bull_points.append(
-                    f"Relative momentum score ({momentum_score:+.2f}) demonstrates persistent price acceptance."
-                )
+            if isinstance(momentum_score, (int, float)) and math.isfinite(momentum_score):
+                if momentum_score >= 0.65:
+                    bull_points.append(f"Recorded relative-strength rank {momentum_score:.2f} is above the leading threshold.")
+                elif momentum_score <= 0.35:
+                    bear_points.append(f"Recorded relative-strength rank {momentum_score:.2f} is below the lagging threshold.")
 
         # 2. Sector Momentum & Group Relative Strength (Phase 3.3)
-        trend_label = sector_trend or "NEUTRAL"
+        trend_label = sector_trend or "UNKNOWN"
         if trend_label == "LEADING":
             bull_points.append(
                 f"Sector leadership tailwind: {sector} is a top-tier leading industry group outperforming broader benchmark indices."
@@ -101,10 +105,7 @@ class AiResearchAssistant:
             bear_points.append(
                 f"Sector cohort limitation: {sector} peer sample size is insufficient for reliable relative strength classification."
             )
-        else:
-            bull_points.append(
-                f"Sector peer stability in {sector} trading with neutral market alignment."
-            )
+        # A neutral classification is not affirmative bullish evidence.
 
         # 3. Fundamental Factor Checklist
         if fundamental_lights:
@@ -139,7 +140,7 @@ class AiResearchAssistant:
         # Unverified: marked explicitly as rumor/unverified.
         # GREEN: routine disclosures added to citations; HIGH/MEDIUM materiality added to bull points.
         if catalysts and len(catalysts) > 0:
-            verified_positive_count = 0
+            material_review_count = 0
             for cat in catalysts[:5]:
                 c_title = cat.get("title", "")
                 c_src = cat.get("source", "Exchange Disclosure")
@@ -160,8 +161,8 @@ class AiResearchAssistant:
                 elif c_sev in ("AMBER", "REVIEW"):
                     bear_points.append(f"Cautionary news disclosure: '{c_title}' (Source: {c_src}).")
                 elif is_material_pos:
-                    bull_points.append(f"Recent verified catalyst: '{c_title}' (Source: {c_src}).")
-                    verified_positive_count += 1
+                    bear_points.append(f"Material disclosure to review (direction not established): '{c_title}' (Source: {c_src}).")
+                    material_review_count += 1
                 else:
                     # Routine disclosure with low materiality - valid context, not claimed as major bull driver
                     pass
@@ -169,24 +170,24 @@ class AiResearchAssistant:
                 if cat.get("source_url"):
                     citations.append(f"{c_src}: {c_title}")
 
-            if verified_positive_count == 0:
+            if material_review_count == 0:
                 bear_points.append(
-                    "Lack of fresh material news catalyst: setup relies primarily on technical pattern continuation."
+                    "No verified positive material catalyst is established by the available news."
                 )
         else:
             bear_points.append(
-                "Lack of fresh material news catalyst: setup relies primarily on technical pattern continuation."
+                "No verified positive material catalyst is established by the available news."
             )
 
         # Fallback defaults if empty
         if not bull_points:
-            bull_points.append(f"Trading above key moving averages in an active {regime_status} environment.")
+            bull_points.append("No affirmative bullish evidence is recorded in the supplied data.")
         if not bear_points:
             bear_points.append("Momentum tail-risk: sharp sector rotation or mean-reversion drawdowns if broader market corrects.")
 
         risks = [
             f"Broader index drawdown risk: market regime transition ({regime_status}) would invalidate setup.",
-            "Quarterly earnings volatility: unannounced reports within 3 trading days trigger mandatory exit.",
+            "Quarterly earnings or other material disclosures may increase uncertainty; review current evidence.",
             "Execution friction: statutory transaction fees and whole-share cash drag at realistic account size.",
         ]
         if has_valid_setup and setup_details.get("stop"):
@@ -196,6 +197,7 @@ class AiResearchAssistant:
 
         return {
             "symbol": symbol,
+            "analysis_source": "RULE_BASED_EVIDENCE",
             "sector": sector,
             "sector_trend": trend_label,
             "as_of": now_str,
@@ -204,12 +206,12 @@ class AiResearchAssistant:
             "bull_case": {
                 "title": f"Structural Bull Factors for {symbol}",
                 "evidence": bull_points,
-                "confidence_level": "HIGH_EVIDENCE" if len(bull_points) >= 3 else "MODERATE_EVIDENCE",
+                "confidence_level": "NOT_STATISTICALLY_VALIDATED",
             },
             "bear_case": {
                 "title": f"Key Headwinds & Opposing Evidence for {symbol}",
                 "evidence": bear_points,
-                "confidence_level": "ELEVATED_VULNERABILITY" if len(bear_points) >= 3 else "MONITORED_RISK",
+                "confidence_level": "RECORDED_RISK_FACTORS",
             },
             "key_risks": risks,
             "data_sources": citations,
@@ -224,20 +226,24 @@ class AiResearchAssistant:
         Performs post-trade evaluation explaining execution, fee impact, and outcome.
         """
         sym = trade_record.get("symbol", "UNKNOWN")
-        pnl = trade_record.get("realized_pnl", 0.0)
-        costs = trade_record.get("total_costs", 0.0)
-        action = trade_record.get("action", "SELL")
-        exec_date = trade_record.get("exec_date", "UNKNOWN")
-
-        is_win = pnl > 0
-        outcome_label = "PROFITABLE_EXIT" if is_win else "CAPITAL_PRESERVATION_EXIT"
-
-        explanation = (
-            f"Trade completed on {exec_date} via {action} with net P&L of INR {pnl:+.2f}. "
-            f"Total statutory transaction costs paid were INR {costs:.2f} (including DP charges where applicable). "
-            f"The prevailing market regime was {market_regime}. "
-            f"{'The position captured favorable trend continuation before portfolio rebalancing.' if is_win else 'The exit contained downside risk in accordance with deterministic retention buffer rules.'}"
-        )
+        pnl = trade_record.get("realized_pnl")
+        costs = trade_record.get("total_costs")
+        action = trade_record.get("action") or "UNKNOWN"
+        exec_date = trade_record.get("exec_date") or "UNKNOWN"
+        valid_pnl = isinstance(pnl, (int, float)) and math.isfinite(pnl)
+        valid_costs = isinstance(costs, (int, float)) and math.isfinite(costs) and costs >= 0
+        outcome_label = ("PROFITABLE_EXIT" if pnl > 0 else "LOSING_EXIT" if pnl < 0 else "BREAKEVEN_EXIT") if valid_pnl else "OUTCOME_UNAVAILABLE"
+        parts = [f"Recorded action {action} on {exec_date}.",
+                 f"Recorded realized P&L: INR {pnl:+.2f}." if valid_pnl else "Realized P&L is unavailable.",
+                 f"Recorded costs: INR {costs:.2f}." if valid_costs else "Recorded costs are unavailable.",
+                 f"Market regime: {market_regime or 'UNKNOWN'}."]
+        if trade_record.get("exit_reason"):
+            parts.append(f"Recorded exit reason: {trade_record['exit_reason']}.")
+        else:
+            parts.append("Exit reason unavailable; causation cannot be inferred from P&L.")
+        explanation = " ".join(parts)
+        pnl = pnl if valid_pnl else None
+        costs = costs if valid_costs else None
 
         return {
             "symbol": sym,

@@ -135,6 +135,8 @@ def trigger_news_analysis(
         return _disabled_response("News Intelligence agent is disabled (AI_NEWS_AGENT_ENABLED=false)")
     if status.quota_exhausted:
         return _quota_exhausted_response(status)
+    if status.provider_status.get("gemini_configured") is not True:
+        return _disabled_response("Gemini credential is not configured; cached research remains readable.")
 
     from app.models import NewsEvent
     event = db.query(NewsEvent).filter(NewsEvent.id == event_id).first()
@@ -170,6 +172,7 @@ def trigger_news_analysis(
 @router.get("/ai/research/{symbol}", tags=["AI Research"])
 def get_research_assessment(
     symbol: str,
+    market: str = Query(default="IN", pattern="^(IN|US)$"),
     db: Session = Depends(get_db),
 ):
     """Get the latest AI research assessment for a symbol (does not consume quota)."""
@@ -180,6 +183,7 @@ def get_research_assessment(
             db.query(AiResearchAssessment)
             .filter(
                 AiResearchAssessment.symbol == clean_symbol,
+                AiResearchAssessment.market == market,
                 AiResearchAssessment.superseded_by.is_(None),
             )
             .order_by(AiResearchAssessment.generated_at.desc())
@@ -224,6 +228,8 @@ def trigger_full_research(
         return _disabled_response("All individual AI agent flags are disabled")
     if status.quota_exhausted:
         return _quota_exhausted_response(status)
+    if status.provider_status.get("gemini_configured") is not True:
+        return _disabled_response("Gemini credential is not configured; cached research remains readable.")
 
     try:
         from app.ai.orchestrator import run_full_research
@@ -235,7 +241,7 @@ def trigger_full_research(
         )
         final = result.get("final_decision")
         return {
-            "status": "OK",
+            "status": "OK" if final and final.get("is_valid") else "PARTIAL_RESEARCH",
             "symbol": clean_symbol,
             "assessment_id": result.get("assessment_id"),
             "final_status": final.get("final_status") if final else None,
@@ -247,6 +253,8 @@ def trigger_full_research(
             ],
             "disclaimer": "AI Informational Research Only — Not a Trading Directive.",
         }
+    except ValueError:
+        raise HTTPException(422, "News seed does not match requested symbol and market")
     except Exception as exc:
         logger.error(f"[routes_ai] trigger_full_research error for {clean_symbol}: {exc}")
         raise HTTPException(status_code=500, detail="Research failed")
@@ -255,6 +263,7 @@ def trigger_full_research(
 @router.get("/ai/research/{symbol}/full", tags=["AI Research"])
 def get_full_research_detail(
     symbol: str,
+    market: str = Query(default="IN", pattern="^(IN|US)$"),
     db: Session = Depends(get_db),
 ):
     """Return cached per-agent outputs for a symbol (does not consume quota)."""
@@ -265,6 +274,7 @@ def get_full_research_detail(
             db.query(AiAgentExecution)
             .filter(
                 AiAgentExecution.symbol == clean_symbol,
+                AiAgentExecution.market == market,
                 AiAgentExecution.is_valid.is_(True),
             )
             .order_by(AiAgentExecution.generated_at.desc())
@@ -288,6 +298,7 @@ def get_full_research_detail(
             "status": "OK",
             "symbol": clean_symbol,
             "agents": by_agent,
+            "detail_kind": "LATEST_CACHED_STAGE_OUTPUTS_NOT_SINGLE_RUN",
             "disclaimer": "AI Informational Research Only — Not a Trading Directive.",
         }
     except Exception as exc:
@@ -298,6 +309,7 @@ def get_full_research_detail(
 @router.get("/ai/research/{symbol}/history", tags=["AI Research"])
 def get_research_history(
     symbol: str,
+    market: str = Query(default="IN", pattern="^(IN|US)$"),
     limit: int = Query(default=10, ge=1, le=50),
     db: Session = Depends(get_db),
 ):
@@ -307,7 +319,7 @@ def get_research_history(
         from app.ai.models import AiResearchAssessment
         rows = (
             db.query(AiResearchAssessment)
-            .filter(AiResearchAssessment.symbol == clean_symbol)
+            .filter(AiResearchAssessment.symbol == clean_symbol, AiResearchAssessment.market == market)
             .order_by(AiResearchAssessment.generated_at.desc())
             .limit(limit)
             .all()

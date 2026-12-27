@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 _MODEL_ID = "gemini-3.1-flash-lite"  # Benchmarked free-tier eligible model
-_MAX_RETRIES = 2
+_MAX_RETRIES = 0  # exactly one HTTP attempt per quota reservation
 _BACKOFF_BASE = 2.0  # seconds
 
 
@@ -44,7 +44,7 @@ class GeminiAdapter(AIProvider):
     """
     Gemini 3.1 Flash-Lite provider adapter.
 
-    Implements bounded retry (max 2) with exponential backoff for 429/503.
+    One HTTP attempt per quota reservation; no automatic retries.
     Hard timeout: 45 s.
     Structured JSON output via responseMimeType application/json.
     Records token usage and latency.
@@ -96,14 +96,7 @@ class GeminiAdapter(AIProvider):
             "x-goog-api-key": self._api_key,
         }
 
-        contents = []
-        if system:
-            contents.append({
-                "role": "user",
-                "parts": [{"text": f"[SYSTEM INSTRUCTION]\n{system}\n\n[USER REQUEST]\n{prompt}"}],
-            })
-        else:
-            contents.append({"role": "user", "parts": [{"text": prompt}]})
+        contents = [{"role": "user", "parts": [{"text": prompt}]}]
 
         generation_config: Dict[str, Any] = {
             "maxOutputTokens": max_tokens,
@@ -117,6 +110,9 @@ class GeminiAdapter(AIProvider):
             "contents": contents,
             "generationConfig": generation_config,
         }
+
+        if system:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
 
         attempt = 0
         last_error: Optional[str] = None

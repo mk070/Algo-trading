@@ -13,6 +13,7 @@ export const AiResearchNotes: React.FC<AiResearchNotesProps> = ({ selectedSymbol
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setData(null);
     apiClient
       .getPaperTradingAiNotes(selectedSymbol)
       .then((res) => {
@@ -38,7 +39,7 @@ export const AiResearchNotes: React.FC<AiResearchNotesProps> = ({ selectedSymbol
     );
   }
 
-  if (!data) {
+  if (!data || data.status === "INSUFFICIENT_DATA") {
     return (
       <div className="p-4 rounded-xl border border-slate-800 bg-slate-900 text-xs text-slate-400">
         AI research assistant offline or notes unavailable for {selectedSymbol}. Deterministic trading functions unaffected.
@@ -56,7 +57,7 @@ export const AiResearchNotes: React.FC<AiResearchNotesProps> = ({ selectedSymbol
           </div>
           <div>
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              AI Research Desk & Opposing Analysis: {data.symbol}
+              Rule-based Research & Opposing Evidence: {data.symbol}
               <span className="text-[10px] font-normal px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
                 {data.sector}
               </span>
@@ -68,7 +69,7 @@ export const AiResearchNotes: React.FC<AiResearchNotesProps> = ({ selectedSymbol
         {/* Permanent Compliance Badge */}
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-950/60 border border-amber-800/80 text-[10px] font-semibold text-amber-300">
           <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-          AI Research Only — Zero Order Authority
+          Stored Evidence Only — Zero Order Authority
         </div>
       </div>
 

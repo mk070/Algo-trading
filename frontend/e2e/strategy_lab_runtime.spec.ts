@@ -39,7 +39,7 @@ test('backtest polling continues past the first refresh and reports completion',
     if (url.pathname === '/api/lab/runs') {
       if (!submitted) return route.fulfill({ json: [] });
       polls += 1;
-      return route.fulfill({ json: [{ id: 'fixture-1', strategy_id: 'S01', holding_days: 7, status: polls >= 3 ? 'DONE' : 'RUNNING', progress_pct: polls * 20, submitted_at: '2026-12-26T00:00:00Z', completed_at: null, error_message: null }] });
+      return route.fulfill({ json: [{ id: 'fixture-1', strategy_id: 'S01', holding_days: 7, capital: 20000, status: polls >= 3 ? 'DONE' : 'RUNNING', progress_pct: polls * 20, submitted_at: '2026-12-26T00:00:00Z', completed_at: null, error_message: null }] });
     }
     if (url.pathname === '/api/stream') return route.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"CONNECTED"}\n\n' });
     return route.fulfill({ json: [] });

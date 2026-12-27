@@ -267,6 +267,8 @@ class QuotaGuard:
                 self._reset_if_new_day()
                 self._prune_minute_window()
 
+                if self._exhausted_at is not None:
+                    return False
                 if len(self._minute_window) >= rpm_limit:
                     logger.warning(
                         f"[QuotaGuard] Per-minute rate limit ({rpm_limit} RPM) reached "
@@ -282,6 +284,7 @@ class QuotaGuard:
                     self._daily_count += 1
                     self._minute_window.append(datetime.datetime.now(datetime.timezone.utc))
                     return True
+                self._minute_window.append(datetime.datetime.now(datetime.timezone.utc))
 
             # DB-backed atomic reservation outside the in-memory lock so SQLite/Postgres
             # row locking serializes concurrent threads/processes cleanly.
@@ -296,6 +299,7 @@ class QuotaGuard:
                     AiProviderUsage.provider == provider,
                     AiProviderUsage.model_id == model_id,
                     AiProviderUsage.reserved_count < daily_limit,
+                    AiProviderUsage.quota_exhausted_at.is_(None),
                 )
                 .values(reserved_count=AiProviderUsage.reserved_count + 1)
             )
@@ -326,7 +330,6 @@ class QuotaGuard:
             with self._lock:
                 self._reset_if_new_day()
                 self._daily_count += 1
-                self._minute_window.append(datetime.datetime.now(datetime.timezone.utc))
             return True
 
         except Exception as exc:
@@ -451,7 +454,7 @@ class QuotaGuard:
             failed_today=failed_today,
             used_this_minute=used_minute,
             remaining_today=remaining,
-            quota_exhausted=(used_today >= daily_limit),
+            quota_exhausted=(used_today >= daily_limit or exhausted_at is not None),
             exhausted_at=exhausted_at,
             agent_flags=flags.all_agent_flags(),
             provider_status={

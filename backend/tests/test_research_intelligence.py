@@ -390,7 +390,8 @@ def test_ai_research_assistant_dynamic_synthesis():
     assert "VCP" in bull_evidence
     assert "2400.00" in bull_evidence
     assert "Sector leadership tailwind" in bull_evidence
-    assert "Board Approves 1:1 Bonus Issue" in bull_evidence
+    assert "Board Approves 1:1 Bonus Issue" not in bull_evidence
+    assert "Board Approves 1:1 Bonus Issue" in " ".join(thesis["bear_case"]["evidence"])
 
     # Bear Case verifies headwind citations
     bear_evidence = " ".join(thesis["bear_case"]["evidence"])

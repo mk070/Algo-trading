@@ -556,7 +556,7 @@ export const SignalCard: React.FC<SignalCardProps> = ({
                     <div className="bg-emerald-950/20 border border-emerald-800/40 rounded-lg p-4 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                          <TrendingUp className="w-4 h-4" /> Bull Factors
+                          <TrendingUp className="w-4 h-4" /> Recorded Supportive Evidence
                         </span>
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/40 text-emerald-300 border border-emerald-700/50">
                           {dossier.ai_thesis.bull_case.confidence_level}

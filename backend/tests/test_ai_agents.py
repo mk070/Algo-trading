@@ -524,7 +524,8 @@ def test_23_final_decision_no_execution_instruction():
     })
     result = run_final_decision(symbol="INFY", provider=provider, market="IN")
     assert result.is_valid
-    assert result.final_status == ResearchStatus.WATCH
+    assert result.final_status == ResearchStatus.INSUFFICIENT_DATA
+    provider.generate.assert_not_called()
     assert result.is_execution_instruction is False
 
 
