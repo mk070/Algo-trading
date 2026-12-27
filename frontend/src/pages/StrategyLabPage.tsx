@@ -9,6 +9,7 @@ import { fetchJson, API_BASE } from '../api/client';
 import { TradeCardList } from '../components/TradeCardList';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
 import { FnoStrategyLab } from './FnoStrategyLab';
+import { SwingFineTune, SwingVariantResults, type SwingParameterSpec } from '../components/SwingFineTune';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,7 @@ interface LabStrategy {
   description: string;
   enabled: boolean;
   parameters: Record<string, any>;
+  parameter_specs?: SwingParameterSpec[];
   config_hash: string;
   min_history_bars: number;
 }
@@ -25,7 +27,9 @@ interface LabStrategy {
 type DataWindow = "frozen" | "latest";
 
 interface LabRun {
-  data_window?: DataWindow;
+  data_window?: DataWindow | "variant";
+  risk_pct?: number | null;
+  max_positions?: number | null;
   id: string;
   strategy_id: string;
   holding_days: number;
@@ -38,7 +42,12 @@ interface LabRun {
 }
 
 interface LabResult {
-  data_window?: DataWindow;
+  parameter_snapshot?: Record<string, unknown> | null;
+  sample_diagnostics?: Record<string,number> | null;
+  data_fingerprint?: string | null;
+  data_window?: DataWindow | "variant";
+  risk_pct?: number | null;
+  max_positions?: number | null;
   id: number;
   run_id: string;
   strategy_id: string;
@@ -279,6 +288,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
 
   return (
     <div className="space-y-5">
+      <SwingVariantResults runs={runs} results={results} strategies={strategies} />
       <DisclaimerBanner />
 
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 space-y-2">
@@ -408,6 +418,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
                       <div>CAGR: <span className="text-white">{fmtPct(res.cagr_pct)}</span></div>
                       <div>MDD: <span className="text-red-400">{fmtPct(res.max_drawdown_pct)}</span></div>
                       <div>{sampleBadge(res.sample_ok, res.total_trades, res.sample_min_trades)}</div>
+                      {res.sample_diagnostics && <details className="mt-1 text-slate-400"><summary>Why this trade count?</summary><div>Raw signals: {res.sample_diagnostics.raw_signal_count}</div><div>Position limit: {res.sample_diagnostics.position_limit_rejections}</div><div>Already held: {res.sample_diagnostics.already_held_rejections}</div><div>Whole-share size: {res.sample_diagnostics.zero_quantity_rejections}</div><div>Cost / cash limit: {res.sample_diagnostics.cost_cash_rejections}</div></details>}
                     </div>
                   );
                 })}
@@ -987,13 +998,13 @@ function SwingStrategyCatalog() {
   }, []);
   return <section className="space-y-4" aria-label="Swing strategy catalog">
     <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 flex flex-wrap justify-between items-start gap-4">
-      <div><h2 className="text-lg font-semibold text-white">Swing strategy catalog</h2><p className="mt-1 text-sm text-slate-400">Review the strategy rules and minimum history. Test performance in Backtests; research eligibility does not mean a strategy is active in paper trading.</p></div>
+      <div><h2 className="text-lg font-semibold text-white">Swing strategy catalog</h2><p className="mt-1 text-sm text-slate-400">Review the strategy rules and minimum history. Historical execution uses next-session open and ATR stops (S04: time exit only); S08 uses positive 63-day return as a relative-strength proxy. Research eligibility does not mean a strategy is active in paper trading.</p></div>
       <Link to="/backtests" className="rounded-lg bg-indigo-600 px-4 py-3 min-h-[44px] text-sm font-semibold text-white">Open Swing backtests</Link>
     </div>
     {loading && <p role="status" className="text-sm text-slate-400">Loading strategy catalog…</p>}
     {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     {!loading && !error && !strategies.length && <p className="text-sm text-slate-400">No strategy definitions found.</p>}
-    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{strategies.map(s => <article key={s.id} className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><div className="flex flex-wrap justify-between gap-2"><div><span className="text-xs text-indigo-300">{s.id}</span><h3 className="text-base font-semibold text-white">{s.name}</h3></div><span className="text-xs text-slate-300">{s.enabled ? 'Available for research' : 'Disabled'}</span></div><p className="text-sm text-slate-400">{s.description}</p><p className="text-xs text-slate-400">Minimum history: {s.min_history_bars} candles</p><details className="text-sm text-slate-300"><summary className="cursor-pointer">Rule parameters</summary><dl className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">{Object.entries(s.parameters || {}).map(([key,value]) => <div key={key} className="min-w-0 rounded bg-slate-950 p-2 break-words"><dt className="text-xs text-slate-400">{key.replace(/_/g,' ')}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></details></article>)}</div>
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{strategies.map(s => <article key={s.id} className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><div className="flex flex-wrap justify-between gap-2"><div><span className="text-xs text-indigo-300">{s.id}</span><h3 className="text-base font-semibold text-white">{s.name}</h3></div><span className="text-xs text-slate-300">{s.enabled ? 'Available for research' : 'Disabled'}</span></div><p className="text-sm text-slate-400">{s.description}</p><p className="text-xs text-slate-400">Minimum history: {s.min_history_bars} candles</p><details className="text-sm text-slate-300"><summary className="cursor-pointer">Rule parameters</summary><dl className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">{Object.entries(s.parameters || {}).map(([key,value]) => <div key={key} className="min-w-0 rounded bg-slate-950 p-2 break-words"><dt className="text-xs text-slate-400">{key.replace(/_/g,' ')}{!s.parameter_specs?.some(p=>p.key===key)&&<span className="ml-1 text-slate-500">· fixed/reference</span>}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></details><SwingFineTune strategy={s}/></article>)}</div>
   </section>;
 }
 

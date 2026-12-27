@@ -17,14 +17,14 @@ const TRADE_PAGE_SIZE = 20;
 type ResearchTool = 'BACKTEST' | 'SCENARIO_LAB' | 'DATA_COVERAGE';
 
 export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) => {
-  const [params] = useSearchParams();
-  const [module, setModule] = useState<'SWING' | 'FNO'>(params.get('market') === 'fno' ? 'FNO' : 'SWING');
-  useEffect(() => setModule(params.get('market') === 'fno' ? 'FNO' : 'SWING'), [params]);
+  const [params,setParams] = useSearchParams();
+  const module = params.get('market') === 'fno' ? 'FNO' : 'SWING';
+  const setModule = (value: 'SWING' | 'FNO') => setParams(old => {const next=new URLSearchParams(old); if(value==='FNO')next.set('market','fno'); else next.delete('market'); return next;});
   const tool = params.get('tool');
   const advanced: ResearchTool | null = tool === 'legacy' ? 'BACKTEST' : tool === 'scenario' ? 'SCENARIO_LAB' : tool === 'coverage' ? 'DATA_COVERAGE' : null;
   // Keep existing research tools/data accessible via explicit diagnostic links,
   // but never clutter the main India strategy backtest workspace.
-  if (advanced || currentMarket !== 'IN') return <LegacyResearchTools key={advanced ?? 'US'} currentMarket={currentMarket} initialTool={advanced ?? 'BACKTEST'} />;
+  if (advanced || (currentMarket !== 'IN' && module !== 'FNO')) return <LegacyResearchTools key={advanced ?? 'US'} currentMarket={currentMarket} initialTool={advanced ?? 'BACKTEST'} />;
   return <div className="flex min-w-0 flex-col gap-4">
     <div role="tablist" aria-label="Backtest strategy type" className="grid grid-cols-2 max-w-lg gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-1.5">
       <button role="tab" aria-selected={module === 'SWING'} onClick={() => setModule('SWING')} className={`min-h-[44px] rounded-lg px-3 text-sm font-semibold ${module === 'SWING' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>Swing strategies</button>

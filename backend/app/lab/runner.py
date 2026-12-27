@@ -9,6 +9,7 @@ Features:
 """
 
 import datetime
+import hashlib
 import json
 import logging
 import queue
@@ -24,8 +25,11 @@ from app.virtual_capital import VIRTUAL_CAPITAL_INR, require_virtual_capital
 logger = logging.getLogger(__name__)
 
 LATEST_HASH_PREFIX = "latest:"
+VARIANT_HASH_PREFIX = "variant:"
 
 def research_window(config_hash: str) -> str:
+    if (config_hash or "").startswith(VARIANT_HASH_PREFIX):
+        return "variant"
     return "latest" if (config_hash or "").startswith(LATEST_HASH_PREFIX) else "frozen"
 
 # Queue holding job specifications for sequential processing
@@ -150,6 +154,16 @@ def _load_latest_lab_bars():
     return fresh, "database_latest_verified_400_sessions"
 
 
+def _research_data_fingerprint(bars_dict):
+    """Fingerprint exact ordered symbol/candle inputs without persisting raw bars."""
+    digest = hashlib.sha256()
+    for symbol, frame in sorted(bars_dict.items()):
+        fields = [c for c in ("date", "open", "high", "low", "close", "volume") if c in frame.columns]
+        digest.update(json.dumps([symbol, fields, len(frame)]).encode())
+        digest.update(pd.util.hash_pandas_object(frame[fields], index=False).values.tobytes())
+    return digest.hexdigest()
+
+
 def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
                  capital: float, risk_pct: float, max_positions: int, config_hash: str, data_window: str = "frozen"):
     """Execute backtest in worker thread and persist results."""
@@ -167,7 +181,7 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
             run.started_at = datetime.datetime.now(datetime.timezone.utc)
 
     try:
-        bars_dict, research_source = (_load_latest_lab_bars() if data_window == "latest" else _load_lab_research_bars())
+        bars_dict, research_source = (_load_latest_lab_bars() if data_window in {"latest", "variant"} else _load_lab_research_bars())
         date_min = min(pd.to_datetime(frame["date"]).min().date() for frame in bars_dict.values())
         date_max = max(pd.to_datetime(frame["date"]).max().date() for frame in bars_dict.values())
 
@@ -192,6 +206,9 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
 
         summary["research_data_source"] = research_source
         summary["research_window"] = data_window
+        summary["data_fingerprint"] = _research_data_fingerprint(bars_dict)
+        if data_window == "variant":
+            summary["parameters_snapshot"] = json.dumps(params, sort_keys=True)
         summary["research_date_min"] = str(date_min)
         summary["research_date_max"] = str(date_max)
 
@@ -321,11 +338,12 @@ def submit_backtest_job(
     from app.lab.engine import compute_config_hash
 
     capital = require_virtual_capital(capital)
-    if data_window not in {"latest", "frozen"}:
+    if data_window not in {"latest", "frozen", "variant"}:
         raise ValueError("Unknown research data window")
     config_hash = compute_config_hash(strategy_id, params, holding_days)
-    if data_window == "latest":
-        config_hash = LATEST_HASH_PREFIX + config_hash[:64-len(LATEST_HASH_PREFIX)]
+    if data_window in {"latest", "variant"}:
+        prefix = VARIANT_HASH_PREFIX if data_window == "variant" else LATEST_HASH_PREFIX
+        config_hash = prefix + config_hash[:64-len(prefix)]
     run_id = str(uuid.uuid4())
 
     run = LabRun(

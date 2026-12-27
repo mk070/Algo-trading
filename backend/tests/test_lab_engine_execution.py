@@ -83,8 +83,10 @@ def test_overlapping_entries_fit_cash_including_buy_fees():
 def test_signal_day_slot_reservation_does_not_peek_at_next_open():
     a, b = bars(), bars()
     a.loc[51, ["open", "high", "low", "close"]] = [1_000_000, 1_000_001, 999_999, 1_000_000]
-    trades, _ = run({"B": b, "A": a}, max_positions=1, capital=100_000)
+    trades, summary = run({"B": b, "A": a}, max_positions=1, capital=100_000)
     assert not trades  # A was queued first; B cannot be chosen using A's future unaffordability.
+    assert summary["raw_signal_count"]==2 and summary["position_limit_rejections"]==1
+    assert summary["queued_signals"]==1 and summary["zero_quantity_rejections"]==1
 
 
 def test_datetime_index_preserved_and_ordered():
@@ -154,3 +156,23 @@ def test_runner_persists_real_signal_and_planned_exit_dates(mem_db, monkeypatch)
     assert trade.planned_exit_date == df.loc[55, "date"]
     summary = json.loads(mem_db.query(LabResult).filter_by(run_id=run.id).one().metrics_json)
     assert summary["sample_scope"] == "FULL_HISTORY_SCREENING_NOT_OUT_OF_SAMPLE"
+
+
+def test_research_variant_preserves_effective_parameters_and_diagnostics(mem_db, monkeypatch):
+    import json
+    from app.lab import runner
+    from app.lab.models_lab import LabRun, LabResult
+    df = bars()
+    config_hash = "variant:" + "a"*56
+    run=LabRun(id="variant-fixture",strategy_id="S01",holding_days=4,status="PENDING",config_hash=config_hash,capital=20000)
+    mem_db.add(run);mem_db.flush()
+    monkeypatch.setattr(runner,"_load_latest_lab_bars",lambda:({"A":df},"fixture"))
+    runner._execute_job(run.id,"S01",4,{"ema_len":25,"stop_atr_mult":1.5},20000,0.5,5,config_hash,"variant")
+    mem_db.expire_all()
+    result=mem_db.query(LabResult).filter_by(run_id=run.id).one()
+    metrics=json.loads(result.metrics_json)
+    assert metrics["research_window"]=="variant" and json.loads(metrics["parameters_snapshot"])["ema_len"]==25
+    assert metrics["raw_signal_count"]==1 and metrics["data_fingerprint"]==runner._research_data_fingerprint({"A":df})
+    from app.api.routes_lab import _result_to_dict
+    shown=_result_to_dict(result,20000,mem_db.query(LabRun).filter_by(id=run.id).one())
+    assert shown["data_window"]=="variant" and shown["parameter_snapshot"]["ema_len"]==25 and shown["sample_diagnostics"]["raw_signal_count"]==1

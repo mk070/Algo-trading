@@ -117,6 +117,7 @@ def run_single_strategy_backtest(
     enriched_dict: Dict[str, pd.DataFrame] = {}
     rows_by_date: Dict[Any, Dict[str, int]] = {}
     calendar_dates = set()
+    diagnostic = dict(raw_signal_count=0, position_limit_rejections=0, already_held_rejections=0, queued_signals=0, zero_quantity_rejections=0, cost_cash_rejections=0, invalid_fill_rejections=0, fill_slot_rejections=0)
 
     # Normalize and order dated bars before any indicator or signal computation.
     # A DatetimeIndex is supported without losing its dates during reset_index.
@@ -203,25 +204,30 @@ def run_single_strategy_backtest(
                 continue
             pending_entries.pop(sym)
             if sym in open_positions or len(open_positions) >= max_positions or sym not in rows:
+                diagnostic["fill_slot_rejections"] += 1
                 continue
             bar = enriched_dict[sym].iloc[rows[sym]]
             op = positive_price(bar["open"])
             if op is None:
+                diagnostic["invalid_fill_rejections"] += 1
                 continue
             entry_price = op * (1 + SLIPPAGE_PCT)
             stop = entry_price - atr_mult * pending["atr"] if strategy_id != "S04" else None
             risk_per_share = entry_price - stop if stop is not None else entry_price * 0.02
             if risk_per_share <= 0 or not math.isfinite(risk_per_share) or (stop is not None and stop <= 0):
+                diagnostic["invalid_fill_rejections"] += 1
                 continue
             # The delivery buy fee is proportional; use the full outlay per
             # share. A zero-risk/affordability quantity always skips the entry.
             unit_outlay = entry_price + compute_zerodha_cost(entry_price, "BUY")
             qty = min(int(risk_amount / risk_per_share), int(capital * 0.20 / entry_price), int(max(cash, 0.0) / unit_outlay))
             if qty <= 0:
+                diagnostic["zero_quantity_rejections"] += 1
                 continue
             buy_cost = compute_zerodha_cost(entry_price * qty, "BUY")
             outlay = entry_price * qty + buy_cost
             if outlay > cash or compute_round_trip_cost(entry_price, entry_price, qty) / (risk_per_share * qty) > 0.25:
+                diagnostic["cost_cash_rejections"] += 1
                 continue
             cash -= outlay
             planned_idx = date_idx + holding_days
@@ -255,18 +261,22 @@ def run_single_strategy_backtest(
         # 4. At the close, queue eligible signals for their next available bar.
         # Reserve position slots, but do not inspect the future bar's price.
         for sym, i in sorted(rows.items()):
-            if len(open_positions) + len(pending_entries) >= max_positions:
-                break
-            if sym in open_positions or sym in pending_entries:
-                continue
             df, sig = enriched_dict[sym], signals_dict[sym]
             if i + 1 >= len(df) or pd.isna(sig.iloc[i]) or not bool(sig.iloc[i]):
+                continue
+            diagnostic["raw_signal_count"] += 1
+            if len(open_positions) + len(pending_entries) >= max_positions:
+                diagnostic["position_limit_rejections"] += 1
+                continue
+            if sym in open_positions or sym in pending_entries:
+                diagnostic["already_held_rejections"] += 1
                 continue
             curr = df.iloc[i]
             close = positive_price(curr["close"])
             if close is None:
                 continue
             atr = positive_price(curr.get("atr14")) or close * 0.02
+            diagnostic["queued_signals"] += 1
             pending_entries[sym] = {"entry_date": df.iloc[i + 1]["date"], "signal_date": today, "atr": atr}
 
         # Track the portfolio including open trades and estimated sell costs;
@@ -287,6 +297,7 @@ def run_single_strategy_backtest(
 
     all_trades.sort(key=lambda t: (t.exit_date, t.symbol, t.entry_date))
     summary = _compute_summary(all_trades, capital, equity_curve, all_dates[0] if all_dates else None, all_dates[-1] if all_dates else None)
+    summary.update(diagnostic)
     return all_trades, summary
 
 

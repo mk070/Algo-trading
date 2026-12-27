@@ -127,3 +127,36 @@ def test_latest_loader_rejects_stale_and_filters_stale_symbols(monkeypatch):
     assert list(bars) == ["fresh"] and source == "database_latest_verified_400_sessions"
     assert runner.research_window("latest:"+"a"*57) == "latest"
     assert runner.research_window("a"*64) == "frozen"
+
+
+def test_research_variant_accepts_only_effective_bounded_parameters(mem_db, monkeypatch):
+    from app.lab import runner
+    from app.lab.models_lab import LabStrategy
+    captured = []
+    monkeypatch.setattr(runner, "submit_backtest_job", lambda **kw: captured.append(kw) or "variant-run")
+    base = {"ema_fast":9,"ema_slow":21,"vol_multiplier":1.2,"stop_atr_mult":1.5,"trend_sma":200}
+    mem_db.add(LabStrategy(id="S10",name="EMA",enabled=True,parameters_json=json.dumps(base),config_hash="baseline",min_history_bars=230))
+    mem_db.flush()
+    client = TestClient(app)
+    registry = client.get("/api/lab/strategies").json()
+    specs = next(r for r in registry if r["id"]=="S10")["parameter_specs"]
+    assert {p["key"] for p in specs} == {"ema_fast","ema_slow","vol_multiplier","stop_atr_mult"}
+    payload={"strategy_id":"S10","holding_days":7,"data_window":"latest"}
+    for overrides in ({"trend_sma":100},{"ema_fast":True},{"ema_fast":9.5},{"ema_fast":99},{"ema_fast":10**1000},{"ema_fast":30},{"ema_fast":9},{}):
+        assert client.post("/api/lab/run",json={**payload,"parameter_overrides":overrides}).status_code==422
+    assert client.post("/api/lab/run",json={**payload,"data_window":"frozen","parameter_overrides":{"ema_fast":10}}).status_code==422
+    response=client.post("/api/lab/run",json={**payload,"parameter_overrides":{"ema_fast":10}})
+    assert response.status_code==200 and response.json()["data_window"]=="variant"
+    assert len(captured)==1 and captured[0]["data_window"]=="variant" and captured[0]["params"]=={**base,"ema_fast":10}
+    assert json.loads(mem_db.query(LabStrategy).filter_by(id="S10").one().parameters_json)==base
+    assert runner.research_window("variant:"+"a"*56)=="variant"
+
+
+def test_research_data_fingerprint_identifies_exact_input_not_only_symbol_count():
+    import pandas as pd
+    from app.lab.runner import _research_data_fingerprint
+    bars = pd.DataFrame({"date":["2026-12-24"],"open":[100.],"high":[101.],"low":[99.],"close":[100.5],"volume":[1000]})
+    original=_research_data_fingerprint({"AAA":bars})
+    assert original==_research_data_fingerprint({"AAA":bars.copy()})
+    assert original!=_research_data_fingerprint({"BBB":bars})
+    assert original!=_research_data_fingerprint({"AAA":bars.assign(close=100.6)})

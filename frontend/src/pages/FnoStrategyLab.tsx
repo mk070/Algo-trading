@@ -156,6 +156,7 @@ export function FnoStrategyLab() {
           </div>
           {blocked && <p className="text-xs text-amber-300">An unresolved virtual position or pending observation locks configuration changes.</p>}
           <div className="flex gap-2 flex-wrap items-center">
+            <button className={secondary + ' min-h-[44px]'} disabled={busy || loading || atLimit || !template} onClick={() => setDraft({name:(s.name + ' - research copy').slice(0,80),template:s.template,parameters:{...s.parameters}})}>Fine-tune copy</button>
             <button className={secondary} disabled={busy || loading || blocked || s.enabled || s.can_edit === false} onClick={() => setDraft({ id: s.strategy_id, name: s.name, template: s.template, parameters: { ...s.parameters } })}>Edit strategy</button>
             <button className={s.enabled ? secondary : primary} disabled={busy || loading || blocked || (s.enabled && s.can_pause === false)} onClick={() => void toggle(s)}>{s.enabled ? 'Pause strategy' : 'Activate strategy'}</button>
             <button className={secondary} disabled={busy} onClick={() => { setReplayId(s.strategy_id); setReplayRun(n => n + 1); replayRef.current?.scrollIntoView({ block: 'start' }); replayRef.current?.focus({ preventScroll: true }); }}>Select for replay</button>

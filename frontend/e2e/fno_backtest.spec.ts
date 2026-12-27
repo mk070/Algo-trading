@@ -20,6 +20,10 @@ test('F&O comparison is read-only and missing quotes never display zero profit',
   await expect(page.getByText('Option profitability not established',{exact:false})).toBeVisible();
   await page.getByRole('button',{name:'View trigger and sampled trade evidence'}).click();
   await expect(page.getByText('no entry quote',{exact:false})).toBeVisible();
+  await page.getByRole('tab',{name:'Swing strategies'}).click();
+  await page.getByRole('tab',{name:'F&O backtest'}).click();
+  await expect(page.getByText('TEST RULE')).toBeVisible();
+  await expect(page.getByText('Last verified comparison:',{exact:false})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBeTruthy();
 });
 

@@ -10,19 +10,27 @@ const money = (n?: number|null) => n == null ? '—' : new Intl.NumberFormat('en
 const percent = (n: number|null) => n == null ? '—' : n.toFixed(1)+'%';
 const ist = (s?: string) => s ? new Date(s).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'}) : '—';
 const label = (s:string) => s.replace(/_/g,' ').toLowerCase();
+// Within the mounted browser workspace only; never write credentials or quote data to disk.
+let lastVerified: {auth:string|null; days:number; result:Result; completedAt:string}|null = null;
+function currentComparison(){const auth=sessionStorage.getItem('algo_trading_api_token'); if(lastVerified?.auth!==auth) lastVerified=null;return lastVerified;}
 export function FnoBacktestPanel() {
-  const [days,setDays] = useState(14);
+  const [days,setDays] = useState(()=>currentComparison()?.days??14);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
-  const [result,setResult] = useState<Result|null>(null);
+  const [result,setResult] = useState<Result|null>(()=>currentComparison()?.result??null);
+  const [completedAt,setCompletedAt]=useState(()=>currentComparison()?.completedAt??'');
+  const [resultDays,setResultDays]=useState(()=>currentComparison()?.days??14);
   const [selected,setSelected] = useState<string|null>(null);
   const strategy = result?.strategies.find(s=>s.strategy_id===selected);
   const run=async()=>{
-    setBusy(true); setResult(null); setSelected(null); setError('');
+    setBusy(true); setSelected(null); setError('');
     try {
       const data=await fetchJson<Result>(API_BASE+'/fno/backtest?days='+days);
       if(!Array.isArray(data.strategies)||!Array.isArray(data.evaluated_sessions)) throw new Error('Invalid comparison response.');
-      setResult(data);
+      if(data.status!=='READY'||!data.strategies.length){setError(data.reason||'Comparison data unavailable.');return;}
+      const at=new Date().toISOString();
+      lastVerified={auth:sessionStorage.getItem('algo_trading_api_token'),days,result:data,completedAt:at};
+      setResult(data);setResultDays(days);setCompletedAt(at);
     } catch(e){setError(e instanceof Error?e.message:'Comparison unavailable.');}
     finally{setBusy(false);}
   };
@@ -34,7 +42,7 @@ export function FnoBacktestPanel() {
           <p className="mt-2 text-sm text-slate-400">Compare current rules and research candidates with real, completed NIFTY 15-minute candles. Same sessions, first qualifying signal per strategy each day, 30-minute forward outcome.</p>
         </div>
         <div className="flex flex-wrap items-end gap-2">
-          <label className="text-xs text-slate-400">Calendar window<select value={days} disabled={busy} onChange={e=>{setDays(Number(e.target.value));setResult(null);setSelected(null);setError('');}} className="block mt-1 rounded-lg border border-slate-700 bg-slate-950 p-2 text-white"><option value={5}>5 days</option><option value={10}>10 days</option><option value={14}>14 days</option><option value={20}>20 days</option></select></label>
+          <label className="text-xs text-slate-400">Calendar window<select value={days} disabled={busy} onChange={e=>{setDays(Number(e.target.value));setSelected(null);setError('');}} className="block mt-1 rounded-lg border border-slate-700 bg-slate-950 p-2 text-white"><option value={5}>5 days</option><option value={10}>10 days</option><option value={14}>14 days</option><option value={20}>20 days</option></select></label>
           <button onClick={()=>void run()} disabled={busy} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Play className="h-4 w-4"/>{busy?'Comparing…':'Run comparison'}</button>
         </div>
       </div>
@@ -45,6 +53,7 @@ export function FnoBacktestPanel() {
     {!result&&!busy&&!error&&<p className="rounded-xl border border-slate-800 p-6 text-center text-sm text-slate-400">Run a comparison to load historical evidence. No demo results.</p>}
     {busy&&<p role="status" className="text-sm text-slate-400">Checking verified sessions and quote evidence…</p>}
     {result&&<>
+      <p className="text-xs text-slate-400">Last verified comparison: {resultDays} calendar days · {completedAt?new Date(completedAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'}):'Unknown'} IST. {busy?'Refreshing; prior results retained.':error?'Refresh unavailable; prior results retained.':days!==resultDays?'Select Run comparison to update the requested window.':'Historical research, not live trading results.'}</p>
       <div role="status" className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
         <p className="text-sm font-medium text-white">{result.start_date} – {result.end_date} · {result.source}</p>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs text-slate-400">{[['Evaluated sessions',result.evaluated_sessions.length],['Partial / missing',result.missing_sessions.length],['Warm-up only',result.warmup_sessions.length],['Archived quote samples',result.archive_samples??'Unavailable']].map(([name,value])=><div key={name} className="rounded-lg bg-slate-950/80 p-3">{name}<strong className="block mt-1 text-lg text-white">{value}</strong></div>)}</div>

@@ -51,6 +51,7 @@ class RunRequest(BaseModel):
     risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
     max_positions: int = Field(default=5, ge=1, le=20)
     data_window: Literal["frozen", "latest"] = "frozen"
+    parameter_overrides: Optional[Dict[str, Any]] = None
 
 
 class RunAllRequest(BaseModel):
@@ -127,6 +128,7 @@ class PlanItemExecute(BaseModel):
 def list_strategies(db: Session = Depends(get_db)):
     """List all registered strategies from DB (synced from YAML)."""
     from app.lab.models_lab import LabStrategy
+    from app.lab.parameter_specs import parameter_specs
     strategies = db.query(LabStrategy).order_by(LabStrategy.id).all()
     if not strategies:
         # Auto-sync on first access
@@ -143,6 +145,7 @@ def list_strategies(db: Session = Depends(get_db)):
             "description": s.description,
             "enabled": s.enabled,
             "parameters": json.loads(s.parameters_json) if s.parameters_json else {},
+            "parameter_specs": parameter_specs(s.id, json.loads(s.parameters_json) if s.parameters_json else {}),
             "config_hash": s.config_hash,
             "min_history_bars": s.min_history_bars,
         }
@@ -189,6 +192,16 @@ def submit_run(req: RunRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=f"Strategy {req.strategy_id} is disabled.")
 
     params = json.loads(strat.parameters_json) if strat.parameters_json else {}
+    data_window = req.data_window
+    if req.parameter_overrides is not None:
+        if req.data_window != "latest":
+            raise HTTPException(status_code=422, detail="Research variants use latest verified data only")
+        from app.lab.parameter_specs import research_parameters
+        try:
+            params = research_parameters(req.strategy_id, params, req.parameter_overrides)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        data_window = "variant"
     run_id = submit_backtest_job(
         db=db,
         strategy_id=req.strategy_id,
@@ -197,9 +210,9 @@ def submit_run(req: RunRequest, db: Session = Depends(get_db)):
         capital=req.capital,
         risk_pct=req.risk_pct,
         max_positions=req.max_positions,
-        data_window=req.data_window,
+        data_window=data_window,
     )
-    return {"run_id": run_id, "status": "PENDING", "strategy_id": req.strategy_id, "holding_days": req.holding_days, "capital": VIRTUAL_CAPITAL_INR, "data_window": req.data_window}
+    return {"run_id": run_id, "status": "PENDING", "strategy_id": req.strategy_id, "holding_days": req.holding_days, "capital": VIRTUAL_CAPITAL_INR, "data_window": data_window}
 
 
 @router.post("/run-all")
@@ -265,6 +278,8 @@ def list_runs(
             "holding_days": r.holding_days,
             "capital": r.capital,
             "data_window": research_window(r.config_hash),
+            "risk_pct": r.risk_pct,
+            "max_positions": r.max_positions,
             "status": r.status,
             "progress_pct": r.progress_pct,
             "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
@@ -336,10 +351,30 @@ def get_strategy_results(strategy_id: str, db: Session = Depends(get_db)):
 def _result_to_dict(r, capital: Optional[float] = None, run=None) -> Dict:
     from app.lab.runner import research_window
     from app.lab.ranking import MIN_TRADES_FOR_RANKING
+    parameter_snapshot = None
+    diagnostic = None
+    data_fingerprint = None
+    try:
+        metrics = json.loads(r.metrics_json or "{}")
+        data_fingerprint = metrics.get("data_fingerprint")
+        if "raw_signal_count" in metrics:
+            diagnostic = {key: metrics.get(key, 0) for key in ("raw_signal_count", "position_limit_rejections", "already_held_rejections", "queued_signals", "zero_quantity_rejections", "cost_cash_rejections", "invalid_fill_rejections", "fill_slot_rejections")}
+    except (ValueError, TypeError, AttributeError):
+        pass
+    if research_window(r.config_hash) == "variant":
+        try:
+            parameter_snapshot = json.loads(json.loads(r.metrics_json or "{}").get("parameters_snapshot", "null"))
+        except (ValueError, TypeError, AttributeError):
+            pass
     return {
         "sample_min_trades": MIN_TRADES_FOR_RANKING,
         "sample_shortfall": max(0, MIN_TRADES_FOR_RANKING - (r.total_trades or 0)),
         "data_window": research_window(r.config_hash),
+        "parameter_snapshot": parameter_snapshot,
+        "sample_diagnostics": diagnostic,
+        "data_fingerprint": data_fingerprint,
+        "risk_pct": run.risk_pct if run is not None else None,
+        "max_positions": run.max_positions if run is not None else None,
         "id": r.id,
         "run_id": r.run_id,
         "capital": capital,
