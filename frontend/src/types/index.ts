@@ -176,6 +176,8 @@ export interface RegimeResult {
 export interface TradePlan {
   market: string;
   session_date: string;
+  latest_completed_session?: string;
+  scan_freshness?: 'HISTORICAL' | 'RECENT_SCAN' | 'PENDING';
   regime: RegimeResult;
   signals: Signal[];
   shadow_signals: Signal[];

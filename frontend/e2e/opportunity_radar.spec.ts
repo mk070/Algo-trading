@@ -5,10 +5,12 @@ test('blocked patterns are not counted as ready; risk pass cannot override marke
  const titan={...base,id:1,symbol:'TITAN',blocked_reason:{stage:'Position Sizer',check:'Calculated Whole Share Quantity',value:'0 shares',threshold:'>= 1 share',note:'Position value: 0.00'}};
  const ashok={...base,id:2,symbol:'ASHOKLEY',blocked_reason:{stage:'Scanner',check:'Market Regime',value:'WEAK',threshold:'BULLISH or CAUTION',note:'Regime blocks entry'},decision_stages:[{stage_name:'Risk Validator',status:'PASS',checks:[],rejection_reasons:[]}]};
  const monitor={...base,id:3,symbol:'TCS',state:'NO_SETUP',setup:'MONITORING',blocked_reason:null};
+ let historical=false;
+ const oldReady={...base,id:4,symbol:'OLDSETUP',state:'VALID_SETUP',qty:5,blocked_reason:null};
  const regime={market:'IN',status:'WEAK',index_symbol:'NIFTY',last_close:25000,sma50:25000,sma200:26000,allows_entries:false,detail:'Test'};
  await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
  await page.route(url=>url.pathname.startsWith('/api/'),r=>{const path=new URL(r.request().url()).pathname;
-  if(path==='/api/plan')return r.fulfill({json:{market:'IN',regime,session_date:'2026-12-24',signals:[],shadow_signals:[],candidate_opportunities:[titan,ashok,monitor],pre_breakout_watchlist:[],data_warnings:[],universe_size:3,passed_filters:3}});
+  if(path==='/api/plan')return r.fulfill({json:{market:'IN',regime,session_date:historical?'2026-11-06':'2026-12-24',latest_completed_session:'2026-12-24',scan_freshness:historical?'HISTORICAL':'RECENT_SCAN',signals:historical?[oldReady]:[],shadow_signals:[],candidate_opportunities:historical?[oldReady]:[titan,ashok,monitor],pre_breakout_watchlist:[],data_warnings:[],universe_size:3,passed_filters:3}});
   if(path==='/api/regime')return r.fulfill({json:regime});
   if(path.includes('/bars/'))return r.fulfill({json:{symbol:'TITAN',market:'IN',provider:'upstox',feed_status:'STALE',bars:[],history:{has_more:false,status:'DATA_UNAVAILABLE'}}});
   if(path==='/api/stream')return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
@@ -34,4 +36,9 @@ test('blocked patterns are not counted as ready; risk pass cannot override marke
  await radar.getByRole('button',{name:'Ready (0)'}).click();
  await expect(radar.getByText('No stocks match this filter.')).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+ historical=true; await page.reload();
+ await expect(page.getByRole('alert').filter({hasText:'Historical scan only.'})).toBeVisible();
+ await expect(radar.getByRole('button',{name:'Ready (0)'})).toBeVisible();
+ await expect(radar.getByTestId('radar-OLDSETUP')).toContainText('Historical observation');
+ await expect(radar.getByText('Planned trigger',{exact:false})).toHaveCount(0);
 });

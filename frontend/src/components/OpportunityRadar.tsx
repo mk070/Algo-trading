@@ -9,11 +9,12 @@ const labels: Record<Decision,string> = {READY:'Ready for review',WATCH:'Watch /
 const tones: Record<Decision,string> = {READY:'border-emerald-800 bg-emerald-950/50 text-emerald-300',WATCH:'border-amber-800 bg-amber-950/40 text-amber-300',BLOCKED:'border-rose-800 bg-rose-950/50 text-rose-300',HELD:'border-blue-800 bg-blue-950/50 text-blue-300',MONITOR:'border-slate-700 text-slate-400'};
 const watched = new Set(['APPROACHING','PRE_BREAKOUT_WATCHLIST','WATCHLIST','TRIGGERED_PROVISIONAL','BROKE_OUT_TODAY']);
 const notEntry = new Set(['INVALIDATED','EXTENDED','EXPIRED','SKIPPED']);
-function decision(c: Signal): Decision {
+function decision(c: Signal, historical=false): Decision {
   if(c.state==='ALREADY_HELD')return 'HELD';
   if(c.state==='BLOCKED'||notEntry.has(c.state))return 'BLOCKED';
   if(c.state==='VALID_SETUP'||c.state==='TRIGGERED_CONFIRMED') {
     if(c.blocked_reason||c.decision_stages?.some(s=>s.status==='BLOCK'||s.status==='BLOCKED'))return 'BLOCKED';
+    if(historical)return 'WATCH';
     return validPlannedSetup(c) && Number.isInteger(c.qty) && c.qty>0 ? 'READY':'WATCH';
   }
   return watched.has(c.state)?'WATCH':'MONITOR';
@@ -40,8 +41,8 @@ function reason(c:Signal,d:Decision):string {
   if(d==='WATCH')return 'Wait for a confirmed setup and valid entry plan.';
   return 'No actionable setup in the recorded scan.';
 }
-function matches(c:Signal,f:RadarFilter):boolean {
-  const d=decision(c);
+function matches(c:Signal,f:RadarFilter,historical=false):boolean {
+  const d=decision(c,historical);
   switch(f){
     case 'SETUPS':return d==='READY';
     case 'PATTERNS':return !!c.setup&&c.setup!=='MONITORING';
@@ -57,12 +58,12 @@ function matches(c:Signal,f:RadarFilter):boolean {
     default:return true;
   }
 }
-export function OpportunityRadar({items,filter,onFilterChange,session,market,onChart}:{items:Signal[];filter:RadarFilter;onFilterChange:(f:RadarFilter)=>void;session?:string;market:'IN'|'US';onChart:(s:Signal)=>void}){
+export function OpportunityRadar({items,filter,onFilterChange,session,historical=false,market,onChart}:{items:Signal[];filter:RadarFilter;onFilterChange:(f:RadarFilter)=>void;session?:string;historical?:boolean;market:'IN'|'US';onChart:(s:Signal)=>void}){
   const [limit,setLimit]=useState(20);
   const tabs:[RadarFilter,string][]=[['SETUPS','Ready'],['APPROACHING','Watching'],['BLOCKED','Blocked'],['HELD','Held'],['ALL','All']];
-  const counts=Object.fromEntries(tabs.map(([key])=>[key,items.filter(c=>matches(c,key)).length]));
+  const counts=Object.fromEntries(tabs.map(([key])=>[key,items.filter(c=>matches(c,key,historical)).length]));
   const order:Record<Decision,number>={READY:0,WATCH:1,BLOCKED:2,HELD:3,MONITOR:4};
-  const visible=items.filter(c=>matches(c,filter)).sort((a,b)=>order[decision(a)]-order[decision(b)]);
+  const visible=items.filter(c=>matches(c,filter,historical)).sort((a,b)=>order[decision(a,historical)]-order[decision(b,historical)]);
   const currency=market==='IN'?'₹':'$';
   return <section aria-label="Candidate Opportunity Radar" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900 overflow-hidden">
     <header className="p-4 border-b border-slate-800 space-y-3">
@@ -71,13 +72,13 @@ export function OpportunityRadar({items,filter,onFilterChange,session,market,onC
       <div aria-label="Radar filters" className="flex flex-wrap gap-1.5 text-xs">{tabs.map(([key,label])=><button key={key} type="button" aria-pressed={filter===key} onClick={()=>{setLimit(20);onFilterChange(key)}} className={`min-h-[40px] rounded-lg px-3 font-semibold ${filter===key?'bg-indigo-600 text-white':'bg-slate-950 text-slate-300 border border-slate-800'}`}>{label} ({counts[key]})</button>)}</div>
       {!tabs.some(([key])=>filter===key)&&<div className="text-xs text-slate-400">Diagnostic filter: {filter.toLowerCase().replace(/_/g,' ')}. A passed stage does not override a blocked decision. <button className="text-indigo-300" onClick={()=>onFilterChange('ALL')}>Clear filter</button></div>}
     </header>
-    <div className="divide-y divide-slate-800">{visible.slice(0,limit).map(c=>{const d=decision(c),b=c.blocked_reason;
+    <div className="divide-y divide-slate-800">{visible.slice(0,limit).map(c=>{const d=decision(c,historical),b=c.blocked_reason;
       const risk=c.decision_stages?.find(s=>s.stage_name==='Risk Validator')?.status;
       return <article key={c.id||c.symbol} data-testid={`radar-${c.symbol}`} className="p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-[minmax(100px,1fr)_minmax(145px,1fr)_minmax(230px,2fr)_auto] gap-3 md:items-start">
           <div className="min-w-0"><h4 className="font-semibold text-white text-sm break-words">{c.symbol}</h4><div className="text-xs text-slate-400 mt-1">{pattern(c)}</div>{typeof c.rs_rank==='number'&&Number.isFinite(c.rs_rank)&&<div className="text-xs text-slate-400 mt-1">Relative strength: {(c.rs_rank*100).toFixed(0)}%</div>}</div>
           <div><span className={`inline-block rounded-md border px-2 py-1 text-xs font-semibold ${tones[d]}`}>{labels[d]}</span>{d==='BLOCKED'&&risk==='PASS'&&<p className="text-xs text-slate-400 mt-1">Risk check passed; another required check failed.</p>}</div>
-          <div className="min-w-0 text-xs leading-relaxed text-slate-300"><p>{reason(c,d)}</p>{d==='BLOCKED'&&b&&<p className="mt-1 text-slate-400 break-words">{b.check}: {b.value} · Required: {b.threshold}{b.note?` · ${b.note}`:''}</p>}{d==='READY'&&<p className="mt-1 text-slate-300">Planned trigger {currency}{c.trigger.toFixed(2)} · stop {currency}{c.stop.toFixed(2)} · {c.qty} shares</p>}</div>
+          <div className="min-w-0 text-xs leading-relaxed text-slate-300"><p>{historical&&d==='WATCH'?'Historical observation - wait for a fresh scan.':reason(c,d)}</p>{d==='BLOCKED'&&b&&<p className="mt-1 text-slate-400 break-words">{b.check}: {b.value} · Required: {b.threshold}{b.note?` · ${b.note}`:''}</p>}{d==='READY'&&<p className="mt-1 text-slate-300">Planned trigger {currency}{c.trigger.toFixed(2)} · stop {currency}{c.stop.toFixed(2)} · {c.qty} shares</p>}</div>
           <button onClick={()=>onChart(c)} aria-label={`Open ${c.symbol} setup chart`} className="min-h-[44px] self-start inline-flex items-center justify-center gap-2 rounded-lg bg-slate-800 px-3 text-sm text-slate-200 hover:bg-slate-700"><LineChart className="h-4 w-4"/>Chart</button>
         </div>
         {(c.decision_stages?.length||c.reasons?.length)&&<details className="text-xs text-slate-400"><summary className="cursor-pointer flex w-fit items-center gap-1 text-indigo-300"><ChevronDown className="h-3.5 w-3.5"/>View checks and evidence</summary><div className="space-y-2 mt-2 rounded-lg bg-slate-950/70 p-3">{c.decision_stages?.map(stage=><div key={stage.stage_name} className="break-words"><strong>{stage.stage_name}: {stage.status}</strong>{stage.rejection_reasons?.map((message,i)=><p className="text-slate-400" key={i}>{message}</p>)}</div>)}{c.reasons?.map((message,i)=><p key={i}>{message}</p>)}{c.setup==='PULLBACK'||c.setup==='VCP'?<p className="text-amber-300">Research pattern; no validated profitable edge established.</p>:null}{c.sources?.length?<p>Source: {c.sources.join(', ')}</p>:null}</div></details>}

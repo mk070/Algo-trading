@@ -196,7 +196,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
     }
   };
 
-  const actionableSignals = (plan?.signals || []).filter(
+  const historicalScan = plan?.scan_freshness === 'HISTORICAL';
+  const actionableSignals = (historicalScan ? [] : plan?.signals || []).filter(
     (s) => s.state !== 'NO_SETUP' && s.state !== 'BLOCKED' && (s.trigger || 0) > 0 && s.setup !== 'MONITORING'
   );
   const candidates = plan?.candidate_opportunities || [];
@@ -284,6 +285,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         </div>
       </div>
 
+      {historicalScan && <div role="alert" className="rounded-xl border border-amber-800 bg-amber-950/40 p-4 text-sm text-amber-200"><strong>Historical scan only.</strong> Recorded {plan?.session_date}; latest completed session {plan?.latest_completed_session ?? 'unknown'}. These are not current entry signals. Refresh the scan when data is available.</div>}
       {scanError && <div role="alert" className="rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-xs text-amber-300">{scanError}</div>}
       {/* Warnings Banner if any */}
       {plan?.data_warnings && plan.data_warnings.length > 0 && (
@@ -467,7 +469,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         )}
       </div>
 
-      {plan?.pre_breakout_watchlist && plan.pre_breakout_watchlist.length > 0 && (
+      {!historicalScan && plan?.pre_breakout_watchlist && plan.pre_breakout_watchlist.length > 0 && (
         <section className="overflow-hidden rounded-xl border border-amber-800/70 bg-slate-900">
           <div className="border-b border-slate-800 p-4"><h3 className="text-sm font-bold text-amber-200">Pre-breakout watchlist ({plan.pre_breakout_watchlist.length})</h3><p className="mt-1 text-xs text-slate-400">Valid VCP base below its pivot. Trigger, stop and planned quantity are shown for review before a breakout.</p></div>
           <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="bg-slate-950 text-slate-400"><tr><th className="p-3">Symbol</th><th className="p-3">State</th><th className="p-3">Trigger</th><th className="p-3">Stop</th><th className="p-3">Qty</th><th className="p-3">Reason</th><th className="p-3">Chart</th></tr></thead><tbody className="divide-y divide-slate-800">{plan.pre_breakout_watchlist.map((item) => <tr key={item.id || item.symbol}><td className="p-3 font-semibold text-slate-100">{item.symbol}</td><td className="p-3 text-amber-300">PRE-BREAKOUT</td><td className="p-3 font-mono">{currentMarket === 'IN' ? '₹' : '$'}{item.trigger.toFixed(2)}</td><td className="p-3 font-mono text-rose-300">{currentMarket === 'IN' ? '₹' : '$'}{item.stop.toFixed(2)}</td><td className="p-3 font-mono">{item.qty || '—'}</td><td className="p-3 text-slate-400">{item.reasons?.[0] || 'Contraction and volume dry-up checks passed'}</td><td className="p-3"><button aria-label={`Open ${item.symbol} pre-breakout chart`} className="min-h-[44px] px-3 rounded bg-slate-800 text-indigo-200" onClick={()=>handleOpenChart(item.symbol,item)}>Chart</button></td></tr>)}</tbody></table></div>
@@ -475,10 +477,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       )}
 
       {/* Decisions and patterns are separate; no blocked candidate is promoted. */}
-      {!!plan?.candidate_opportunities?.length && <OpportunityRadar items={plan.candidate_opportunities} filter={oppFilter} onFilterChange={setOppFilter} session={plan.session_date} market={currentMarket} onChart={c=>handleOpenChart(c.symbol,c)} />}
+      {!!plan?.candidate_opportunities?.length && <OpportunityRadar items={plan.candidate_opportunities} filter={oppFilter} onFilterChange={setOppFilter} session={plan.session_date} historical={historicalScan} market={currentMarket} onChart={c=>handleOpenChart(c.symbol,historicalScan?undefined:c)} />}
 
       {/* Experimental / Shadow Mode Setups (Setup P) */}
-      {plan?.shadow_signals && plan.shadow_signals.length > 0 && (
+      {!historicalScan && plan?.shadow_signals && plan.shadow_signals.length > 0 && (
         <div className="pt-4 border-t border-slate-800">
           <div className="mb-3">
             <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2">

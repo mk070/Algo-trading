@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal, get_db
 from app.engine.ai_research_assistant import ai_research_assistant
 from app.engine.planner import TradePlan, planner, compute_factor_score_breakdown
+from app.engine.calendars import get_last_completed_trading_session
 from app.engine.fundamentals_engine import fundamentals_engine
 from app.engine.newsfilter import news_engine
 from app.engine.value_radar import value_radar_engine
@@ -143,6 +144,7 @@ def get_trade_plan(
 
     def compute():
         current_tag_ctx.set("query:trade_plan")
+        latest_completed = get_last_completed_trading_session(market)
         # Look for existing scan in DB
         scan_row = (
             db.query(Scan)
@@ -166,6 +168,8 @@ def get_trade_plan(
             return {
                 "market": market,
                 "session_date": target_date.isoformat(),
+                "latest_completed_session": latest_completed.isoformat(),
+                "scan_freshness": "PENDING",
                 "regime": {
                     "market": market,
                     "status": "UNKNOWN",
@@ -398,6 +402,8 @@ def get_trade_plan(
         return {
             "market": market,
             "session_date": scan_row.session_date.isoformat(),
+            "latest_completed_session": latest_completed.isoformat(),
+            "scan_freshness": "HISTORICAL" if scan_row.session_date < latest_completed else "RECENT_SCAN",
             "regime": regime_detail,
             "signals": sig_dicts,
             "shadow_signals": shadow_dicts,

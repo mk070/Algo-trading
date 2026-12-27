@@ -654,3 +654,20 @@ def test_dossier_no_fabrication_when_no_setup(isolated_db_session):
     assert any("CAUTION" in risk for risk in ai["key_risks"])
     assert any("No active hard stop" in risk for risk in ai["key_risks"])
 
+
+
+def test_trade_plan_labels_old_scan_as_historical(isolated_db_session, monkeypatch):
+    from app.api import routes_plan
+    old = datetime.date(2026, 11, 6)
+    latest = datetime.date(2026, 12, 24)
+    monkeypatch.setattr(routes_plan, "get_last_completed_trading_session", lambda market: latest)
+    routes_plan.shared_cache.invalidate_prefix("plan:IN")
+    isolated_db_session.add(Scan(market="IN", session_date=old, regime="WEAK", universe_size=73, passed_filters=70))
+    isolated_db_session.commit()
+    response = client.get("/api/plan?market=IN&date=2026-11-06")
+    assert response.status_code == 200, response.text
+    data=response.json()
+    assert data["session_date"] == old.isoformat()
+    assert data["latest_completed_session"] == latest.isoformat()
+    assert data["scan_freshness"] == "HISTORICAL"
+    routes_plan.shared_cache.invalidate_prefix("plan:IN")
