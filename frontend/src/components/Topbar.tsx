@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Menu,
+  LockKeyhole,
   Plus,
   RefreshCw,
   Search,
@@ -37,6 +38,7 @@ interface TopbarProps {
   activeTabId: string;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onLockWorkspace?: () => void;
 }
 
 export const Topbar: React.FC<TopbarProps> = ({
@@ -54,6 +56,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   activeTabId,
   onSelectTab,
   onCloseTab,
+  onLockWorkspace,
 }) => {
   const tabsRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -161,6 +164,8 @@ export const Topbar: React.FC<TopbarProps> = ({
             <Bell className="w-4 h-4 text-amber-400" />
           </button>
         )}
+
+        {onLockWorkspace && <button type="button" onClick={onLockWorkspace} title="Lock workspace" aria-label="Lock workspace" className="min-w-[44px] min-h-[44px] p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"><LockKeyhole className="w-4 h-4 mx-auto"/></button>}
 
         {/* Manual Refresh */}
         {onRefresh && (

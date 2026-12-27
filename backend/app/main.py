@@ -58,7 +58,7 @@ def verify_token(
         "/api/ping",
         "/api/health/db",
     }
-    if path in public_paths or path.endswith(("/health", "/healthz", "/ping")):
+    if path in public_paths:
         return True
 
     if settings.is_production:

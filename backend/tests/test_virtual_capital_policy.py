@@ -51,8 +51,11 @@ def test_default_and_single_or_batch_jobs_each_use_exact_fixed_capital(mem_db, m
     batch = client.post("/api/lab/run-all", json={"strategy_ids": ["S01", "S02"], "holding_days": [4, 7]})
     assert batch.status_code == 200 and batch.json()["count"] == 4
     assert all(r.capital == 20000 for r in mem_db.query(LabRun).all())
-    assert jobs.qsize() == 5
-    assert all(jobs.get_nowait()["capital"] == 20000 for _ in range(5))
+    # Single S01/7 is also in the batch. Identical pending jobs are reused,
+    # but every unique requested strategy/horizon still has exactly 20k.
+    assert jobs.qsize() == 4
+    assert next(item["run_id"] for item in batch.json()["submitted"] if item["strategy_id"] == "S01" and item["holding_days"] == 7) == single.json()["run_id"]
+    assert all(jobs.get_nowait()["capital"] == 20000 for _ in range(4))
     with pytest.raises(ValueError, match="20,000"):
         runner.submit_backtest_job(mem_db, "S01", 7, {}, capital=17500)
 

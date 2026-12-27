@@ -36,6 +36,7 @@ def research_window(config_hash: str) -> str:
 _job_queue: queue.Queue = queue.Queue()
 _worker_thread: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
+_submission_lock = threading.Lock()
 _current_running_job_id: Optional[str] = None
 
 
@@ -344,31 +345,53 @@ def submit_backtest_job(
     if data_window in {"latest", "variant"}:
         prefix = VARIANT_HASH_PREFIX if data_window == "variant" else LATEST_HASH_PREFIX
         config_hash = prefix + config_hash[:64-len(prefix)]
-    run_id = str(uuid.uuid4())
+    # Serialize the duplicate check through commit. PostgreSQL also uses a
+    # transaction-scoped lock across API processes; no queue/schema mutation is
+    # needed for an identical currently pending/running request.
+    from sqlalchemy import text
+    duplicate_key = json.dumps([strategy_id, holding_days, config_hash, capital, risk_pct, max_positions], separators=(",", ":"))
+    with _submission_lock:
+        if db.get_bind().dialect.name == "postgresql":
+            lock_id = int.from_bytes(hashlib.sha256(duplicate_key.encode()).digest()[:8], "big", signed=True)
+            db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
+        existing = (db.query(LabRun).filter(
+            LabRun.strategy_id == strategy_id,
+            LabRun.holding_days == holding_days,
+            LabRun.config_hash == config_hash,
+            LabRun.capital == capital,
+            LabRun.risk_pct == risk_pct,
+            LabRun.max_positions == max_positions,
+            LabRun.status.in_(["PENDING", "RUNNING"]),
+        ).order_by(LabRun.submitted_at.desc()).first())
+        if existing is not None:
+            run_id = existing.id
+            db.commit()
+            return run_id
+        run_id = str(uuid.uuid4())
 
-    run = LabRun(
-        id=run_id,
-        strategy_id=strategy_id,
-        holding_days=holding_days,
-        capital=capital,
-        risk_pct=risk_pct,
-        max_positions=max_positions,
-        config_hash=config_hash,
-        status="PENDING",
-    )
-    db.add(run)
-    db.commit()
+        run = LabRun(
+            id=run_id,
+            strategy_id=strategy_id,
+            holding_days=holding_days,
+            capital=capital,
+            risk_pct=risk_pct,
+            max_positions=max_positions,
+            config_hash=config_hash,
+            status="PENDING",
+        )
+        db.add(run)
+        db.commit()
 
-    _ensure_worker_started()
-    _job_queue.put({
-        "run_id": run_id,
-        "strategy_id": strategy_id,
-        "holding_days": holding_days,
-        "params": params,
-        "capital": capital,
-        "risk_pct": risk_pct,
-        "max_positions": max_positions,
-        "config_hash": config_hash,
-        "data_window": data_window,
-    })
+        _ensure_worker_started()
+        _job_queue.put({
+            "run_id": run_id,
+            "strategy_id": strategy_id,
+            "holding_days": holding_days,
+            "params": params,
+            "capital": capital,
+            "risk_pct": risk_pct,
+            "max_positions": max_positions,
+            "config_hash": config_hash,
+            "data_window": data_window,
+        })
     return run_id

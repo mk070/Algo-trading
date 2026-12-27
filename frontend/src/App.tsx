@@ -1,32 +1,46 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Topbar, WorkspaceTab } from './components/Topbar';
-import { QuickSearchModal } from './components/QuickSearchModal';
-import { CustomAlertsModal } from './components/CustomAlertsModal';
-import { ChartModal } from './components/ChartModal';
 import { ALL_NAV_ITEMS, matchesNavItem, workspaceTabId } from './components/navItems';
-import { BacktestsPage } from './pages/BacktestsPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { JournalPage } from './pages/JournalPage';
-import { NewsPage } from './pages/NewsPage';
-import { PositionsPage } from './pages/PositionsPage';
-import { PaperTradingPage } from './pages/PaperTradingPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { StrategyLabPage } from './pages/StrategyLabPage';
-import { FnoSignalsPage } from './pages/FnoSignalsPage';
-import { SystemHealthPage } from './pages/SystemHealthPage';
-import { WatchlistPage } from './pages/WatchlistPage';
-import { HeatmapPage } from './pages/HeatmapPage';
 import { API_BASE, apiClient, apiFetch, isLoopbackHost } from './api/client';
 import { RegimeResult } from './types';
 import { isTabVisible, isMarketOpenClient } from './utils/polling';
 
+const QuickSearchModal = lazy(() => import('./components/QuickSearchModal').then(module => ({ default: module.QuickSearchModal })));
+const CustomAlertsModal = lazy(() => import('./components/CustomAlertsModal').then(module => ({ default: module.CustomAlertsModal })));
+const ChartModal = lazy(() => import('./components/ChartModal').then(module => ({ default: module.ChartModal })));
+const BacktestsPage = lazy(() => import('./pages/BacktestsPage').then(module => ({ default: module.BacktestsPage })));
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then(module => ({ default: module.DashboardPage })));
+const JournalPage = lazy(() => import('./pages/JournalPage').then(module => ({ default: module.JournalPage })));
+const NewsPage = lazy(() => import('./pages/NewsPage').then(module => ({ default: module.NewsPage })));
+const PositionsPage = lazy(() => import('./pages/PositionsPage').then(module => ({ default: module.PositionsPage })));
+const PaperTradingPage = lazy(() => import('./pages/PaperTradingPage').then(module => ({ default: module.PaperTradingPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(module => ({ default: module.SettingsPage })));
+const StrategyLabPage = lazy(() => import('./pages/StrategyLabPage').then(module => ({ default: module.StrategyLabPage })));
+const FnoSignalsPage = lazy(() => import('./pages/FnoSignalsPage').then(module => ({ default: module.FnoSignalsPage })));
+const SystemHealthPage = lazy(() => import('./pages/SystemHealthPage').then(module => ({ default: module.SystemHealthPage })));
+const WatchlistPage = lazy(() => import('./pages/WatchlistPage').then(module => ({ default: module.WatchlistPage })));
+const HeatmapPage = lazy(() => import('./pages/HeatmapPage').then(module => ({ default: module.HeatmapPage })));
+
+function WorkspaceLoading() {
+  return <div role="status" aria-live="polite" className="rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">Loading workspace…</div>;
+}
+
+class WorkspaceErrorBoundary extends React.Component<React.PropsWithChildren, {failed: boolean}> {
+  state = {failed: false};
+  static getDerivedStateFromError() { return {failed: true}; }
+  render() {
+    if (this.state.failed) return <div role="alert" className="rounded-lg border border-red-900 bg-slate-900 p-4 text-sm text-slate-200"><p>Unable to load this workspace.</p><button type="button" onClick={() => window.location.reload()} className="mt-3 min-h-[44px] rounded-lg bg-indigo-600 px-3 text-white">Reload workspace</button></div>;
+    return this.props.children;
+  }
+}
+
 export const AppContent: React.FC = () => {
   const [apiToken, setApiToken] = useState(() => sessionStorage.getItem('algo_trading_api_token') || '');
   const [tokenDraft, setTokenDraft] = useState('');
-  const [authRequired, setAuthRequired] = useState(import.meta.env.PROD && !isLoopbackHost(window.location.hostname));
+  const [authRequired, setAuthRequired] = useState(() => sessionStorage.getItem('algo_trading_workspace_locked') === '1' || (import.meta.env.PROD && !isLoopbackHost(window.location.hostname)));
   const [authError, setAuthError] = useState(false);
   useEffect(() => {
     const onAuthRequired = () => { setAuthRequired(true); setApiToken(''); setAuthError(true); };
@@ -38,9 +52,26 @@ export const AppContent: React.FC = () => {
     const token = tokenDraft.trim();
     if (!token) return;
     sessionStorage.setItem('algo_trading_api_token', token);
+    sessionStorage.removeItem('algo_trading_workspace_locked');
     setApiToken(token);
     setTokenDraft('');
     setAuthError(false);
+  };
+
+  const lockWorkspace = () => {
+    // Removing the bearer first invalidates any late 401 or completed request.
+    // Reload clears module-level research caches as well as mounted state and
+    // in-flight requests, including those from a previously closed route.
+    sessionStorage.removeItem('algo_trading_api_token');
+    sessionStorage.setItem('algo_trading_workspace_locked', '1');
+    window.dispatchEvent(new Event('algo_auth_required'));
+    setTokenDraft('');
+    setApiToken('');
+    setAuthError(false);
+    setAuthRequired(true);
+    // Drop private navigation-state drafts; keep the route and deep-link query.
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    window.location.reload();
   };
 
   // Do not mount protected page loaders or the stream behind the login form.
@@ -58,10 +89,10 @@ export const AppContent: React.FC = () => {
       </form>
     </div>
   );
-  return <Workspace key={apiToken || 'anonymous'} />;
+  return <Workspace key={apiToken || 'anonymous'} onLockWorkspace={lockWorkspace} />;
 };
 
-const Workspace: React.FC = () => {
+const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) => {
   const [currentMarket, setCurrentMarket] = useState<'IN' | 'US'>(() => {
     try {
       const saved = localStorage.getItem('algo_trading_market');
@@ -301,10 +332,11 @@ const Workspace: React.FC = () => {
           activeTabId={activeTabId}
           onSelectTab={handleSelectTab}
           onCloseTab={handleCloseTab}
+          onLockWorkspace={onLockWorkspace}
         />
 
         {/* Quick Search Modal (Ctrl/Cmd+K) */}
-        <QuickSearchModal
+        {isSearchOpen && <WorkspaceErrorBoundary><Suspense fallback={<WorkspaceLoading />}><QuickSearchModal
           isOpen={isSearchOpen}
           onClose={() => setIsSearchOpen(false)}
           currentMarket={currentMarket}
@@ -312,22 +344,22 @@ const Workspace: React.FC = () => {
           onOpenChart={handleOpenChartTab}
           onAddToWatchlist={handleAddToWatchlist}
           onViewNews={(sym) => navigate(`/news?symbol=${encodeURIComponent(sym)}`)}
-        />
+        /></Suspense></WorkspaceErrorBoundary>}
 
         {/* Interactive Candlestick Chart Modal */}
-        <ChartModal
+        {globalChartSymbol && <WorkspaceErrorBoundary><Suspense fallback={<WorkspaceLoading />}><ChartModal
           isOpen={Boolean(globalChartSymbol)}
           onClose={closeGlobalChart}
           symbol={globalChartSymbol}
           market={currentMarket}
-        />
+        /></Suspense></WorkspaceErrorBoundary>}
 
         {/* Custom Price Alerts Modal */}
-        <CustomAlertsModal
+        {isCustomAlertsOpen && <WorkspaceErrorBoundary><Suspense fallback={<WorkspaceLoading />}><CustomAlertsModal
           isOpen={isCustomAlertsOpen}
           onClose={() => setIsCustomAlertsOpen(false)}
           currentMarket={currentMarket}
-        />
+        /></Suspense></WorkspaceErrorBoundary>}
 
         {/* Live SSE Alert Toast Banner (Anti-Slop SVG, Zero Emojis) */}
         {liveAlertToast && (
@@ -353,7 +385,7 @@ const Workspace: React.FC = () => {
         {["/strategy-lab", "/paper-trading", "/fno-signals"].includes(location.pathname) && <div className="px-3 sm:px-4 lg:px-6 pt-3 text-xs text-slate-400"><span className="rounded-md bg-indigo-950/50 border border-indigo-900 px-2 py-1 text-indigo-200">India-only paper workspace</span></div>}
         {/* Primary Page Content Canvas */}
         <main id="workspace-content" tabIndex={-1} className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 lg:p-6 min-w-0">
-          <Routes>
+          <WorkspaceErrorBoundary key={location.pathname}><Suspense fallback={<WorkspaceLoading />}><Routes>
             <Route path="/" element={<DashboardPage key={currentMarket} currentMarket={currentMarket} onMarketChange={handleMarketChange} />} />
             <Route path="/watchlist" element={<WatchlistPage currentMarket={currentMarket} />} />
             <Route path="/heatmap" element={<HeatmapPage currentMarket={currentMarket} onMarketChange={handleMarketChange} />} />
@@ -366,7 +398,7 @@ const Workspace: React.FC = () => {
             <Route path="/news" element={<NewsPage currentMarket={currentMarket} />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/system" element={<SystemHealthPage />} />
-          </Routes>
+          </Routes></Suspense></WorkspaceErrorBoundary>
         </main>
 
         {/* Persistent Institutional Risk Disclaimer Footer */}

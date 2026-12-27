@@ -185,41 +185,106 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
   const [runningAll, setRunningAll] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
 
+  const [searchParams] = useSearchParams();
+  const selectedVariantId = searchParams.get('variant');
+  const [variantIssue, setVariantIssue] = useState<string | null>(null);
+  const isActive = (r: LabRun) => r.status === 'PENDING' || r.status === 'RUNNING';
+
+  // Status is the only recurring request. Registry metadata and summary metrics
+  // are fetched on mount, explicit sync, or the transition to a finished batch.
+  // The selected draft can be older than the ordinary latest-100 run list.
+  const readRuns = useCallback(async () => {
+    const recent = await fetchJson<LabRun[]>(`${API_BASE}/lab/runs?limit=100`);
+    const owned = recent.filter(r => r.capital === DEFAULT_CAPITAL);
+    setVariantIssue(null);
+    if (selectedVariantId && !owned.some(r => r.id === selectedVariantId && r.data_window === 'variant')) {
+      try {
+        const exact = await fetchJson<LabRun>(`${API_BASE}/lab/runs/${encodeURIComponent(selectedVariantId)}`);
+        if (exact.id !== selectedVariantId || exact.data_window !== 'variant' || exact.capital !== DEFAULT_CAPITAL) {
+          setVariantIssue('Selected research draft was not found.');
+        } else {
+          return [exact, ...owned.filter(r => r.id !== exact.id)];
+        }
+      } catch (e: any) {
+        setVariantIssue(e.message === 'Run not found' ? 'Selected research draft was not found.' : `Selected research draft is unavailable: ${e.message || 'Unable to load run'}`);
+      }
+    }
+    return owned;
+  }, [selectedVariantId]);
+
+  const refreshData = useCallback(async (runsData: LabRun[]) => {
+    const [strats, resData] = await Promise.all([
+      fetchJson<LabStrategy[]>(`${API_BASE}/lab/strategies`),
+      fetchJson<LabResult[]>(`${API_BASE}/lab/results`),
+    ]);
+    let owned = resData.filter(r => r.capital === DEFAULT_CAPITAL);
+    const selected = runsData.find(r => r.id === selectedVariantId && r.data_window === 'variant');
+    if (selected?.status === 'DONE') {
+      // An exact query remains bounded even when the selected draft is no
+      // longer included in a future paginated general-results endpoint.
+      try {
+        const exact = await fetchJson<LabResult[]>(`${API_BASE}/lab/results?run_id=${encodeURIComponent(selected.id)}`);
+        const match = exact.find(r => r.run_id === selected.id && r.data_window === 'variant' && r.capital === DEFAULT_CAPITAL);
+        if (match) owned = [match, ...owned.filter(r => r.run_id !== match.run_id)];
+        else if (!owned.some(r => r.run_id === selected.id)) setVariantIssue('This completed draft has no saved result.');
+      } catch (e: any) {
+        if (!owned.some(r => r.run_id === selected.id)) setVariantIssue(`Draft results unavailable: ${e.message || 'Unable to load result'}`);
+      }
+    }
+    setStrategies(strats);
+    setResults(owned);
+  }, [selectedVariantId]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [strats, runsData, resData] = await Promise.all([
-        fetchJson<LabStrategy[]>(`${API_BASE}/lab/strategies`),
-        fetchJson<LabRun[]>(`${API_BASE}/lab/runs?limit=100`),
-        fetchJson<LabResult[]>(`${API_BASE}/lab/results`),
-      ]);
-      setStrategies(strats);
-      setRuns(runsData.filter(r => r.capital === DEFAULT_CAPITAL));
-      setResults(resData.filter(r => r.capital === DEFAULT_CAPITAL));
+      const runsData = await readRuns();
+      await refreshData(runsData);
+      setRuns(runsData);
     } catch (e: any) {
       setError(e.message || 'Failed to load');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [readRuns, refreshData]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
-  // Depend on the boolean state, not the runs array. Each poll replaces the
-  // array; clearing the previous interval without resetting its ref stopped polling.
-  const hasActiveRuns = runs.some(r => (r.status === 'PENDING' || r.status === 'RUNNING'));
+  const hasActiveRuns = runs.some(isActive);
   useEffect(() => {
     if (!hasActiveRuns) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
-      await load();
-      if (active) timer = setTimeout(tick, 3000);
+      try {
+        const runsData = await readRuns();
+        if (!active) return;
+        const pending = runsData.some(isActive);
+        // Complete the data refresh before publishing the terminal status;
+        // this avoids a transient DONE badge with outdated saved metrics.
+        if (!pending) await refreshData(runsData);
+        if (active) {
+          setRuns(runsData);
+          setError(null);
+          if (pending) timer = setTimeout(tick, 3000);
+        }
+      } catch (e: any) {
+        if (active) {
+          setError(`Backtest status could not be refreshed: ${e.message || 'Retrying'}`);
+          timer = setTimeout(tick, 3000);
+        }
+      }
     };
     timer = setTimeout(tick, 3000);
     return () => { active = false; clearTimeout(timer); };
-  }, [hasActiveRuns, load]);
+  }, [hasActiveRuns, readRuns, refreshData]);
+
+  const afterSubmit = async () => {
+    const runsData = await readRuns();
+    if (!runsData.some(isActive)) await refreshData(runsData);
+    setRuns(runsData);
+  };
 
   const validSettings = Number.isFinite(riskPct) && riskPct >= 0.1 && riskPct <= 5 && Number.isInteger(maxPos) && maxPos >= 1 && maxPos <= 20;
 
@@ -236,6 +301,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
   };
 
   const runStrategy = async (strategyId: string, hd: number) => {
+    if (runningId || runningAll) return;
     setRunningId(`${strategyId}-${hd}`);
     try {
       await fetchJson(`${API_BASE}/lab/run`, {
@@ -243,7 +309,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ strategy_id: strategyId, holding_days: hd, capital, risk_pct: riskPct, max_positions: maxPos, data_window: dataWindow }),
       });
-      await load();
+      await afterSubmit();
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -252,6 +318,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
   };
 
   const runAll = async () => {
+    if (runningAll || runningId || hasActiveRuns) return;
     setRunningAll(true);
     try {
       await fetchJson(`${API_BASE}/lab/run-all`, {
@@ -259,7 +326,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ holding_days: selectedHolding, capital, risk_pct: riskPct, max_positions: maxPos, data_window: dataWindow }),
       });
-      await load();
+      await afterSubmit();
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -288,7 +355,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
 
   return (
     <div className="space-y-5">
-      <SwingVariantResults runs={runs} results={results} strategies={strategies} />
+      <SwingVariantResults runs={runs} results={results} strategies={strategies} issue={variantIssue} loading={loading} />
       <DisclaimerBanner />
 
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 space-y-2">
@@ -342,9 +409,9 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
           <button onClick={syncRegistry} disabled={syncing} className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-sm">
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} /> Sync Registry
           </button>
-          <button onClick={runAll} disabled={runningAll || !validSettings || selectedHolding.length === 0 || !strategies.some(s => s.enabled)} className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
+          <button onClick={runAll} disabled={loading || runningAll || !!runningId || hasActiveRuns || !validSettings || selectedHolding.length === 0 || !strategies.some(s => s.enabled)} className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
             {runningAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-            Run All
+            {hasActiveRuns ? 'Backtests running' : 'Run All'}
           </button>
         </div>
       </div>
@@ -376,7 +443,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
                       <button
                         onClick={() => runStrategy(s.id, hd)}
                         data-testid={`run-${key}`}
-                        disabled={!s.enabled || !validSettings || !!isRunning || runningId === key}
+                        disabled={loading || !s.enabled || !validSettings || !!isRunning || !!runningId || runningAll}
                         className={`flex items-center gap-1 px-2.5 py-1 min-h-[44px] rounded text-xs font-medium transition-colors ${isRunning ? 'bg-amber-900/50 text-amber-300' : 'bg-slate-700 hover:bg-slate-600 text-white'}`}
                       >
                         {isRunning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}

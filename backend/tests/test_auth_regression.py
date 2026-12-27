@@ -105,3 +105,11 @@ def test_liveness_reports_only_valid_deployed_commit(client, monkeypatch):
     assert client.get("/healthz").json()["release_commit"] == "a"*40
     monkeypatch.setenv("RENDER_GIT_COMMIT", "not-a-git-sha")
     assert client.get("/healthz").json()["release_commit"] is None
+
+
+def test_news_provider_health_is_not_public_by_path_suffix(client, monkeypatch):
+    monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "app_token", "test-prod-token-xyz-1234")
+    response = client.get("/api/news/sources/health")
+    assert response.status_code == 401
+    assert client.get("/healthz").status_code == 200

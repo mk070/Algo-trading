@@ -74,7 +74,7 @@ sequenceDiagram
 
 Swing forward study is evaluated after session close, uses completed real bars and next-session execution assumptions, and persists per-strategy holdings, fills and daily equity. F&O is evaluated around completed 15-minute slots; an eligible candidate becomes a pending signal, then a later observed executable ask may enter a paper lot, and subsequent observed executable bid may exit. Expired pending ideas, unaffordable contracts, stale data and absent fills remain explicit statuses. Real-money execution is excluded.
 
-F&O Strategy Master is offline: its rule replay and ledger evidence audit read authorized private files and produce research results. Underlying directional hits are not option trades. No activation without sufficient out-of-sample quote-backed paper evidence and owner review.
+F&O Strategy Master research replay is available from the private Strategy Lab and Backtests UI; offline ledger evidence audit remains separate. Current and draft rule parameters are compared against the same bounded completed-session candle dataset. The owner-only report stores aggregate outcomes, not raw candles, bid/ask quotes or individual trigger events. Underlying directional hits are not option trades. No activation without sufficient out-of-sample quote-backed paper evidence and owner review.
 
 ## 5. Storage and keys
 
@@ -124,3 +124,21 @@ Do not import an entire candle corpus into Neon on every run. Initial history ca
 - Monday December 28: pre-market readiness, open-session broker quote and F&O validation, post-close Swing evaluation. Fixed INR 20,000 independent paper accounts through week end, review actual results on January 2. No return/win-rate assurance.
 
 Related: [NSE broad discovery](NSE_BROAD_DISCOVERY.md), [F&O strategy research](FNO_STRATEGIST_PLAYBOOK.md), [terminal reference audit](TERMINAL_REFERENCE_AUDIT.md), [Swing data quality](SWING_DATA_QUALITY.md), [scheduler reliability](SCHEDULER_RELIABILITY.md).
+
+
+## 9. Strategy research and private-product acceptance (2026-12-27)
+
+- Strategy Lab is the rule catalog/configuration workspace; Backtests is the execution and evidence workspace. Swing research variants validate only engine-consumed overrides, use the latest completed history, record an immutable parameter snapshot and exact input fingerprint, and cannot enter the frozen ranking. The existing weekly paper study is not modified. When an exact comparable baseline does not exist, the UI does not invent one.
+- A historical run records raw eligible signals, slot/held rejections, whole-share and cost/cash rejections along with actual fills and costs. A low trade count is an evidence limit, not an execution failure. Never lower the sample gate to create a passing result.
+- The separate private deep daily-history worker uses the same existing bounded Upstox request ledger, waits until the short discovery cohort is complete, validates overlap and calendar coverage, and preserves raw candles locally. Five-year target: 252 warmup sessions followed by 989 evaluation sessions (as of Dec 24). Development and chronological holdout use predeclared rule parameters; no orders, auto-promotion or point-in-time universe claim. Actual completed coverage and realized sample counts remain pending.
+- F&O direction accuracy is not option profitability. Expired contract historical premium data is not available in the standard free plan. Preserve quote-backed sampled P&L separately, with explicit coverage and no synthetic prices.
+
+### Acceptance gates before calling the private workspace market-ready
+
+1. Accurate data and quote provenance across scanner, chart, heatmap, watchlist and backtest views, including explicit unknowns and blocked states.
+2. Mobile and desktop workflow: sticky navigation, exact strategy/market context, accessible fine-tuning, no duplicate backtest runs, high-signal result/error states and responsive chart/entry audit.
+3. Private authentication: owner token never exposed to external page scripts, exact public endpoint allowlist, safe cache/session behavior.
+4. Operational verification: deployed commit and genuine completed-session data, market-open quote timestamps, scheduled paper evaluation, cost/quantity/exit accounting, deduplicated Telegram notifications.
+5. Research evidence: complete or explicitly partial qualified universe, independently verified history, fixed capital/risk, out-of-sample evidence and week-end paper review.
+
+For a commercial multi-tenant rollout, separately resolve data redistribution licensing, applicable regulatory/compliance review, independent tenant authentication and data isolation, durable queues, observability, and capacity/SLOs. A private research terminal with a healthy deployment and passing tests does not imply commercial readiness or profitable strategies.

@@ -295,6 +295,7 @@ def list_runs(
 def get_run(run_id: str, db: Session = Depends(get_db)):
     """Get status of a specific backtest run."""
     from app.lab.models_lab import LabRun
+    from app.lab.runner import research_window
     run = db.query(LabRun).filter(LabRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
@@ -302,6 +303,7 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
         "id": run.id,
         "strategy_id": run.strategy_id,
         "holding_days": run.holding_days,
+        "data_window": research_window(run.config_hash),
         "status": run.status,
         "progress_pct": run.progress_pct,
         "submitted_at": run.submitted_at.isoformat() if run.submitted_at else None,
@@ -323,6 +325,7 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
 def list_results(
     strategy_id: Optional[str] = None,
     holding_days: Optional[int] = None,
+    run_id: Optional[str] = Query(default=None, max_length=64),
     sample_ok_only: bool = False,
     db: Session = Depends(get_db),
 ):
@@ -335,7 +338,11 @@ def list_results(
         q = q.filter(LabResult.holding_days == holding_days)
     if sample_ok_only:
         q = q.filter(LabResult.sample_ok == True)
-    results = q.order_by(LabResult.strategy_id, LabResult.holding_days).all()
+    if run_id is not None:
+        q = q.filter(LabResult.run_id == run_id).order_by(LabResult.id.desc()).limit(1)
+    else:
+        q = q.order_by(LabResult.strategy_id, LabResult.holding_days)
+    results = q.all()
     return [_result_to_dict(r, run.capital if run else None, run) for r, run in results]
 
 

@@ -160,3 +160,44 @@ def test_research_data_fingerprint_identifies_exact_input_not_only_symbol_count(
     assert original==_research_data_fingerprint({"AAA":bars.copy()})
     assert original!=_research_data_fingerprint({"BBB":bars})
     assert original!=_research_data_fingerprint({"AAA":bars.assign(close=100.6)})
+
+
+def test_duplicate_backtest_requests_reuse_active_job_but_terminal_runs_are_retryable(mem_db, monkeypatch):
+    from app.lab import runner
+    from app.lab.models_lab import LabRun
+    queued = []
+    monkeypatch.setattr(runner, "_ensure_worker_started", lambda: None)
+    monkeypatch.setattr(runner._job_queue, "put", queued.append)
+    common = dict(db=mem_db, strategy_id="S01", holding_days=7, params={"ema_len":20}, data_window="latest")
+    first = runner.submit_backtest_job(**common)
+    assert runner.submit_backtest_job(**common) == first
+    assert len(queued) == 1
+    run = mem_db.query(LabRun).filter_by(id=first).one()
+    run.status = "RUNNING"
+    mem_db.commit()
+    assert runner.submit_backtest_job(**common) == first
+    assert len(queued) == 1
+    changed = runner.submit_backtest_job(**{**common, "risk_pct":0.6})
+    assert changed != first
+    assert runner.submit_backtest_job(**{**common, "params":{"ema_len":25}, "data_window":"variant"}) != first
+    run.status = "DONE"
+    mem_db.commit()
+    assert runner.submit_backtest_job(**common) != first
+    assert len(queued) == 4
+
+
+def test_exact_old_variant_status_and_bounded_result_lookup(mem_db):
+    from app.lab.models_lab import LabRun, LabResult
+    variants = ["old-variant", "new-variant"]
+    for i, run_id in enumerate(variants):
+        hash_ = "variant:" + str(i) * 56
+        mem_db.add(LabRun(id=run_id, strategy_id="S01", holding_days=7, config_hash=hash_, status="DONE", capital=20000))
+        mem_db.flush()
+        mem_db.add(LabResult(run_id=run_id, strategy_id="S01", holding_days=7, config_hash=hash_, total_trades=i+20))
+    mem_db.commit()
+    client = TestClient(app)
+    exact = client.get("/api/lab/runs/old-variant").json()
+    assert exact["id"] == "old-variant" and exact["data_window"] == "variant"
+    result = client.get("/api/lab/results?run_id=old-variant").json()
+    assert len(result) == 1 and result[0]["run_id"] == "old-variant" and result[0]["total_trades"] == 20
+    assert client.get("/api/lab/results?run_id=does-not-exist").json() == []
