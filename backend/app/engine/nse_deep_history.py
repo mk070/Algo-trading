@@ -192,8 +192,12 @@ class DeepCache:
             if row is None: raise ValueError("Unknown cohort")
             counts={r[0]:r[1] for r in db.execute("SELECT status,count(*) FROM members WHERE cohort=? GROUP BY status",(cohort,))}
             retry=db.execute("SELECT count(*) FROM members WHERE cohort=? AND (status='PENDING' OR retry_at IS NOT NULL)",(cohort,)).fetchone()[0]
-        return {**json.loads(row[0]),"cohort_id":cohort,"status_counts":counts,"ready_count":counts.get("READY",0),
-                "pending_or_retry":retry,"coverage_state":"COMPLETE" if retry==0 else "PARTIAL"}
+        metadata=json.loads(row[0])
+        # A terminal backfill is not complete market coverage. Subset metadata
+        # preserves source PARTIAL and uses deliberately distinct state labels.
+        prefix="SUBSET_" if metadata.get("cohort_mode")=="VERIFIED_SUBSET" else ""
+        return {**metadata,"cohort_id":cohort,"status_counts":counts,"ready_count":counts.get("READY",0),
+                "pending_or_retry":retry,"coverage_state":prefix+("COMPLETE" if retry==0 else "PARTIAL")}
 
     def details(self, cohort, limit=100, offset=0):
         if not 1 <= limit <= 500 or offset < 0:
