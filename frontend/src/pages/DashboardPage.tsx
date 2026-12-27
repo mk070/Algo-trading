@@ -18,7 +18,7 @@ import { Link } from 'react-router-dom';
 import { apiClient, type StrategyOverlay } from '../api/client';
 import { AiResearchCard } from '../components/AiResearchCard';
 import { ChartModal } from '../components/ChartModal';
-import { validPlannedSetup } from '../components/chartTradeOverlay';
+import { OpportunityRadar, type RadarFilter } from '../components/OpportunityRadar';
 import { MarketPulseWidget } from '../components/MarketPulseWidget';
 import { SignalCard } from '../components/SignalCard';
 import { TakeTradeModal } from '../components/TakeTradeModal';
@@ -62,7 +62,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   const [selectedChartSymbol, setSelectedChartSymbol] = useState<string | null>(null);
   const [selectedSetup, setSelectedSetup] = useState<StrategyOverlay | null>(null);
   const [tradeModalSignal, setTradeModalSignal] = useState<Signal | null>(null);
-  const [oppFilter, setOppFilter] = useState<'ALL' | 'SETUPS' | 'APPROACHING' | 'BLOCKED' | 'HELD' | 'TREND' | 'FUNDAMENTALS' | 'NEWS' | 'RISK' | 'PASS' | 'PRE_BREAKOUT'>('ALL');
+  const [oppFilter, setOppFilter] = useState<RadarFilter>('ALL');
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const validatePlan = (data: TradePlan) => {
@@ -203,7 +203,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   const funnel = (plan?.funnel && plan.funnel.length > 0) ? plan.funnel : [
     { key: 'ALL', label: 'Scanned', count: plan?.passed_filters ?? null, denominator: plan?.universe_size ?? null, tooltip: 'Passed data, liquidity ADV, price floor and volatility cap' },
     { key: 'TREND', label: 'Trend OK', count: null, denominator: plan?.passed_filters ?? null, tooltip: 'Minervini Stage 2 Trend Template pass' },
-    { key: 'SETUPS', label: plan?.regime?.allows_entries ? 'Valid Setups' : 'Patterns (blocked by regime)', count: plan?.candidate_opportunities ? candidates.filter(s => s.setup !== 'MONITORING').length : null, denominator: null, tooltip: 'Consolidation base / pullback detected' },
+    { key: 'SETUPS', label: 'Patterns found (including blocked)', count: plan?.candidate_opportunities ? candidates.filter(s => s.setup !== 'MONITORING').length : null, denominator: null, tooltip: 'A detected pattern alone is not a ready entry' },
     { key: 'FUNDAMENTALS', label: 'Fundamentals OK', count: null, denominator: null, tooltip: 'Fundamental health checks not RED' },
     { key: 'NEWS', label: 'News clear', count: null, denominator: null, tooltip: 'No earnings blackout or adverse disclosures' },
     { key: 'RISK', label: 'Risk OK', count: null, denominator: null, tooltip: 'Risk gates and regime filter pass' },
@@ -320,13 +320,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
           {funnel.map((item: any, index: number) => <React.Fragment key={item.key}>
             {index > 0 && <span className="text-slate-600">›</span>}
             <button
-              onClick={() => setOppFilter(item.key as any)}
+              onClick={() => setOppFilter(item.key === 'SETUPS' ? 'PATTERNS' : item.key as RadarFilter)}
               title={item.tooltip}
               className={`rounded-lg border px-3 py-2 text-left transition-all ${
-                oppFilter === item.key ? 'border-indigo-500 bg-indigo-950/50 ring-1 ring-indigo-500/50' : 'border-slate-800 bg-slate-950/40 hover:border-slate-600'
+                oppFilter === (item.key === 'SETUPS' ? 'PATTERNS' : item.key) ? 'border-indigo-500 bg-indigo-950/50 ring-1 ring-indigo-500/50' : 'border-slate-800 bg-slate-950/40 hover:border-slate-600'
               }`}
             >
-              <span className="block text-[10px] text-slate-400 font-medium">{item.label}</span>
+              <span className="block text-[10px] text-slate-400 font-medium">{item.key === 'SETUPS' ? 'Patterns found (including blocked)' : item.label}</span>
               <div className="flex items-baseline gap-1 mt-0.5">
                 <span className="font-mono text-sm font-bold text-slate-100">{item.count ?? '—'}</span>
                 {item.denominator != null && <span className="font-mono text-[10px] text-slate-500">/ {item.denominator}</span>}
@@ -474,200 +474,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         </section>
       )}
 
-      {/* Opportunity & Candidate Watchlist Radar */}
-      {plan?.candidate_opportunities && plan.candidate_opportunities.length > 0 && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl">
-          <div className="p-4 border-b border-slate-800 flex items-center justify-between flex-wrap gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Layers className="w-4 h-4 text-cyan-400" />
-                Candidate Opportunity Radar ({plan.candidate_opportunities.length} Stocks Tracked)
-              </h3>
-              <p className="text-xs text-slate-400">
-                Universe & Watchlist stocks screened today with real-time opportunity states, setup patterns, and guardrail reasons.
-              </p>
-            </div>
-
-            {/* Filter Tabs */}
-            <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs font-semibold">
-              <button
-                onClick={() => setOppFilter('ALL')}
-                className={`px-2.5 py-1 rounded transition-colors ${oppFilter === 'ALL' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
-              >
-                All ({plan.candidate_opportunities.length})
-              </button>
-              <button
-                onClick={() => setOppFilter('SETUPS')}
-                className={`px-2.5 py-1 rounded transition-colors ${oppFilter === 'SETUPS' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
-              >
-                Setups ({plan.candidate_opportunities.filter((c) => c.setup !== 'MONITORING').length})
-              </button>
-              <button
-                onClick={() => setOppFilter('APPROACHING')}
-                className={`px-2.5 py-1 rounded transition-colors ${oppFilter === 'APPROACHING' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
-              >
-                Near Breakout ({plan.candidate_opportunities.filter((c) => c.state === 'APPROACHING').length})
-              </button>
-              <button
-                onClick={() => setOppFilter('BLOCKED')}
-                className={`px-2.5 py-1 rounded transition-colors ${oppFilter === 'BLOCKED' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
-              >
-                Blocked ({plan.candidate_opportunities.filter((c) => c.state === 'BLOCKED').length})
-              </button>
-              <button
-                onClick={() => setOppFilter('HELD')}
-                className={`px-2.5 py-1 rounded transition-colors ${oppFilter === 'HELD' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
-              >
-                Already Held ({plan.candidate_opportunities.filter((c) => c.state === 'ALREADY_HELD').length})
-              </button>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950 text-slate-400 uppercase font-bold border-b border-slate-800 tracking-wider">
-                <tr>
-                  <th className="px-4 py-3">Symbol & Source</th>
-                  <th className="px-4 py-3">Setup Pattern</th>
-                  <th className="px-4 py-3">State</th>
-                  <th className="px-4 py-3">RS Rank</th>
-                  <th className="px-4 py-3">Trigger</th>
-                  <th className="px-4 py-3">Stop</th>
-                  <th className="px-4 py-3">Status Reason / Guardrail</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60 font-mono">
-                {plan.candidate_opportunities
-                  .filter((cand) => {
-                    if (oppFilter === 'TREND') return cand.decision_stages?.find((x) => x.stage_name === 'Setup Validator')?.checks?.filter((c) => c.name.includes('Trend Template')).every((c) => c.passed) || false;
-                    if (oppFilter === 'FUNDAMENTALS') return cand.fundamentals?.red_count === 0 && cand.fundamentals?.unknown_count === 0;
-                    if (oppFilter === 'NEWS') return cand.news_coverage?.status === 'CLEAR';
-                    if (oppFilter === 'RISK') return cand.decision_stages?.find((x) => x.stage_name === 'Risk Validator')?.status === 'PASS';
-                    if (oppFilter === 'PASS') return cand.decision_stages?.every((x) => x.status === 'PASS');
-                    if (oppFilter === 'PRE_BREAKOUT') return cand.state === 'PRE_BREAKOUT_WATCHLIST';
-                    if (oppFilter === 'SETUPS') return cand.setup !== 'MONITORING';
-                    if (oppFilter === 'APPROACHING') return cand.state === 'APPROACHING';
-                    if (oppFilter === 'BLOCKED') return cand.state === 'BLOCKED';
-                    if (oppFilter === 'HELD') return cand.state === 'ALREADY_HELD';
-                    return true;
-                  })
-                  .slice(0, 30)
-                  .map((cand) => {
-                    const isHeld = cand.state === 'ALREADY_HELD';
-                    const isBlocked = cand.state === 'BLOCKED';
-                    const isApproaching = cand.state === 'APPROACHING';
-                    const isValidSetup = cand.state === 'VALID_SETUP';
-
-                    return (
-                      <tr key={cand.id || cand.symbol} className="hover:bg-slate-800/40 transition-colors">
-                        <td className="px-4 py-3 font-bold text-white font-sans text-sm">
-                          <div className="flex items-center gap-2">
-                            <span>{cand.symbol}</span>
-                            {cand.sources && cand.sources.map((src, i) => (
-                              <span
-                                key={i}
-                                className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-medium ${
-                                  src.startsWith('WATCHLIST')
-                                    ? 'bg-amber-950/80 text-amber-300 border border-amber-800/50'
-                                    : 'bg-slate-800 text-slate-400'
-                                }`}
-                              >
-                                {src.replace('WATCHLIST:', '')}
-                              </span>
-                            ))}
-                          </div>
-                          <div className="mt-1 flex flex-wrap gap-1 font-sans">
-                            {[
-                              ['Technical', cand.decision_stages?.find((x) => x.stage_name === 'Setup Validator')?.status || 'WAIT'],
-                              ['Fundamental', cand.fundamentals?.red_count ? 'WARN' : cand.fundamentals?.unknown_count === 0 ? 'PASS' : 'UNKNOWN'],
-                              ['News', cand.news_coverage?.status || 'UNKNOWN'],
-                              ['Risk', cand.decision_stages?.find((x) => x.stage_name === 'Risk Validator')?.status || 'WAIT'],
-                            ].map(([label, status]) => <span key={label} title={`${label}: ${status}`} className={`rounded border px-1 py-0.5 text-[8px] ${status === 'PASS' || status === 'CLEAR' ? 'border-emerald-900 text-emerald-300' : status === 'BLOCK' || status === 'BLOCKED' ? 'border-rose-900 text-rose-300' : status === 'UNKNOWN' ? 'border-dashed border-slate-700 text-slate-500' : 'border-amber-900 text-amber-300'}`}>{label}: {status}</span>)}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-col gap-1">
-                            <span className={`px-2 py-0.5 rounded text-[11px] font-sans font-semibold inline-block w-fit ${
-                              cand.setup === 'VCP'
-                                ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
-                                : cand.setup === 'PULLBACK'
-                                ? 'bg-purple-950/80 text-purple-300 border border-purple-800/60'
-                                : 'bg-slate-800 text-slate-400'
-                            }`}>
-                              {cand.setup === 'VCP' ? 'Setup V (VCP)' : cand.setup === 'PULLBACK' ? 'Setup P (Pullback)' : cand.setup}
-                            </span>
-                            {cand.setup === 'PULLBACK' && (
-                              <span className="text-[9px] text-amber-400/90 font-sans" title="Strategy Lab task-9156 found no validated edge">
-                                ⚠️ No validated edge
-                              </span>
-                            )}
-                            {cand.setup === 'VCP' && (
-                              <span className="text-[9px] text-amber-400/90 font-sans" title="Phase 2 verdict: INCONCLUSIVE (sample size n=7 < 150 required; net expectancy -0.64R). Discretionary pattern search only, not a statistically validated trading edge.">
-                                ⚠️ Unvalidated heuristic
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 font-sans">
-                          {cand.state === 'BROKE_OUT_TODAY' ? (
-                            <span className="rounded border border-amber-800 bg-amber-950/50 px-2 py-0.5 text-[10px] font-bold text-amber-200">BROKE OUT TODAY · DO NOT CHASE</span>
-                          ) : cand.state === 'PRE_BREAKOUT_WATCHLIST' ? (
-                            <span className="rounded border border-amber-800 bg-amber-950/50 px-2 py-0.5 text-[10px] font-bold text-amber-200">PRE-BREAKOUT WATCHLIST</span>
-                          ) : isHeld ? (
-                            <span className="px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800 text-[10px] font-bold">
-                              ALREADY HELD
-                            </span>
-                          ) : isApproaching ? (
-                            <span className="px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800 text-[10px] font-bold">
-                              NEAR BREAKOUT
-                            </span>
-                          ) : isValidSetup ? (
-                            <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-[10px] font-bold">
-                              VALID SETUP
-                            </span>
-                          ) : isBlocked ? (
-                            <span className="px-2 py-0.5 rounded bg-rose-950/60 text-rose-300 border border-rose-900/60 text-[10px] font-bold">
-                              BLOCKED
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">
-                              NO SETUP
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className={`font-bold ${
-                            cand.rs_rank >= 0.70 ? 'text-emerald-400' : cand.rs_rank >= 0.50 ? 'text-amber-400' : 'text-slate-400'
-                          }`}>
-                            {(cand.rs_rank * 100).toFixed(0)}%
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-slate-200">
-                          {validPlannedSetup(cand) && cand.trigger ? `${currentMarket === 'IN' ? '₹' : '$'}${cand.trigger.toFixed(2)}` : '—'}
-                        </td>
-                        <td className="px-4 py-3 text-rose-400">
-                          {validPlannedSetup(cand) && cand.stop ? `${currentMarket === 'IN' ? '₹' : '$'}${cand.stop.toFixed(2)}` : '—'}
-                        </td>
-                        <td className="px-4 py-3 font-sans text-[11px] max-w-xs truncate" title={cand.blocked_reason?.note || cand.first_failing_check || cand.reasons?.[0] || 'Monitoring'}>
-                          {cand.state === 'BLOCKED' && cand.blocked_reason ? <span className="text-rose-300"><strong>BLOCKED: {cand.blocked_reason.stage}</strong> / {cand.blocked_reason.check}: <span className="font-mono">{cand.blocked_reason.value}</span> vs <span className="font-mono">{cand.blocked_reason.threshold}</span></span> : <span className="text-slate-400">{cand.first_failing_check || cand.reasons?.[0] || 'Candidate monitored'}</span>}
-                        </td>
-                        <td className="px-4 py-3 text-right font-sans">
-                          <button
-                            onClick={() => handleOpenChart(cand.symbol,cand)}
-                            aria-label={`Open ${cand.symbol} setup chart`} className="min-h-[44px] px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs transition-colors"
-                          >
-                            📈 Chart
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+      {/* Decisions and patterns are separate; no blocked candidate is promoted. */}
+      {!!plan?.candidate_opportunities?.length && <OpportunityRadar items={plan.candidate_opportunities} filter={oppFilter} onFilterChange={setOppFilter} session={plan.session_date} market={currentMarket} onChart={c=>handleOpenChart(c.symbol,c)} />}
 
       {/* Experimental / Shadow Mode Setups (Setup P) */}
       {plan?.shadow_signals && plan.shadow_signals.length > 0 && (

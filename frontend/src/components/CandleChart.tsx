@@ -38,6 +38,7 @@ import {
 import { apiClient, CandleBar, StrategyOverlay, BarsResponse, BarsHistory } from '../api/client';
 import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, longPositionPrimitive, validPlannedSetup, setupAnchorIndex, plannedSetupPrimitive } from './chartTradeOverlay';
 import { TradingViewRealtimeChart } from './TradingViewRealtimeChart';
+import { tradingViewChartUrl } from '../utils/tradingView';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 
 export interface CandleChartProps {
@@ -393,7 +394,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const effectiveTarget2 = planValid ? strategyData?.target2 : null;
   const effectiveEntryHigh = planValid ? strategyData?.entry_zone_high : undefined;
   const planAnchor = planValid ? setupAnchorIndex(chartBars, strategyData?.setup_session, market) : -1;
-  const [useTradingViewStream, setUseTradingViewStream] = useState<boolean>(false);
+  const [externalTvRequested, setUseTradingViewStream] = useState<boolean>(false);
+  const useTradingViewStream = market !== 'IN' && externalTvRequested;
 
   // Build Lightweight Chart instance
   useEffect(() => {
@@ -936,7 +938,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </div> : <span className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">{timeframe} recorded candles</span>}
 
           {/* Independent external reference, not the paper record. */}
-          {!staticDataset && <button
+          {!staticDataset && market === 'IN' && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" title="Open the same exchange symbol on TradingView; its widget restricts NSE charts" className="px-2.5 py-1 rounded-md border border-slate-800 text-xs text-slate-300 hover:text-white">TradingView site</a>}
+          {!staticDataset && market !== 'IN' && <button
             onClick={() => setUseTradingViewStream(!useTradingViewStream)}
             className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition ${
               useTradingViewStream
@@ -1474,7 +1477,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
                   >
                     Retry Load
                   </button>
-                  {!staticDataset && <button
+                  {!staticDataset && market === 'IN' && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" className="px-3.5 py-1.5 rounded-lg border border-slate-600 text-white text-xs font-semibold">Open on TradingView</a>}
+                  {!staticDataset && market !== 'IN' && <button
                     onClick={() => setUseTradingViewStream(true)}
                     className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg transition"
                   >

@@ -59,6 +59,8 @@ interface LabResult {
   data_end_date?: string | null;
   universe_symbols?: number | null;
   sample_ok: boolean;
+  sample_min_trades?: number;
+  sample_shortfall?: number;
   sample_label: string | null;
   rank?: number | null;
   auto_selected?: boolean;
@@ -135,9 +137,13 @@ function statusColor(s: string) {
   return 'text-slate-400';
 }
 
-function sampleBadge(ok: boolean, label: string | null) {
-  if (ok) return <span className="px-1.5 py-0.5 rounded text-[10px] bg-emerald-900/50 text-emerald-300">✓ SUFFICIENT</span>;
-  return <span className="px-1.5 py-0.5 rounded text-[10px] bg-orange-900/50 text-orange-300">⚠ {label || 'INSUFFICIENT'}</span>;
+function sampleBadge(ok: boolean, total: number, required = 100) {
+  const shortfall = Math.max(0, required - total);
+  return <div className="space-y-1 max-w-52">
+    <span className={`inline-block rounded px-1.5 py-0.5 text-xs ${ok ? 'bg-emerald-900/50 text-emerald-300' : 'bg-orange-900/50 text-orange-300'}`}>{total} / {required} trades · {ok ? 'Sample sufficient' : 'Insufficient sample'}</span>
+    {!ok && <p className="text-xs text-slate-400">{shortfall > 0 ? `${shortfall} more samples needed` : 'Sample gate not met'}; not a run error.</p>}
+    {ok && <p className="text-xs text-slate-400">Sample size only, not proof of profitability.</p>}
+  </div>;
 }
 
 // ─── Disclaimer Banner ───────────────────────────────────────────────────────
@@ -401,7 +407,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
                       <div className="text-slate-400">Run: {res.created_at ? new Date(res.created_at).toLocaleDateString('en-IN') : 'Unknown'}</div>
                       <div>CAGR: <span className="text-white">{fmtPct(res.cagr_pct)}</span></div>
                       <div>MDD: <span className="text-red-400">{fmtPct(res.max_drawdown_pct)}</span></div>
-                      <div>{sampleBadge(res.sample_ok, res.sample_label)}</div>
+                      <div>{sampleBadge(res.sample_ok, res.total_trades, res.sample_min_trades)}</div>
                     </div>
                   );
                 })}
@@ -581,7 +587,7 @@ const RankTab: React.FC = () => {
                   <td className="px-3 py-2.5 text-right">{r.profit_factor?.toFixed(2) || '—'}</td>
                   <td className={`px-3 py-2.5 text-right ${(r.cagr_pct || 0) > 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtPct(r.cagr_pct)}</td>
                   <td className="px-3 py-2.5 text-right text-red-400">{fmtPct(r.max_drawdown_pct)}</td>
-                  <td className="px-3 py-2.5">{sampleBadge(r.sample_ok, r.sample_label)}</td>
+                  <td className="px-3 py-2.5">{sampleBadge(r.sample_ok, r.total_trades, r.sample_min_trades)}</td>
                 </tr>
               );
             })}

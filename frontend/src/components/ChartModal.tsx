@@ -210,7 +210,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
             </div>
           </div>
 
-          {!isTrade && <div className="flex items-center bg-slate-950 rounded-lg border border-slate-800 p-0.5 text-xs">
+          {!isTrade && market !== 'IN' && <div className="flex items-center bg-slate-950 rounded-lg border border-slate-800 p-0.5 text-xs">
             <button type="button" onClick={() => setChartMode('STRATEGY')} className={`px-3 py-1 rounded ${chartMode === 'STRATEGY' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}><Layers className="inline w-3 h-3 mr-1"/>Market history</button>
             <button type="button" onClick={() => setChartMode('TRADINGVIEW')} className={`px-3 py-1 rounded ${chartMode === 'TRADINGVIEW' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}><Zap className="inline w-3 h-3 mr-1"/>External TV reference</button>
           </div>}
@@ -245,7 +245,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
                 initialTimeframe={tradeData.timeframe || (fno ? '15m' : '1D')} bars={tradeData.bars}
                 auditMode history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
                 fullHeight={isFullScreen} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
-          ) : chartMode === 'TRADINGVIEW'
+          ) : market !== 'IN' && chartMode === 'TRADINGVIEW'
             ? <TradingViewRealtimeChart symbol={symbol} market={market} height="100%"/>
             : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen}/>}
         </div>

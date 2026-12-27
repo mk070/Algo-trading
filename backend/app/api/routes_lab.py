@@ -335,7 +335,10 @@ def get_strategy_results(strategy_id: str, db: Session = Depends(get_db)):
 
 def _result_to_dict(r, capital: Optional[float] = None, run=None) -> Dict:
     from app.lab.runner import research_window
+    from app.lab.ranking import MIN_TRADES_FOR_RANKING
     return {
+        "sample_min_trades": MIN_TRADES_FOR_RANKING,
+        "sample_shortfall": max(0, MIN_TRADES_FOR_RANKING - (r.total_trades or 0)),
         "data_window": research_window(r.config_hash),
         "id": r.id,
         "run_id": r.run_id,

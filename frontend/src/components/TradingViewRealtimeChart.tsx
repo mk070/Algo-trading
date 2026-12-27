@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, RefreshCw, Zap, Clock } from 'lucide-react';
+import { tradingViewChartUrl } from '../utils/tradingView';
 
 export interface TimeframeOption {
   label: string;
@@ -78,14 +79,8 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
   const [reloadKey, setReloadKey] = useState<number>(0);
   const tvSymbol = resolveTVSymbol(symbol, market);
 
-  // Direct link to TradingView site
-  const directTvUrl = market === 'IN'
-    ? `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(
-        symbol === 'SENSEX' || symbol === 'BSESN' ? 'BSE:SENSEX' :
-        symbol === 'NIFTY' || symbol === 'NIFTY50' ? 'NSE:NIFTY' :
-        `NSE:${symbol}`
-      )}`
-    : `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(tvSymbol)}`;
+  // Keep exact exchange identity; never substitute BSE for an NSE instrument.
+  const directTvUrl = tradingViewChartUrl(tvSymbol, market);
 
   const resolvedHeight = typeof height === 'number' ? `${height}px` : (height || '580px');
 
@@ -97,7 +92,7 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
   };
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    if (market === 'IN' || !containerRef.current) return;
     containerRef.current.innerHTML = '';
 
     // Wrapper must be full-size for autosize to work
@@ -125,7 +120,7 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
       autosize: true,
       symbol: tvSymbol,
       interval: selectedInterval,
-      timezone: market === 'IN' ? 'Asia/Kolkata' : 'America/New_York',
+      timezone: 'America/New_York',
       theme: 'dark',
       style: '1',
       locale: 'en',
@@ -159,6 +154,8 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
     description: `Interval ${selectedInterval}`,
   };
 
+  if (market === 'IN') return <section className="rounded-xl border border-slate-800 p-4 space-y-2 text-slate-300 text-sm"><p>TradingView restricts Indian exchange symbols in embedded widgets. Use the in-app market-history chart or open the exact symbol directly on TradingView.</p><a href={directTvUrl} target="_blank" rel="noopener noreferrer" className="text-indigo-300 underline">Open on TradingView</a></section>;
+
   return (
     <div
       style={{ height: resolvedHeight }}
@@ -179,11 +176,7 @@ export const TradingViewRealtimeChart: React.FC<TradingViewRealtimeChartProps> =
           <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[10px] font-mono">
             {currentTfOption.description}
           </span>
-          {market === 'IN' && tvSymbol.startsWith('BSE:') && (
-            <span className="text-[10px] text-slate-500 hidden md:inline">
-              BSE reference (not NSE)
-            </span>
-          )}
+
         </div>
 
         <div className="flex items-center gap-2">

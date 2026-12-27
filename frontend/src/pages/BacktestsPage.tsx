@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Activity, AlertCircle, Calendar, CheckCircle2, Compass, Database, Info, LineChart, Play, RefreshCw, Search, Shuffle, Sliders, XCircle } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { BacktestMetrics, MonteCarloData, ScenarioLabResult } from '../types';
@@ -13,8 +14,29 @@ interface BacktestsPageProps {
 
 const TRADE_PAGE_SIZE = 20;
 
+type ResearchTool = 'BACKTEST' | 'SCENARIO_LAB' | 'DATA_COVERAGE';
+
 export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) => {
-  const [activeTab, setActiveTab] = useState<'SWING_LAB' | 'BACKTEST' | 'FNO' | 'SCENARIO_LAB' | 'DATA_COVERAGE'>(currentMarket === 'IN' ? 'SWING_LAB' : 'BACKTEST');
+  const [params] = useSearchParams();
+  const [module, setModule] = useState<'SWING' | 'FNO'>('SWING');
+  const tool = params.get('tool');
+  const advanced: ResearchTool | null = tool === 'legacy' ? 'BACKTEST' : tool === 'scenario' ? 'SCENARIO_LAB' : tool === 'coverage' ? 'DATA_COVERAGE' : null;
+  // Keep existing research tools/data accessible via explicit diagnostic links,
+  // but never clutter the main India strategy backtest workspace.
+  if (advanced || currentMarket !== 'IN') return <LegacyResearchTools key={advanced ?? 'US'} currentMarket={currentMarket} initialTool={advanced ?? 'BACKTEST'} />;
+  return <div className="flex min-w-0 flex-col gap-4">
+    <div role="tablist" aria-label="Backtest strategy type" className="grid grid-cols-2 max-w-lg gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-1.5">
+      <button role="tab" aria-selected={module === 'SWING'} onClick={() => setModule('SWING')} className={`min-h-[44px] rounded-lg px-3 text-sm font-semibold ${module === 'SWING' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>Swing strategies</button>
+      <button role="tab" aria-selected={module === 'FNO'} onClick={() => setModule('FNO')} className={`min-h-[44px] rounded-lg px-3 text-sm font-semibold ${module === 'FNO' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>F&amp;O backtest</button>
+    </div>
+    <section role="tabpanel" aria-label={module === 'SWING' ? 'Swing strategies' : 'F&O backtest'} className="min-w-0">
+      {module === 'SWING' ? <div className="space-y-3"><header><h1 className="text-lg font-semibold text-white">Swing strategy backtests</h1><p className="text-sm text-slate-400">Choose a dataset and holding period, then run one strategy or all. Results do not change your paper study.</p></header><BacktestTab defaultDataWindow="latest" /></div> : <FnoBacktestPanel />}
+    </section>
+  </div>;
+};
+
+const LegacyResearchTools: React.FC<BacktestsPageProps & { initialTool: ResearchTool }> = ({ currentMarket, initialTool }) => {
+  const [activeTab, setActiveTab] = useState<'SWING_LAB' | 'BACKTEST' | 'FNO' | 'SCENARIO_LAB' | 'DATA_COVERAGE'>(initialTool);
 
   // Backtest state
   const [running, setRunning] = useState(false);
@@ -136,7 +158,8 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
 
   return (
     <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
-      {/* Top Segmented Mode Selector */}
+      {currentMarket === "IN" && <Link to="/backtests" className="text-sm font-medium text-indigo-300">Back to strategy backtests</Link>}
+      {/* Advanced research tools, separate from normal strategy work. */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
         {currentMarket === 'IN' && <button onClick={() => setActiveTab('SWING_LAB')} className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold ${activeTab === 'SWING_LAB' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white bg-slate-900'}`}><Activity className="w-4 h-4" />Swing strategies</button>}
         <button
