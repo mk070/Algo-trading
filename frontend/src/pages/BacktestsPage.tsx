@@ -169,7 +169,7 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
         </button>
       </div>
 
-      {activeTab === 'SWING_LAB' && currentMarket === 'IN' ? <><header><h1 className="text-lg font-semibold text-white">Swing strategy backtests</h1><p className="text-sm text-slate-400">Run the registered strategies with current fixed virtual capital; results are historical research, separate from the forward paper study.</p></header><BacktestTab /></> : activeTab === 'FNO' && currentMarket === 'IN' ? <FnoBacktestPanel /> : activeTab === 'BACKTEST' || activeTab === 'FNO' || activeTab === 'SWING_LAB' ? (
+      {activeTab === 'SWING_LAB' && currentMarket === 'IN' ? <><header><h1 className="text-lg font-semibold text-white">Swing strategy backtests</h1><p className="text-sm text-slate-400">Run the registered strategies with current fixed virtual capital; results are historical research, separate from the forward paper study.</p></header><BacktestTab defaultDataWindow="latest" /></> : activeTab === 'FNO' && currentMarket === 'IN' ? <FnoBacktestPanel /> : activeTab === 'BACKTEST' || activeTab === 'FNO' || activeTab === 'SWING_LAB' ? (
         <>
           {/* Backtest Header & Controls */}
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">

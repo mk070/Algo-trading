@@ -23,7 +23,7 @@ import datetime
 import json
 import logging
 import uuid
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
@@ -50,6 +50,7 @@ class RunRequest(BaseModel):
     capital: float = Field(default=VIRTUAL_CAPITAL_INR, ge=VIRTUAL_CAPITAL_INR, le=VIRTUAL_CAPITAL_INR, allow_inf_nan=False, description="Fixed virtual INR capital per strategy")
     risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
     max_positions: int = Field(default=5, ge=1, le=20)
+    data_window: Literal["frozen", "latest"] = "frozen"
 
 
 class RunAllRequest(BaseModel):
@@ -58,6 +59,7 @@ class RunAllRequest(BaseModel):
     capital: float = Field(default=VIRTUAL_CAPITAL_INR, ge=VIRTUAL_CAPITAL_INR, le=VIRTUAL_CAPITAL_INR, allow_inf_nan=False, description="Fixed virtual INR capital per strategy")
     risk_pct: float = Field(default=0.5, ge=0.1, le=5.0, allow_inf_nan=False)
     max_positions: int = Field(default=5, ge=1, le=20)
+    data_window: Literal["frozen", "latest"] = "frozen"
 
     @field_validator("holding_days", "strategy_ids")
     @classmethod
@@ -195,8 +197,9 @@ def submit_run(req: RunRequest, db: Session = Depends(get_db)):
         capital=req.capital,
         risk_pct=req.risk_pct,
         max_positions=req.max_positions,
+        data_window=req.data_window,
     )
-    return {"run_id": run_id, "status": "PENDING", "strategy_id": req.strategy_id, "holding_days": req.holding_days, "capital": VIRTUAL_CAPITAL_INR}
+    return {"run_id": run_id, "status": "PENDING", "strategy_id": req.strategy_id, "holding_days": req.holding_days, "capital": VIRTUAL_CAPITAL_INR, "data_window": req.data_window}
 
 
 @router.post("/run-all")
@@ -232,10 +235,11 @@ def submit_run_all(req: RunAllRequest, db: Session = Depends(get_db)):
                 capital=req.capital,
                 risk_pct=req.risk_pct,
                 max_positions=req.max_positions,
+                data_window=req.data_window,
             )
-            submitted.append({"run_id": run_id, "strategy_id": strat.id, "holding_days": hd, "capital": VIRTUAL_CAPITAL_INR})
+            submitted.append({"run_id": run_id, "strategy_id": strat.id, "holding_days": hd, "capital": VIRTUAL_CAPITAL_INR, "data_window": req.data_window})
 
-    return {"submitted": submitted, "count": len(submitted), "capital_per_strategy": VIRTUAL_CAPITAL_INR}
+    return {"submitted": submitted, "count": len(submitted), "capital_per_strategy": VIRTUAL_CAPITAL_INR, "data_window": req.data_window}
 
 
 @router.get("/runs")
@@ -247,6 +251,7 @@ def list_runs(
 ):
     """List backtest runs."""
     from app.lab.models_lab import LabRun
+    from app.lab.runner import research_window
     q = db.query(LabRun)
     if strategy_id:
         q = q.filter(LabRun.strategy_id == strategy_id)
@@ -259,6 +264,7 @@ def list_runs(
             "strategy_id": r.strategy_id,
             "holding_days": r.holding_days,
             "capital": r.capital,
+            "data_window": research_window(r.config_hash),
             "status": r.status,
             "progress_pct": r.progress_pct,
             "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
@@ -328,7 +334,9 @@ def get_strategy_results(strategy_id: str, db: Session = Depends(get_db)):
 
 
 def _result_to_dict(r, capital: Optional[float] = None, run=None) -> Dict:
+    from app.lab.runner import research_window
     return {
+        "data_window": research_window(r.config_hash),
         "id": r.id,
         "run_id": r.run_id,
         "capital": capital,
@@ -371,12 +379,15 @@ def get_ranked_results(db: Session = Depends(get_db)):
 
     results = (db.query(LabResult, LabRun.capital).outerjoin(LabRun, LabResult.run_id == LabRun.id)
                .order_by(LabResult.strategy_id, LabResult.holding_days).all())
-    comparable = [_result_to_dict(r, capital) for r, capital in results if capital == VIRTUAL_CAPITAL_INR]
+    from app.lab.runner import research_window
+    comparable = [_result_to_dict(r, capital) for r, capital in results
+                  if capital == VIRTUAL_CAPITAL_INR and research_window(r.config_hash) == "frozen"]
     ranked = rank_strategies(comparable)
     return {
         "ranked": ranked,
         "capital_per_strategy": VIRTUAL_CAPITAL_INR,
-        "legacy_results_count": len(results) - len(comparable),
+        "legacy_results_count": sum(capital != VIRTUAL_CAPITAL_INR for _, capital in results),
+        "latest_research_results_count": sum(research_window(r.config_hash) == "latest" for r, _ in results),
         "disclaimer": (
             "Backtest on current Nifty stocks may contain survivorship bias. "
             "Only fixed INR 20,000 runs are ranked together; legacy capital results remain historical. "

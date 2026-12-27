@@ -22,7 +22,10 @@ interface LabStrategy {
   min_history_bars: number;
 }
 
+type DataWindow = "frozen" | "latest";
+
 interface LabRun {
+  data_window?: DataWindow;
   id: string;
   strategy_id: string;
   holding_days: number;
@@ -35,6 +38,7 @@ interface LabRun {
 }
 
 interface LabResult {
+  data_window?: DataWindow;
   id: number;
   run_id: string;
   strategy_id: string;
@@ -151,7 +155,8 @@ const DisclaimerBanner: React.FC = () => (
 
 // ─── Tab: Backtest ────────────────────────────────────────────────────────────
 
-export const BacktestTab: React.FC = () => {
+export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defaultDataWindow = "frozen" }) => {
+  const [dataWindow, setDataWindow] = useState<DataWindow>(defaultDataWindow);
   const [strategies, setStrategies] = useState<LabStrategy[]>([]);
   const [runs, setRuns] = useState<LabRun[]>([]);
   const [results, setResults] = useState<LabResult[]>([]);
@@ -221,7 +226,7 @@ export const BacktestTab: React.FC = () => {
       await fetchJson(`${API_BASE}/lab/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ strategy_id: strategyId, holding_days: hd, capital, risk_pct: riskPct, max_positions: maxPos }),
+        body: JSON.stringify({ strategy_id: strategyId, holding_days: hd, capital, risk_pct: riskPct, max_positions: maxPos, data_window: dataWindow }),
       });
       await load();
     } catch (e: any) {
@@ -237,7 +242,7 @@ export const BacktestTab: React.FC = () => {
       await fetchJson(`${API_BASE}/lab/run-all`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ holding_days: selectedHolding, capital, risk_pct: riskPct, max_positions: maxPos }),
+        body: JSON.stringify({ holding_days: selectedHolding, capital, risk_pct: riskPct, max_positions: maxPos, data_window: dataWindow }),
       });
       await load();
     } catch (e: any) {
@@ -250,6 +255,7 @@ export const BacktestTab: React.FC = () => {
   // Map result by strategy+holding
   const resultMap: Record<string, LabResult> = {};
   for (const r of results) {
+    if ((r.data_window ?? "frozen") !== dataWindow) continue;
     const key = `${r.strategy_id}-${r.holding_days}`;
     const current = resultMap[key];
     const newer = !current || String(r.created_at || '') > String(current.created_at || '') || (r.created_at === current.created_at && r.id > current.id);
@@ -257,6 +263,7 @@ export const BacktestTab: React.FC = () => {
   }
   const runMap: Record<string, LabRun> = {};
   for (const r of runs) {
+    if ((r.data_window ?? "frozen") !== dataWindow) continue;
     const key = `${r.strategy_id}-${r.holding_days}`;
     const existing = runMap[key];
     if (!existing || new Date(r.submitted_at || '') > new Date(existing.submitted_at || '')) {
@@ -268,6 +275,10 @@ export const BacktestTab: React.FC = () => {
     <div className="space-y-5">
       <DisclaimerBanner />
 
+      <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 space-y-2">
+        <label className="text-xs text-slate-400">Research dataset <select aria-label="Research dataset" value={dataWindow} onChange={e => setDataWindow(e.target.value as DataWindow)} className="ml-2 max-w-full rounded border border-slate-700 bg-slate-950 p-2 text-white"><option value="latest">Latest verified NSE history</option><option value="frozen">Frozen research snapshot</option></select></label>
+        <p className="text-xs text-slate-400">{dataWindow === "latest" ? "Current completed-session history (~400 sessions); only fresh, screened symbols. Results are separate from frozen rankings and paper study selection." : "Reproducible historical snapshot. Results may not cover the latest market session."}</p>
+      </div>
       {/* Config row */}
       <div className="flex flex-wrap items-end gap-4 p-4 rounded-lg bg-slate-900/60 border border-slate-800">
         <div>

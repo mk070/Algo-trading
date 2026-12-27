@@ -23,6 +23,11 @@ from app.virtual_capital import VIRTUAL_CAPITAL_INR, require_virtual_capital
 
 logger = logging.getLogger(__name__)
 
+LATEST_HASH_PREFIX = "latest:"
+
+def research_window(config_hash: str) -> str:
+    return "latest" if (config_hash or "").startswith(LATEST_HASH_PREFIX) else "frozen"
+
 # Queue holding job specifications for sequential processing
 _job_queue: queue.Queue = queue.Queue()
 _worker_thread: Optional[threading.Thread] = None
@@ -72,6 +77,7 @@ def _worker_loop():
                     risk_pct=job_spec["risk_pct"],
                     max_positions=job_spec["max_positions"],
                     config_hash=job_spec["config_hash"],
+                    data_window=job_spec.get("data_window", "frozen"),
                 )
             except Exception as e:
                 logger.exception(f"[Lab] Unhandled error executing job {run_id}: {e}")
@@ -130,8 +136,22 @@ def _load_lab_research_bars():
     return bars, source
 
 
+def _load_latest_lab_bars():
+    """Research-only bounded current completed-session bars, not a frozen comparison."""
+    from app.engine.research_loader import load_research_bars_for_paper
+    from app.engine.calendars import get_last_completed_trading_session
+    bars, through = load_research_bars_for_paper()
+    expected = get_last_completed_trading_session("IN")
+    if through != expected:
+        raise RuntimeError("Latest completed NSE session unavailable; no silent frozen-history fallback")
+    fresh = {symbol: frame for symbol, frame in bars.items() if frame["date"].max() == expected}
+    if not fresh:
+        raise RuntimeError("No verified fresh NSE symbols with sufficient historical bars")
+    return fresh, "database_latest_verified_400_sessions"
+
+
 def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
-                 capital: float, risk_pct: float, max_positions: int, config_hash: str):
+                 capital: float, risk_pct: float, max_positions: int, config_hash: str, data_window: str = "frozen"):
     """Execute backtest in worker thread and persist results."""
     from app.db import transaction_context
     from app.lab.models_lab import LabRun, LabResult, LabTrade
@@ -147,7 +167,7 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
             run.started_at = datetime.datetime.now(datetime.timezone.utc)
 
     try:
-        bars_dict, research_source = _load_lab_research_bars()
+        bars_dict, research_source = (_load_latest_lab_bars() if data_window == "latest" else _load_lab_research_bars())
         date_min = min(pd.to_datetime(frame["date"]).min().date() for frame in bars_dict.values())
         date_max = max(pd.to_datetime(frame["date"]).max().date() for frame in bars_dict.values())
 
@@ -171,6 +191,7 @@ def _execute_job(run_id: str, strategy_id: str, holding_days: int, params: Dict,
         )
 
         summary["research_data_source"] = research_source
+        summary["research_window"] = data_window
         summary["research_date_min"] = str(date_min)
         summary["research_date_max"] = str(date_max)
 
@@ -290,6 +311,7 @@ def submit_backtest_job(
     capital: float = VIRTUAL_CAPITAL_INR,
     risk_pct: float = 0.5,
     max_positions: int = 5,
+    data_window: str = "frozen",
 ) -> str:
     """
     Create a LabRun DB record and push the job onto the serialized worker queue.
@@ -299,7 +321,11 @@ def submit_backtest_job(
     from app.lab.engine import compute_config_hash
 
     capital = require_virtual_capital(capital)
+    if data_window not in {"latest", "frozen"}:
+        raise ValueError("Unknown research data window")
     config_hash = compute_config_hash(strategy_id, params, holding_days)
+    if data_window == "latest":
+        config_hash = LATEST_HASH_PREFIX + config_hash[:64-len(LATEST_HASH_PREFIX)]
     run_id = str(uuid.uuid4())
 
     run = LabRun(
@@ -325,5 +351,6 @@ def submit_backtest_job(
         "risk_pct": risk_pct,
         "max_positions": max_positions,
         "config_hash": config_hash,
+        "data_window": data_window,
     })
     return run_id

@@ -95,3 +95,35 @@ def test_valid_study_stores_typed_selection_and_partial_stale_metadata(mem_db, m
     assert detail["staleness"]["status"] == "PARTIAL_STALE"
     assert detail["staleness"]["stale_symbols"] == ["FIXTURE"]
     assert detail["strategies"] == [{"strategy_id": "fixture-S", "holding_days": 7}]
+
+
+def test_latest_swing_backtest_requests_separate_research_window(mem_db, monkeypatch):
+    from app.lab import runner
+    captured = []
+    monkeypatch.setattr(runner, "submit_backtest_job", lambda **kw: captured.append(kw) or "test-run")
+    mem_db.add(LabStrategy(id="S01", name="Fixture", enabled=True, parameters_json="{}", config_hash="test", min_history_bars=70))
+    mem_db.flush()
+    client = TestClient(app)
+    for path, payload in [("/api/lab/run", {"strategy_id": "S01", "holding_days": 7}), ("/api/lab/run-all", {"strategy_ids": ["S01"], "holding_days": [7]})]:
+        assert client.post(path, json={**payload, "data_window": "untrusted"}).status_code == 422
+        response = client.post(path, json={**payload, "data_window": "latest"})
+        assert response.status_code == 200, response.text
+        assert response.json()["data_window"] == "latest"
+    assert len(captured) == 2 and all(row["data_window"] == "latest" for row in captured)
+
+
+def test_latest_loader_rejects_stale_and_filters_stale_symbols(monkeypatch):
+    import pandas as pd
+    from app.lab import runner
+    from app.engine import research_loader, calendars
+    last = dt.date(2026,12,24)
+    prev = dt.date(2026,12,23)
+    monkeypatch.setattr(calendars, "get_last_completed_trading_session", lambda market: last)
+    monkeypatch.setattr(research_loader, "load_research_bars_for_paper", lambda: ({"old":pd.DataFrame({"date":[prev]})}, prev))
+    with pytest.raises(RuntimeError, match="Latest completed"):
+        runner._load_latest_lab_bars()
+    monkeypatch.setattr(research_loader, "load_research_bars_for_paper", lambda: ({"old":pd.DataFrame({"date":[prev]}),"fresh":pd.DataFrame({"date":[last]})}, last))
+    bars, source = runner._load_latest_lab_bars()
+    assert list(bars) == ["fresh"] and source == "database_latest_verified_400_sessions"
+    assert runner.research_window("latest:"+"a"*57) == "latest"
+    assert runner.research_window("a"*64) == "frozen"

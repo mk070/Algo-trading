@@ -242,3 +242,25 @@ def test_backtest_is_private_read_only_and_bounded(service, monkeypatch):
     assert response.headers["cache-control"].startswith("private, no-store")
     comparison.assert_called_once()
     service[1].assert_not_called()
+
+
+def test_custom_paused_fno_strategy_is_in_backtest_comparison(service, monkeypatch):
+    from app.fno import backtest
+    from app.fno.provider import _expected_slots, IST
+    from app.engine.calendars import get_last_completed_trading_session
+    latest = get_last_completed_trading_session("IN", OPEN_NOW)
+    first = latest - dt.timedelta(days=13)
+    slots = _expected_slots(first-dt.timedelta(days=10), latest, dt.datetime.combine(latest,dt.time(15,30),IST))
+    monkeypatch.setattr(backtest.fno_provider,"_get",lambda _: {"candles":[[t.isoformat(),25000,25001,24999,25000,0] for t in slots]})
+    client=TestClient(app)
+    created=client.post("/api/fno/lab/strategies",headers=HEADERS,json={"name":"Custom backtest fixture", "template":"OPENING_RANGE","parameters":{"opening_bars":3}}).json()
+    sid=created["strategy_id"]
+    edited=client.patch("/api/fno/lab/strategies/"+sid,headers=HEADERS,json={"parameters":{"opening_bars":4}})
+    assert edited.status_code==200
+    response=client.get("/api/fno/backtest?days=14",headers=HEADERS)
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result["status"]=="READY"
+    chosen=next(x for x in result["strategies"] if x["strategy_id"]==sid)
+    assert chosen["revision"]==2 and not chosen["enabled"] and chosen["parameters"]=={"opening_bars":4}
+    assert chosen["closed_sample_net_pnl"] is None and result["archive_samples"]==0
