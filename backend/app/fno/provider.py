@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from app.engine.calendars import get_expected_trading_days, get_last_completed_trading_session, get_session_hours, is_market_open
+from app.engine.calendars import get_expected_trading_days, get_last_completed_continuous_session as get_last_completed_trading_session, get_session_hours, is_market_open
 from app.providers.base import as_utc_timestamp
 from app.providers.request_layer import CircuitBreakerOpenError, ProviderRateLimitError, rate_limit_delay, request_layers
 from app.settings import settings

@@ -331,29 +331,67 @@ def is_session_completed(market: str, now: Optional[datetime.datetime] = None) -
     return False
 
 
-def get_last_completed_trading_session(market: str = "IN", now: Optional[datetime.datetime] = None) -> datetime.date:
-    """Returns the date of the most recent fully completed trading session.
+# NSE CAS v2 became live on 2026-12-07 (CMTR77754/FAOP77753, 2026-12-03).
+# Continuous cash/NIFTY research windows still end at 15:30; eligible cash
+# securities complete the closing auction price-discovery/matching by 15:45.
+# Use the later bar-finalization boundary for ALL daily IN data: callers
+# can mix CAS and non-CAS instruments and must not promote a partial day.
+NSE_CAS_V2_EFFECTIVE = datetime.date(2026, 12, 7)
 
-    Accounts for exchange closures, weekends, and early closes (Muhurat etc.).
-    If the session on `now`'s local date is currently open or pre-open, returns
-    the prior completed session.
-    """
+
+def get_daily_bar_finalization_time(market: str, d: datetime.date) -> datetime.time:
+    """Conservative EOD data boundary, NOT an intraday trading window."""
+    start, end, _ = get_session_hours(market, d)
+    if (market.upper() in ("IN", "NSE") and d >= NSE_CAS_V2_EFFECTIVE
+            and start == datetime.time(9, 15) and end == datetime.time(15, 30)):
+        return datetime.time(15, 45)
+    return end
+
+
+def is_daily_session_completed(market: str, now: Optional[datetime.datetime] = None) -> bool:
+    """True only once continuous trading and any regular cash CAS have ended."""
+    now_utc = now or datetime.datetime.now(datetime.timezone.utc)
+    if not is_session_completed(market, now_utc):
+        return False
+    if market.upper() not in ("IN", "NSE"):
+        return True
+    local = now_utc.astimezone(ZoneInfo("Asia/Kolkata"))
+    return local.time() >= get_daily_bar_finalization_time(market, local.date())
+
+
+def is_daily_finalization_pending(market: str, now: Optional[datetime.datetime] = None) -> bool:
+    """Distinguish an unfinished closing auction from a completed daily session."""
+    clock = now or datetime.datetime.now(datetime.timezone.utc)
+    return is_session_completed(market, clock) and not is_daily_session_completed(market, clock)
+
+
+def _last_completed_session(market: str, now: Optional[datetime.datetime], *, daily: bool) -> datetime.date:
     m = market.upper()
     now_utc = now or datetime.datetime.now(datetime.timezone.utc)
     tz_name = "Asia/Kolkata" if m in ("IN", "NSE") else "America/New_York"
-    tz = ZoneInfo(tz_name)
-    now_local = now_utc.astimezone(tz)
-    today = now_local.date()
-
-    # If today was a trading day and has completed, today is the last completed session
-    if not is_exchange_holiday(m, today) and is_session_completed(m, now_utc):
+    today = now_utc.astimezone(ZoneInfo(tz_name)).date()
+    completed = is_daily_session_completed if daily else is_session_completed
+    if not is_exchange_holiday(m, today) and completed(m, now_utc):
         return today
 
-    # Otherwise step back day by day until finding an open trading day
     cur = today - datetime.timedelta(days=1)
     while is_exchange_holiday(m, cur):
         cur -= datetime.timedelta(days=1)
     return cur
+
+
+def get_last_completed_trading_session(market: str = "IN", now: Optional[datetime.datetime] = None) -> datetime.date:
+    """Latest finalized DAILY session; for India regular CAS dates use 15:45 IST.
+
+    Does not change market-open, 15-minute candle or holding-session semantics.
+    The conservative boundary avoids incomplete same-date OHLC becoming EOD data.
+    """
+    return _last_completed_session(market, now, daily=True)
+
+
+def get_last_completed_continuous_session(market: str = "IN", now: Optional[datetime.datetime] = None) -> datetime.date:
+    """Latest continuous research session (unchanged 09:15-15:30 IN window)."""
+    return _last_completed_session(market, now, daily=False)
 
 
 def get_completed_sessions_held_count(

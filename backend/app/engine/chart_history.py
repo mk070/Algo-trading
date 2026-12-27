@@ -15,6 +15,7 @@ import pandas as pd
 from app.engine.calendars import (
     NSE_TRADING_HOLIDAYS,
     US_EXCHANGE_HOLIDAYS,
+    get_last_completed_continuous_session,
     get_last_completed_trading_session,
     is_market_open,
 )
@@ -246,7 +247,7 @@ def load_chart_history(manager, *, symbol: str, market: str, tf: str, n: int, db
         raise ValueError("Older-date pagination is supported for daily and weekly charts only")
 
     today = now.astimezone(_zone(market)).date()
-    completed = get_last_completed_trading_session(market, now)
+    completed = (get_last_completed_continuous_session if kind == "intraday" else get_last_completed_trading_session)(market, now)
     current = before is None and is_market_open(market, now)
     interval = _INTRADAY.get(tf, 1)
     size = min(max(1, n), MAX_INTRADAY_PAGE if kind == "intraday" else

@@ -20,12 +20,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.db import check_db_health, get_db
+from app.engine.calendars import is_daily_finalization_pending
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/lab", tags=["Strategy Lab — Paper"])
 _evaluation_lock = Lock()
+_DAILY_FINALIZATION_REASON = "NSE closing auction has not finished. Daily data may finalize from 15:45 IST; no evaluation or data refresh started."
 
 
 def _require_lab_paper():
@@ -59,6 +61,8 @@ def _trigger_evaluate(study_id: str, db: Session):
     Returns evaluation_id on success.
     """
     _require_lab_paper()
+    if is_daily_finalization_pending("IN"):
+        return {"status": "WAITING_DAILY_FINALIZATION", "reason": _DAILY_FINALIZATION_REASON}
     from app.lab.models_lab import LabStudy
     study = db.query(LabStudy).filter(LabStudy.id == study_id).first()
     if not study:
@@ -406,6 +410,10 @@ def _run_nightly_evaluation(db: Session, study_id: Optional[str] = None):
     status/counts so the workflow cannot silently pass when no study or fresh data exists.
     """
     _require_lab_paper()
+    if is_daily_finalization_pending("IN"):
+        return {"status": "WAITING_DAILY_FINALIZATION", "evaluated": 0, "successful": 0,
+                "reason": _DAILY_FINALIZATION_REASON, "data_through_date": None,
+                "ingest_summary": {"status": "SKIPPED"}, "results": []}
     from app.lab.models_lab import LabStudy
     from app.lab.evaluator import evaluate_study
     from app.lab.persist import persist_evaluation_result

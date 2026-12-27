@@ -5,7 +5,7 @@ from urllib.parse import quote
 from app.fno.engine import IST, OPEN_TIME, MARKET_CLOSE, ENTRY_CUTOFF, _normalize_candles, evaluate_rule
 from app.fno.strategy_rules import TREND, default_definitions
 from app.fno.provider import UNDERLYING_KEY, _expected_slots, _normalized_candles, fno_provider, DataUnavailable
-from app.engine.calendars import (get_expected_trading_days, get_last_completed_trading_session,
+from app.engine.calendars import (get_expected_trading_days, get_last_completed_continuous_session as get_last_completed_trading_session,
                                   get_session_hours, NSE_TRADING_HOLIDAYS)
 
 REPLAY_LOOKBACK_DAYS = 30

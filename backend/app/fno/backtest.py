@@ -9,7 +9,7 @@ from dateutil.relativedelta import relativedelta
 from urllib.parse import quote
 
 from app.engine.calendars import (NSE_TRADING_HOLIDAYS, get_expected_trading_days,
-                                  get_last_completed_trading_session, get_session_hours)
+                                  get_last_completed_continuous_session as get_last_completed_trading_session, get_session_hours)
 from app.fno.engine import (IST, OPEN_TIME, MARKET_CLOSE, ENTRY_CUTOFF, _normalize_candles,
                             evaluate_rule, required_time, validate_contract, size_one_lot,
                             executable_price, option_fees, FEE_MODEL_DATE, FEE_SOURCE)

@@ -40,3 +40,12 @@ To solve this within the existing architectural constraints without silent assum
 | **External Trigger (GitHub Actions / BetterStack)** | **High:** Free GitHub Actions workflow or BetterStack ping triggers an authenticated POST/CLI daily. | **$0 / month** | Dependable free alternative to keep the dyno awake or trigger execution. |
 
 *Notice: No subscription has been modified or upgraded. The free Cron Job design provides the safest available execution path within current zero-cost constraints.*
+
+
+### NSE closing-auction daily-bar finalization (effective 7 December 2026)
+
+NSE's December 3 go-live notices [Capital Market CMTR77754](https://nsearchives.nseindia.com/content/circulars/CMTR77754.pdf) and [F&O FAOP77753](https://nsearchives.nseindia.com/content/circulars/FAOP77753.pdf), and its [CAS FAQ (Q2, Q7, Q12, Q13, Q17)](https://nsearchives.nseindia.com/web/mediaattachment/2026-11/FAQs_for_CM_and_FO_FOR_CAS_2.0_20261109152618.pdf), establish the revised regular-session timings. Equity cash continuous trading remains 09:15–15:30 IST; eligible derivatives-listed equity securities enter the closing auction to determine their official close, with matching through 15:45 IST. Non-expiring index derivatives and stock derivatives may continue through 15:45 IST (expiring index contracts cease at 15:30 on expiry day). These are exchange timings, **not a strategy rule change**.
+
+To avoid treating any mixed-universe partial daily bar as finalized, `get_last_completed_trading_session` now uses the conservative 15:45 IST daily cutoff on regular NSE sessions from December 7 onward. Manual Swing study/nightly evaluation in the 15:30–15:45 closing-auction gap returns `WAITING_DAILY_FINALIZATION` before data refresh/persistence/notifications; the usual after-close 17:15 / 18:45 jobs remain unchanged. 15:45 is the earliest finalization boundary, not a guarantee a provider has published the complete candle; all existing per-symbol data checks still apply. Historical day membership, previous close rules, US times, holiday and explicit special-session handling remain unchanged.
+
+F&O uses `get_last_completed_continuous_session` to retain its frozen NIFTY 25×15-minute regular-session research data, 09:30 observation start, 14:30 entry cutoff, and 15:15 exit cap. No new observations or entries are authorized in the 15:30–15:45 exchange extension. Research window status should not be confused with the exchange being closed.
