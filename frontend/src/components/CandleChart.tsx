@@ -37,7 +37,6 @@ import {
 } from 'lucide-react';
 import { apiClient, CandleBar, StrategyOverlay, BarsResponse, BarsHistory } from '../api/client';
 import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, longPositionPrimitive, validPlannedSetup, setupAnchorIndex, plannedSetupPrimitive } from './chartTradeOverlay';
-import { TradingViewRealtimeChart } from './TradingViewRealtimeChart';
 import { tradingViewChartUrl } from '../utils/tradingView';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 
@@ -394,12 +393,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const effectiveTarget2 = planValid ? strategyData?.target2 : null;
   const effectiveEntryHigh = planValid ? strategyData?.entry_zone_high : undefined;
   const planAnchor = planValid ? setupAnchorIndex(chartBars, strategyData?.setup_session, market) : -1;
-  const [externalTvRequested, setUseTradingViewStream] = useState<boolean>(false);
-  const useTradingViewStream = market !== 'IN' && externalTvRequested;
 
   // Build Lightweight Chart instance
   useEffect(() => {
-    if (!chartContainerRef.current || chartBars.length === 0 || useTradingViewStream) return;
+    if (!chartContainerRef.current || chartBars.length === 0) return;
 
     // Clean previous chart instance
     if (chartInstanceRef.current) {
@@ -747,7 +744,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     tradeSegments,
     tradePosition,
     auditMode,
-    useTradingViewStream,
   ]);
 
   // Handle click on drawing overlay
@@ -938,19 +934,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </div> : <span className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">{timeframe} recorded candles</span>}
 
           {/* Independent external reference, not the paper record. */}
-          {!staticDataset && market === 'IN' && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" title="Open the same exchange symbol on TradingView; its widget restricts NSE charts" className="px-2.5 py-1 rounded-md border border-slate-800 text-xs text-slate-300 hover:text-white">TradingView site</a>}
-          {!staticDataset && market !== 'IN' && <button
-            onClick={() => setUseTradingViewStream(!useTradingViewStream)}
-            className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition ${
-              useTradingViewStream
-                ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
-                : 'bg-slate-950/80 border-slate-800 text-slate-400 hover:text-white'
-            }`}
-            title="Toggle independent external TradingView reference (may be delayed or unavailable)"
-          >
-            <Zap className={`w-3.5 h-3.5 ${useTradingViewStream ? 'text-emerald-400 fill-emerald-400' : 'text-amber-400'}`} />
-            <span>{useTradingViewStream ? 'External chart' : 'TradingView reference'}</span>
-          </button>}
+          {!staticDataset && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" title="Open independent TradingView website; data may differ or be delayed" className="px-2.5 py-1 rounded-md border border-slate-800 text-xs text-slate-300 hover:text-white">TradingView site</a>}
 
           {/* Live / Feed Status Pill */}
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border bg-slate-950/60 border-slate-800">
@@ -1007,7 +991,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       )}
 
       {/* History controls: range changes zoom the observed data, never synthesize candles. */}
-      {!useTradingViewStream && <div className="px-3 sm:px-5 py-2 bg-slate-950 border-b border-slate-800 flex items-center gap-2 flex-wrap text-xs">
+      <div className="px-3 sm:px-5 py-2 bg-slate-950 border-b border-slate-800 flex items-center gap-2 flex-wrap text-xs">
         <span className="text-slate-400">Range</span>
         {planValid && <button type="button" aria-expanded={showSetupTools} onClick={()=>setShowSetupTools(v=>!v)} className="min-h-[36px] px-2 rounded border border-slate-700 text-slate-300">Chart tools {showSetupTools ? '▴' : '▾'}</button>}
         {([[1,'1D'],[5,'5D'],[30,'1M'],[90,'3M'],[180,'6M'],['YTD','YTD'],[365,'1Y'],[730,'2Y'],[1826,'5Y']] as const).map(([days,label]) =>
@@ -1024,7 +1008,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         <span className="text-slate-500 text-[10px]">Ranges zoom loaded candles; pan left or load older for additional history.</span>
         {history?.note && <p className="basis-full text-slate-400 text-[11px]">{history.note}</p>}
         {pageNotice && <p role="status" className="basis-full text-amber-300 text-[11px]">{pageNotice}</p>}
-      </div>}
+      </div>
 
       {/* 2. Advanced tools are available on demand; the planned chart defaults to a clear pane. */}
       {(!planValid || showSetupTools) && <div className="px-3 sm:px-5 py-2 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2 text-xs overflow-x-auto scrollbar-none">
@@ -1435,30 +1419,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         </div>
       )}
 
-      {/* 5. Chart Body: Lightweight Charts Canvas + Interactive SVG Drawing Overlay OR TradingView Realtime */}
+      {/* 5. Chart Body: native Lightweight Charts and interactive drawing overlay */}
       <div className={`relative w-full flex-1 ${planValid && !isExpanded ? 'min-h-[330px]' : isExpanded ? 'min-h-[460px] sm:min-h-[720px] h-full sm:h-[calc(100vh-140px)]' : 'min-h-[380px] sm:min-h-[560px] h-[400px] sm:h-[560px]'} bg-slate-950`}
         style={planValid && !isExpanded ? {height:'clamp(330px, calc(100dvh - 325px), 650px)',flex:'0 0 auto'} : undefined}>
-        {!staticDataset && useTradingViewStream ? (
-          <TradingViewRealtimeChart
-            symbol={symbol}
-            market={market}
-            height={isExpanded ? 720 : 560}
-            initialInterval={
-              timeframe === '15m'
-                ? '15'
-                : timeframe === '5m'
-                ? '5'
-                : timeframe === '1m'
-                ? '1'
-                : timeframe === '1h'
-                ? '60'
-                : timeframe === '1W'
-                ? 'W'
-                : 'D'
-            }
-          />
-        ) : (
-          <>
             {loading && (
               <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/70 backdrop-blur-sm text-slate-400 text-sm gap-2">
                 <RefreshCw className="w-6 h-6 animate-spin text-indigo-400" />
@@ -1477,14 +1440,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
                   >
                     Retry Load
                   </button>
-                  {!staticDataset && market === 'IN' && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" className="px-3.5 py-1.5 rounded-lg border border-slate-600 text-white text-xs font-semibold">Open on TradingView</a>}
-                  {!staticDataset && market !== 'IN' && <button
-                    onClick={() => setUseTradingViewStream(true)}
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg transition"
-                  >
-                    <Zap className="w-3.5 h-3.5 fill-white" />
-                    Open external TradingView reference
-                  </button>}
+                  {!staticDataset && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" className="px-3.5 py-1.5 rounded-lg border border-slate-600 text-white text-xs font-semibold">Open on TradingView</a>}
                 </div>
               </div>
             )}
@@ -1614,8 +1570,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             return null;
           })}
         </svg>
-      </>
-    )}
   </div>
 
       {/* 4. Bottom Status & Crosshair Bar: Live OHLCV, RSI, ATR, and Range Info */}
@@ -1656,7 +1610,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </div>
         )}
         <div className="flex items-center gap-3 text-[11px] text-slate-500">
-          <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer" className="text-slate-400 hover:text-white">TradingView Lightweight Charts</a>
+          <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="text-slate-400 hover:text-white">TradingView Lightweight Charts</a>
           <span>{chartBars.length} Bars Loaded</span>
           <span>•</span>
           <span>{timeframe} Interval</span>

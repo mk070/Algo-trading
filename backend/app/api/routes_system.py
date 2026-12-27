@@ -22,6 +22,7 @@ from app.notify.dispatcher import dispatcher
 from app.notify.telegram import telegram_notifier
 from app.providers.base import ProviderHealth, Quote, QuoteFreshness
 from app.providers.manager import provider_manager
+from app.providers.display_fields import display_fields
 from app.settings import settings
 from app.cache import shared_cache, cached_json_response
 from app.telemetry import tracker, current_tag_ctx
@@ -1705,65 +1706,43 @@ def get_heatmap(
     advancing/declining counts, and volume for the interactive Market Heatmap.
     """
     stocks = universe_manager.load_universe(market)
-    if not stocks:
-        return {"market": market, "sectors": [], "total": 0, "advancing": 0, "declining": 0}
-
     symbols = [s.symbol for s in stocks]
-    quotes = provider_manager.get_quotes(symbols, market=market, db=db)
-
+    quotes = provider_manager.get_quotes(symbols, market=market, db=db) if symbols else {}
+    market_open = is_market_open(market)
     sectors_map: Dict[str, List[Dict[str, Any]]] = {}
-    advancing = 0
-    declining = 0
-    unchanged = 0
-
+    advancing = declining = unchanged = unavailable = fresh_changes = 0
     for s in stocks:
-        q = quotes.get(s.symbol)
-        price = q.price if q else None
-        chg = q.change if q else 0.0
-        chg_pct = q.change_pct if q else 0.0
-        vol = q.day_volume if q else 0.0
-
-        if chg_pct > 0.05:
+        fields = display_fields(quotes.get(s.symbol))
+        chg_pct = fields["change_pct"]
+        if chg_pct is None:
+            unavailable += 1
+        elif chg_pct > 0.05:
             advancing += 1
         elif chg_pct < -0.05:
             declining += 1
         else:
             unchanged += 1
-
+        if market_open and chg_pct is not None and fields["freshness"] == "FRESH" and fields["is_realtime"]:
+            fresh_changes += 1
         sec = s.sector or "General"
         sectors_map.setdefault(sec, []).append({
-            "symbol": s.symbol,
-            "name": s.name,
-            "sector": sec,
-            "industry": s.industry,
-            "price": round(price, 2) if price else None,
-            "change": round(chg, 2) if chg is not None else 0.0,
-            "change_pct": round(chg_pct, 2) if chg_pct is not None else 0.0,
-            "volume": vol,
-            "is_positive": chg_pct >= 0,
+            "symbol": s.symbol, "name": s.name, "sector": sec, "industry": s.industry,
+            **fields,
+            "price": round(fields["price"], 2) if fields["price"] is not None else None,
+            "change": round(fields["change"], 2) if fields["change"] is not None else None,
+            "change_pct": round(chg_pct, 2) if chg_pct is not None else None,
+            "is_positive": chg_pct >= 0 if chg_pct is not None else None,
         })
-
     sectors_list = []
     for sec_name, sec_stocks in sectors_map.items():
-        avg_chg = sum(st["change_pct"] for st in sec_stocks) / len(sec_stocks) if sec_stocks else 0.0
-        sec_stocks.sort(key=lambda x: abs(x["change_pct"]), reverse=True)
-        sectors_list.append({
-            "name": sec_name,
-            "count": len(sec_stocks),
-            "average_change_pct": round(avg_chg, 2),
-            "is_positive": avg_chg >= 0,
-            "stocks": sec_stocks,
-        })
-
+        changes = [st["change_pct"] for st in sec_stocks if st["change_pct"] is not None]
+        avg_chg = sum(changes) / len(changes) if changes else None
+        sec_stocks.sort(key=lambda x: (x["change_pct"] is not None, abs(x["change_pct"] or 0)), reverse=True)
+        sectors_list.append({"name": sec_name, "count": len(sec_stocks), "known_changes": len(changes),
+            "average_change_pct": round(avg_chg, 2) if avg_chg is not None else None,
+            "is_positive": avg_chg >= 0 if avg_chg is not None else None, "stocks": sec_stocks})
     sectors_list.sort(key=lambda s: len(s["stocks"]), reverse=True)
-
-    return {
-        "market": market,
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "total_stocks": len(stocks),
-        "advancing": advancing,
-        "declining": declining,
-        "unchanged": unchanged,
-        "sectors": sectors_list,
-    }
-
+    return {"market": market, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "market_session_open": market_open, "total_stocks": len(stocks), "advancing": advancing, "declining": declining,
+        "unchanged": unchanged, "unavailable": unavailable, "known_changes": advancing + declining + unchanged,
+        "fresh_changes": fresh_changes, "sectors": sectors_list}

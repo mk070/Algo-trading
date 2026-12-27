@@ -52,10 +52,15 @@ interface WatchlistItemData {
   notes?: string;
   source: string;
   last_price?: number | null;
-  day_change_pct: number;
-  day_volume: number;
+  day_change_pct: number | null;
+  day_volume: number | null;
+  quote_source?: string | null;
+  exchange_ts?: string | null;
+  signal_freshness?: string;
+  signal_session?: string | null;
   freshness: string;
   is_realtime: boolean;
+  market_session_open?: boolean;
   setup: string;
   state: string;
   filter_category?: string;
@@ -141,7 +146,9 @@ function StockRow({
   onToggleExpand: (sym: string) => void;
   flash?: 'UP' | 'DOWN';
 }) {
-  const isUp = row.day_change_pct >= 0;
+  const knownMove = row.day_change_pct != null;
+  const isUp = knownMove && row.day_change_pct! > 0;
+  const isDown = knownMove && row.day_change_pct! < 0;
 
   return (
     <>
@@ -189,13 +196,12 @@ function StockRow({
         <td className="px-3 py-2.5 text-right">
           <span
             className={`inline-flex items-center gap-0.5 font-mono font-bold text-xs tabular-nums px-2 py-0.5 rounded ${
-              isUp
-                ? 'bg-emerald-950 text-emerald-400 border border-emerald-900'
-                : 'bg-rose-950 text-rose-400 border border-rose-900'
+              isUp ? 'bg-emerald-950 text-emerald-400 border border-emerald-900'
+                : isDown ? 'bg-rose-950 text-rose-400 border border-rose-900' : 'bg-slate-800 text-slate-300 border border-slate-700'
             }`}
           >
-            {isUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-            {isUp ? '+' : ''}{row.day_change_pct.toFixed(2)}%
+            {isUp ? <TrendingUp className="w-3 h-3" /> : isDown ? <TrendingDown className="w-3 h-3" /> : null}
+            {knownMove ? `${isUp ? '+' : ''}${row.day_change_pct!.toFixed(2)}%` : 'Unavailable'}
           </span>
         </td>
 
@@ -211,7 +217,7 @@ function StockRow({
               {row.dist_trigger_pct > 0 ? `${row.dist_trigger_pct.toFixed(1)}%` : 'Triggered'}
             </span>
           ) : (
-            <span className="text-slate-600 font-sans text-[11px]">Building Base</span>
+            <span className="text-slate-600 font-sans text-[11px]">{row.trigger != null ? 'Quote unavailable' : '—'}</span>
           )}
         </td>
 
@@ -224,13 +230,15 @@ function StockRow({
         <td className="px-3 py-2.5 text-right">
           <span
             className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase ${
-              row.freshness === 'FRESH'
+              row.freshness === 'FRESH' && row.is_realtime && row.market_session_open !== false
                 ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                 : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
             }`}
           >
-            {row.freshness}
+            {row.freshness === 'PREVIOUS SNAPSHOT' ? row.freshness : row.market_session_open === false && row.last_price != null ? 'MARKET CLOSED' : row.freshness === 'FRESH' && !row.is_realtime ? 'NOT REALTIME' : row.freshness}
           </span>
+          {row.quote_source && <div className="text-[10px] text-slate-400">{row.quote_source}</div>}
+          {row.exchange_ts && <time className="text-[10px] text-slate-400 whitespace-nowrap" dateTime={row.exchange_ts}>{new Date(row.exchange_ts).toLocaleString()}</time>}
         </td>
 
         {/* Actions */}
@@ -269,14 +277,15 @@ function StockRow({
               {row.first_failing_check ? (
                 <div className="flex items-center gap-2 text-xs text-slate-400">
                   <AlertCircle className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" />
-                  <span><strong className="text-slate-300">First failing check:</strong> {row.first_failing_check}</span>
+                  <span><strong className="text-slate-300">{row.filter_category === 'BLOCKED' || row.filter_category === 'NO_SETUP' ? 'Recorded guardrail detail:' : 'Recorded setup detail:'}</strong> {row.first_failing_check}</span>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 text-xs text-emerald-400">
-                  <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>Passes all baseline filters</span>
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <Info className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span>{row.filter_category === 'VALID_SETUP' || row.filter_category === 'NEAR_BREAKOUT' ? 'Recorded setup; check current quote status' : 'No verified failing-check detail recorded'}</span>
                 </div>
               )}
+              {row.signal_freshness && <span className="text-xs text-slate-400">Scan: {row.signal_session ?? 'Unavailable'} · {row.signal_freshness}</span>}
               {row.notes && (
                 <div className="flex items-center gap-2 text-xs text-slate-500">
                   <Info className="w-3.5 h-3.5 flex-shrink-0" />
@@ -295,10 +304,18 @@ function StockRow({
 }
 
 // ─── Main Component ────────────────────────────────────────────────────────
-export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) => {
+const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => {
   const [watchlists, setWatchlists] = useState<WatchlistInfo[]>([]);
   const [activeListId, setActiveListId] = useState<number | null>(null);
-  const [items, setItems] = useState<WatchlistItemData[]>([]);
+  const [storedItems, setItems] = useState<WatchlistItemData[]>([]);
+  const [itemsListId, setItemsListId] = useState<number | null>(null);
+  const items = itemsListId === activeListId ? storedItems : [];
+  const [listError,setListError] = useState<string|null>(null);
+  const [itemsError,setItemsError] = useState<string|null>(null);
+  const activeIdRef = React.useRef(activeListId);
+  activeIdRef.current = activeListId;
+  const itemRequest = React.useRef(0);
+  const listRequest = React.useRef(0);
   const [activeFilter, setActiveFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -332,16 +349,19 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
   const [searchQuery, setSearchQuery] = useState('');
 
   const fetchWatchlists = async () => {
+    const seq = ++listRequest.current;
     try {
       const data = await apiClient.getWatchlists(currentMarket);
-      setWatchlists(data || []);
-      if (data && data.length > 0) {
-        if (!activeListId || !data.some((w: any) => w.id === activeListId)) {
-          setActiveListId(data[0].id);
-        }
-      }
+      if (seq !== listRequest.current) return;
+      const lists: WatchlistInfo[] = (data || []).filter((w: WatchlistInfo) => w.market === currentMarket);
+      setWatchlists(lists);
+      setListError(null);
+      setActiveListId(prev => lists.some(w=>w.id===prev) ? prev : lists[0]?.id ?? null);
+      if (!lists.length) setLoading(false);
     } catch (e) {
-      console.error('Error loading watchlists:', e);
+      if (seq !== listRequest.current) return;
+      setListError('Could not load watchlists. Please retry.');
+      setLoading(false);
     }
   };
 
@@ -350,16 +370,20 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
   itemsRef.current = items;
 
   const fetchItems = async (wlId: number, isSilent = false) => {
+    if (activeIdRef.current !== wlId) return;
+    const seq = ++itemRequest.current;
     try {
       if (!isSilent) setRefreshing(true);
       const res = await apiClient.getWatchlistItems(wlId);
-      if (res?.items) {
+      if (seq !== itemRequest.current || activeIdRef.current !== wlId) return;
+      if (res?.watchlist?.id !== wlId || res?.watchlist?.market !== currentMarket || !Array.isArray(res?.items)) throw new Error('Invalid watchlist snapshot');
+      if (res.items) {
         // Compute live price diffs to flash tickers (Bloomberg Terminal mode)
         const oldItems = itemsRef.current;
         const newFlashes: Record<string, 'UP' | 'DOWN'> = {};
         res.items.forEach((newItem: any) => {
           const oldItem = oldItems.find((it) => it.symbol === newItem.symbol);
-          if (oldItem && oldItem.last_price != null && newItem.last_price != null && oldItem.last_price !== newItem.last_price) {
+          if (oldItem && newItem.freshness === 'FRESH' && newItem.is_realtime && newItem.market_session_open !== false && oldItem.last_price != null && newItem.last_price != null && oldItem.last_price !== newItem.last_price) {
             newFlashes[newItem.symbol] = newItem.last_price > oldItem.last_price ? 'UP' : 'DOWN';
           }
         });
@@ -376,11 +400,13 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
         }
 
         setItems(res.items);
+        setItemsListId(wlId);
+        setItemsError(null);
       }
     } catch (e) {
-      if (!isSilent) console.error('Error fetching watchlist items:', e);
+      if (seq===itemRequest.current && activeIdRef.current===wlId) setItemsError('Could not refresh quotes.');
     } finally {
-      if (!isSilent) {
+      if (seq===itemRequest.current && activeIdRef.current===wlId) {
         setLoading(false);
         setRefreshing(false);
       }
@@ -394,7 +420,12 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
   }, [currentMarket]);
 
   useEffect(() => {
+    setItemsError(null);
+    setPriceFlashes({});
+    setExpandedRows(new Set());
+    setLoading(Boolean(activeListId));
     if (activeListId) fetchItems(activeListId, false);
+    return () => { ++itemRequest.current; };
   }, [activeListId]);
 
   // 15s quote polling (paused when tab hidden or outside market hours)
@@ -621,8 +652,9 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
         </div>
         <button
           onClick={() => activeListId && fetchItems(activeListId)}
+          aria-label="Refresh"
           disabled={refreshing}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-xs text-slate-400 hover:text-white flex-shrink-0"
+          className="flex min-h-[44px] min-w-[44px] justify-center items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-xs text-slate-400 hover:text-white flex-shrink-0"
         >
           <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin text-indigo-400' : ''}`} />
           <span className="hidden sm:inline">{refreshing ? 'Refreshing...' : 'Refresh'}</span>
@@ -739,6 +771,7 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
       )}
 
       {/* ── Table or empty states ── */}
+      {(listError || itemsError) && <div role="alert" className="rounded-xl border border-amber-900 bg-amber-950/30 p-3 text-xs text-amber-200 flex flex-wrap gap-2 items-center justify-between"><span>{listError ?? (items.length ? `${itemsError} Showing previous snapshot, not current quotes.` : itemsError)}</span><button className="px-3 py-2 rounded border border-amber-800" onClick={()=>listError?void fetchWatchlists():activeListId&&void fetchItems(activeListId)}>Retry</button></div>}
       {loading && items.length === 0 ? (
         <div className="h-48 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-center gap-3 text-slate-500">
           <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
@@ -751,6 +784,8 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
             Clear filters
           </button>
         </div>
+      ) : items.length === 0 && (listError || itemsError) ? (
+        <div className="rounded-xl border border-slate-800 p-6 text-slate-400 text-xs text-center">Watchlist data unavailable.</div>
       ) : items.length === 0 ? (
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-12 text-center flex flex-col items-center gap-3">
           <Sparkles className="w-8 h-8 text-indigo-400" />
@@ -779,7 +814,7 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
                 {filteredItems.map((row) => (
                   <StockRow
                     key={row.id}
-                    row={row}
+                    row={itemsError ? { ...row, freshness: 'PREVIOUS SNAPSHOT', is_realtime: false, dist_trigger_pct: null, dist_stop_pct: null } : row}
                     market={currentMarket}
                     onOpenChart={setChartSymbol}
                     onRemove={handleRemoveItem}
@@ -956,3 +991,5 @@ export const WatchlistPage: React.FC<WatchlistPageProps> = ({ currentMarket }) =
     </div>
   );
 };
+
+export const WatchlistPage: React.FC<WatchlistPageProps> = (props) => <WatchlistWorkspace key={props.currentMarket} {...props}/>;

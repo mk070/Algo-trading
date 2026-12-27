@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.engine.symbol_normalizer import SymbolResolution, symbol_normalizer
-from app.models import Position, Signal, Watchlist, WatchlistItem
+from app.models import Position, Scan, Signal, Watchlist, WatchlistItem
+from app.engine.calendars import get_last_completed_trading_session, is_market_open
+from app.providers.display_fields import display_fields, number_or_none
 from app.providers.manager import provider_manager
 
 logger = logging.getLogger(__name__)
@@ -216,7 +218,7 @@ def get_watchlist_items(
     )
 
     symbols = [it.symbol for it in items]
-    quotes = provider_manager.get_quotes(symbols, market=wl.market)
+    quotes = provider_manager.get_quotes(symbols, market=wl.market, db=db) if symbols else {}
 
     # Check for active signals in DB to associate trigger, stop, and failure reasons
     active_signals = (
@@ -225,7 +227,13 @@ def get_watchlist_items(
         .order_by(Signal.created_at.desc())
         .all()
     )
-    sig_map = {s.symbol: s for s in active_signals}
+    sig_map = {}
+    for signal in active_signals:
+        sig_map.setdefault(signal.symbol, signal)  # newest first; never overwrite with an older record
+    scan_ids = {sig.scan_id for sig in sig_map.values() if sig.scan_id is not None}
+    scan_dates = {scan.id: scan.session_date for scan in db.query(Scan).filter(Scan.id.in_(scan_ids), Scan.market == wl.market).all()} if scan_ids else {}
+    latest_completed = get_last_completed_trading_session(wl.market)
+    market_open = is_market_open(wl.market)
 
     # Check for open positions to show "Already Held"
     open_positions = (
@@ -247,27 +255,25 @@ def get_watchlist_items(
     results = []
     for it in items:
         sym = it.symbol
-        q = quotes.get(sym) or quotes.get(f"BSE:{sym}") or quotes.get(f"NSE:{sym}") or quotes.get(sym.replace("BSE:", "").replace("NSE:", ""))
+        q = quotes.get(sym)  # manager returns quotes keyed by requested symbol; do not cross-match exchanges
         sig = sig_map.get(sym)
 
-        last_price = (q.price or q.last_price) if q else (sig.trigger if sig else None)
-        day_change = 0.0
-        if q:
-            if q.change_pct is not None:
-                day_change = float(q.change_pct)
-            elif hasattr(q, "pct_change"):
-                day_change = float(q.pct_change)
-            elif getattr(q, "prev_close", None) and float(q.prev_close) > 0 and q.price:
-                day_change = round(((q.price - q.prev_close) / q.prev_close) * 100.0, 2)
-
+        fields = display_fields(q)
+        last_price = fields["price"]
+        day_change = fields["change_pct"]
         setup = sig.setup if sig else "MONITORING"
         state = sig.state if sig else "WATCHLIST"
-        rs_rank = sig.rs_rank if sig else 0.50
-
-        # Only valid setups have an actionable trigger and stop loss
-        has_valid_setup = sig is not None and sig.state not in ("NO_SETUP", "MONITORING", "WATCHLIST") and sig.setup in ("VCP", "BREAKOUT", "PULLBACK") and (sig.trigger or 0) > 0
-        trigger = sig.trigger if (has_valid_setup and sig) else None
-        stop = sig.stop if (has_valid_setup and sig) else None
+        rs_rank = number_or_none(sig.rs_rank) if sig else None
+        scan_date = scan_dates.get(sig.scan_id) if sig else None
+        recent = bool(scan_date and scan_date >= latest_completed)
+        blocked = state in {"BLOCKED", "INVALIDATED", "EXTENDED", "EXPIRED", "SKIPPED"} or bool(sig and sig.valid_until and sig.valid_until < latest_completed)
+        valid_states = {"VALID_SETUP", "APPROACHING", "PRE_BREAKOUT_WATCHLIST", "TRIGGERED_PROVISIONAL", "TRIGGERED_CONFIRMED", "BUY_CONFIRMED"}
+        trigger_value = number_or_none(sig.trigger) if sig else None
+        stop_value = number_or_none(sig.stop) if sig else None
+        has_valid_setup = bool(sig and recent and not blocked and state in valid_states and setup in {"VCP", "BREAKOUT", "PULLBACK"} and trigger_value is not None and stop_value is not None and 0 < stop_value < trigger_value)
+        trigger = trigger_value if has_valid_setup else None
+        stop = stop_value if has_valid_setup else None
+        fresh_quote = market_open and fields["freshness"] == "FRESH" and fields["is_realtime"]
 
         # Check if already held
         is_held = sym in held_symbols
@@ -287,12 +293,12 @@ def get_watchlist_items(
 
         dist_trigger = (
             ((trigger - last_price) / trigger * 100.0)
-            if (has_valid_setup and trigger and trigger > 0 and last_price and last_price > 0)
+            if (has_valid_setup and fresh_quote and trigger and last_price)
             else None
         )
         dist_stop = (
             ((last_price - stop) / last_price * 100.0)
-            if (has_valid_setup and stop and stop > 0 and last_price and last_price > 0)
+            if (has_valid_setup and fresh_quote and stop and last_price)
             else None
         )
 
@@ -301,14 +307,15 @@ def get_watchlist_items(
         filter_category = "NO_SETUP"
         if is_held:
             filter_category = "ALREADY_HELD"
-        elif state in ("TRIGGERED_PROVISIONAL", "TRIGGERED_CONFIRMED", "BUY_CONFIRMED"):
-            filter_category = "WAITING_CONFIRMATION"
-        elif state == "APPROACHING" or (dist_trigger is not None and 0 <= dist_trigger <= 2.5):
-            filter_category = "NEAR_BREAKOUT"
-        elif sig and sig.setup in ("VCP", "PULLBACK"):
-            filter_category = "VALID_SETUP"
-        elif state in ("INVALIDATED", "EXTENDED", "BLOCKED"):
+            trigger = stop = dist_trigger = dist_stop = None
+        elif blocked:
             filter_category = "BLOCKED"
+        elif has_valid_setup and state in ("TRIGGERED_PROVISIONAL", "TRIGGERED_CONFIRMED", "BUY_CONFIRMED"):
+            filter_category = "WAITING_CONFIRMATION"
+        elif has_valid_setup and fresh_quote and (state == "APPROACHING" or (dist_trigger is not None and 0 <= dist_trigger <= 2.5)):
+            filter_category = "NEAR_BREAKOUT"
+        elif has_valid_setup:
+            filter_category = "VALID_SETUP"
 
         results.append(
             {
@@ -318,14 +325,19 @@ def get_watchlist_items(
                 "notes": it.notes,
                 "source": it.source,
                 "last_price": round(last_price, 2) if last_price else None,
-                "day_change_pct": round(day_change, 2) if day_change is not None else 0.0,
-                "day_volume": q.day_volume if q else 0,
-                "freshness": q.freshness if q else "UNAVAILABLE",
-                "is_realtime": q.is_realtime if q else False,
+                "day_change_pct": round(day_change, 2) if day_change is not None else None,
+                "day_volume": fields["volume"],
+                "freshness": fields["freshness"],
+                "is_realtime": fields["is_realtime"],
+                "market_session_open": market_open,
+                "quote_source": fields["quote_source"],
+                "exchange_ts": fields["exchange_ts"],
+                "signal_freshness": "RECENT_SCAN" if recent else "HISTORICAL" if scan_date else "UNAVAILABLE",
+                "signal_session": scan_date.isoformat() if scan_date else None,
                 "setup": setup,
                 "state": state,
                 "filter_category": filter_category,
-                "rs_rank": round(rs_rank, 2),
+                "rs_rank": round(rs_rank, 2) if rs_rank is not None else None,
                 "trigger": round(trigger, 2) if trigger else None,
                 "stop": round(stop, 2) if stop else None,
                 "dist_trigger_pct": round(dist_trigger, 2) if dist_trigger is not None else None,

@@ -19,7 +19,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
   onSelectSymbol,
 }) => {
   const [activeLeaderGroup, setActiveLeaderGroup] = useState<string>('group1');
-  const [rightPanelView, setRightPanelView] = useState<'heatmap' | 'quotes'>('heatmap');
+  const [rightPanelView, setRightPanelView] = useState<'heatmap' | 'quotes'>('quotes');
   const [snapshot, setSnapshot] = useState<{ market: 'IN' | 'US'; quotes: Record<string, any>; failed: boolean } | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [clock, setClock] = useState(Date.now());
@@ -304,11 +304,11 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
           <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-950/40">
             <div>
               <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
-                <span>{currentMarket === 'IN' ? 'Nifty 50 heatmap' : 'S&P 500 heatmap'}</span>
-                <span className="text-[10px] font-normal text-slate-400">TradingView widget · feed freshness not verified here</span>
+                <span>{currentMarket === 'IN' ? 'Indian sector quotes' : 'US sector quotes'}</span>
+                <span className="text-[10px] font-normal text-slate-400">Broker data and independent reference</span>
               </h3>
               <p className="text-[11px] text-slate-400">
-                Sized by market cap, coloured by today's move
+                Quote freshness is shown per symbol. External heatmap is a separate reference.
               </p>
             </div>
 
@@ -323,7 +323,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
                   }`}
                 >
                   <LayoutGrid className="w-3 h-3" />
-                  <span>Heatmap</span>
+                  <span>External heatmap</span>
                 </button>
                 <button
                   onClick={() => setRightPanelView('quotes')}
@@ -340,17 +340,17 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
 
               <a
                 href="/heatmap"
-                className="hidden sm:flex items-center gap-1 text-[11px] text-slate-400 hover:text-emerald-400 border border-slate-800 hover:border-slate-700 bg-slate-950 px-2.5 py-1 rounded-lg transition"
-                title="Open full-page institutional heatmap"
+                className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-emerald-400 border border-slate-800 hover:border-slate-700 bg-slate-950 px-2.5 py-1 rounded-lg transition"
+                title="Open native sector heatmap"
               >
-                <span>Full View</span>
+                <span>Native heatmap</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
             </div>
           </div>
 
           {rightPanelView === 'heatmap' ? (
-            <div className="p-3 bg-slate-950/60 min-h-[350px]">
+            <div className="p-3 bg-slate-950/60">
               <TradingViewStockHeatmap market={currentMarket} height={340} hasTopBar={false} />
             </div>
           ) : (
