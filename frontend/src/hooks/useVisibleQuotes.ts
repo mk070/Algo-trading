@@ -36,6 +36,13 @@ let notifyTimer: ReturnType<typeof setTimeout> | null = null;
 let retryAt = 0;
 let lastRest = 0;
 let lastMessage = 0;
+// The server's whole-session MARKET_CLOSED is calendar-authoritative, unlike
+// the approximate browser weekday window. Persist only for the current IST
+// market date; a resumed visible tab gets one new readiness check.
+let closedIndiaDate = '';
+const indiaDay = (now: number) => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));
+const serverClosed = (now = Date.now()) => closedIndiaDate !== '' && closedIndiaDate === indiaDay(now);
+const closedSnapshot = (quote:VisibleQuote):VisibleQuote => ({...quote, market_session_open:false,realtime:false,is_realtime:false,freshness:'STALE'});
 
 function publish(update: Partial<StoreView>) {
   view = { ...view, ...update };
@@ -82,10 +89,10 @@ function reconcile() {
   selectedKey = key;
   stopConnection();
   const selected = new Set(symbols);
-  publish({ selected, stream: filterMap(view.stream, selected), snapshot: filterMap(view.snapshot, selected), streamState: key ? 'CONNECTING' : 'INACTIVE', failed: false, loading: false, now: Date.now() });
+  publish({ selected, stream: filterMap(view.stream, selected), snapshot: filterMap(view.snapshot, selected), streamState: key ? (serverClosed() ? 'MARKET_CLOSED' : 'CONNECTING') : 'INACTIVE', failed: false, loading: false, now: Date.now() });
   if (!key) return;
-  void refreshVisibleQuotes(true);
-  if (isMarketOpenClient('IN')) void connectStream(symbols);
+  void refreshVisibleQuotes(true, true);
+  if (!serverClosed() && isMarketOpenClient('IN')) void connectStream(symbols);
 }
 function scheduleReconcile() {
   if (timer) clearTimeout(timer);
@@ -94,6 +101,7 @@ function scheduleReconcile() {
 function onVisibility() {
   // Stop immediately when backgrounded, not after a delayed resubscribe.
   if (!isTabVisible()) { if (timer) clearTimeout(timer); reconcile(); return; }
+  if (serverClosed()) { closedIndiaDate=''; retryAt=0; }
   scheduleReconcile();
 }
 function onAuthRequired() {
@@ -114,6 +122,7 @@ function ensureLifecycle() {
     if (!view.selected.size) return;
     const now = Date.now();
     publish({ now });
+    if (serverClosed(now)) return;
     if (!isMarketOpenClient('IN')) {
       if (connection) { connection.abort(); connection = null; runId++; publish({streamState: 'MARKET_WINDOW_CLOSED'}); }
       return;
@@ -163,6 +172,7 @@ function acceptEvent(raw: any, sequence: number) {
     const previous = view.stream[raw.symbol];
     if (previous?.exchange_ts && Date.parse(previous.exchange_ts) > Date.parse(raw.exchange_ts)) return;
     // IE broker quote fields are not inferred from a different snapshot.
+    closedIndiaDate = '';
     publish({ streamState: 'CONNECTED', stream: {...view.stream, [raw.symbol]: raw}, now: Date.now() });
   } else if (raw?.type === 'status' && raw.market === 'IN') {
     // A per-symbol failure cannot make another previously received quote stale.
@@ -171,12 +181,18 @@ function acceptEvent(raw: any, sequence: number) {
     if (['STALE','DISCONNECTED','UNAVAILABLE','ERROR','MARKET_CLOSED','MARKET_WINDOW_CLOSED','CAPACITY','NOT_READY','RECONNECTING'].includes(status)) {
       if (symbol && view.selected.has(symbol)) {
         const next = {...view.stream}; delete next[symbol]; publish({stream: next});
-      } else if (!symbol) publish({ streamState: status, stream: {} });
+      } else if (!symbol) {
+        if (status === 'MARKET_CLOSED') {
+          closedIndiaDate = indiaDay(Date.now());
+          retryAt = 0;
+          publish({ streamState: status, stream: {}, snapshot: Object.fromEntries(Object.entries(view.snapshot).map(([key,quote])=>[key,closedSnapshot(quote)])) });
+        } else publish({ streamState: status, stream: {} });
+      }
     }
   }
 }
 async function connectStream(symbols: string[]) {
-  if (connection || !symbols.length || !isTabVisible() || !isMarketOpenClient('IN') || Date.now() < retryAt) return;
+  if (connection || !symbols.length || !isTabVisible() || !isMarketOpenClient('IN') || serverClosed() || Date.now() < retryAt) return;
   const controller = new AbortController();
   const sequence = ++runId;
   connection = controller;
@@ -211,10 +227,10 @@ async function connectStream(symbols: string[]) {
         }
       }
     } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
-  } catch { if (sequence === runId && !controller.signal.aborted) publish({streamState:'REST_FALLBACK'}); }
+  } catch { if (sequence === runId && !controller.signal.aborted && !serverClosed()) publish({streamState:'REST_FALLBACK'}); }
   finally {
     if (connection === controller) connection = null;
-    if (sequence === runId && !controller.signal.aborted && view.selected.size && isTabVisible()) {
+    if (sequence === runId && !controller.signal.aborted && view.selected.size && isTabVisible() && !serverClosed()) {
       publish({streamState: 'REST_FALLBACK', stream: {}});
       retryAt = Math.max(retryAt, Date.now() + RECONNECT_MS);
       retryTimer = setTimeout(() => void connectStream([...view.selected]), Math.max(RECONNECT_MS, retryAt-Date.now()));
@@ -226,10 +242,10 @@ function quoteFresh(raw: VisibleQuote | undefined, now: number) {
   const seen = raw?.exchange_ts ? Date.parse(raw.exchange_ts) : NaN;
   return raw?.market_session_open === true && raw.realtime === true && raw.freshness === 'FRESH' && Number.isFinite(seen) && now-seen >= -5_000 && now-seen <= FRESH_SECONDS;
 }
-export async function refreshVisibleQuotes(force = false) {
-  if (!isTabVisible() || restRequest || !view.selected.size) return;
+export async function refreshVisibleQuotes(force = false, initial = false) {
+  if (!isTabVisible() || restRequest || !view.selected.size || (!force && serverClosed())) return;
   const now = Date.now();
-  const wanted = [...view.selected].filter(sym => force || !quoteFresh(view.stream[sym],now));
+  const wanted = [...view.selected].filter(sym => initial && serverClosed(now) ? !view.snapshot[sym] : force || !quoteFresh(view.stream[sym],now));
   if (!wanted.length || (!force && now-lastRest < POLL_MS)) return;
   lastRest = now;
   const controller = new AbortController(); restRequest = controller;
@@ -247,7 +263,7 @@ export async function refreshVisibleQuotes(force = false) {
       if (q && typeof q === 'object' && q.market === 'IN' &&
           typeof (q.provider || q.source) === 'string' && !['mock','synthetic_fallback','synthetic_fixture'].includes(String(q.provider || q.source).toLowerCase()) &&
           typeof q.exchange_ts === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/.test(q.exchange_ts) && Number.isFinite(Date.parse(q.exchange_ts)) && Date.now()-Date.parse(q.exchange_ts)>=-5000 &&
-          (!sym.startsWith('BSE:') || q.exchange === 'BSE' || typeof q.instrument_key === 'string' && q.instrument_key.startsWith('BSE_'))) snapshot[sym] = q;
+          (!sym.startsWith('BSE:') || q.exchange === 'BSE' || typeof q.instrument_key === 'string' && q.instrument_key.startsWith('BSE_'))) snapshot[sym] = serverClosed() ? closedSnapshot(q) : q;
       else delete snapshot[sym];
     }
     publish({snapshot,failed:false,now:Date.now()});

@@ -67,7 +67,8 @@ upgrade/downgrade and identity behavior are covered by a fake-socket backend
 test, not by the browser mock. A separate local owner-authenticated preview
 was independently confirmed to render genuine live data; this combined
 staging branch did not make actual provider requests. Long-lived hosted
-streaming/free-tier uptime still needs runtime verification. The server
-calendar is authoritative; client polling uses a coarse regular-session
-window, so visible snapshot fallback can still retry during a weekday holiday
-unless tightened to honor the server's closed status.
+streaming/free-tier uptime still needs runtime verification. The whole-session server MARKET_CLOSED event suppresses periodic REST fallback
+and stream reconnection for that IST date, while an initial missing or explicit
+visible snapshot remains available. Resuming a visible tab re-checks readiness
+once; the next IST market date clears the gate. Transient provider errors
+continue bounded fallback.

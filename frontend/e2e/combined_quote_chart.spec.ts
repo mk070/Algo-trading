@@ -66,3 +66,49 @@ test('visible LTPC batch releases covered workspace when selected full chart ope
   });
   await expect(page.getByTestId('market-pulse-TCS')).toContainText('123.00');
 });
+
+test('authoritative MARKET_CLOSED suppresses periodic visible quote requests until visibility or next IST date',async({page})=>{
+  await page.setViewportSize({width:1280,height:820});
+  await page.clock.install({time:new Date('2026-12-28T05:00:00Z')});
+  await page.addInitScript(()=>sessionStorage.setItem('algo_trading_api_token','owner-closed-fixture'));
+  let streamCalls=0,restCalls=0;
+  await page.route(u=>!['localhost','127.0.0.1'].includes(u.hostname),r=>r.abort());
+  await page.route(u=>u.pathname.startsWith('/api/'),async r=>{
+    const u=new URL(r.request().url()),market=u.searchParams.get('market')||'IN';
+    const regime={market,status:'UNKNOWN',index_symbol:'^NSEI',last_close:25000,sma50:0,sma200:0,allows_entries:false,detail:'Offline'};
+    if(u.pathname==='/api/plan')return r.fulfill({json:{market,regime,signals:[],shadow_signals:[],candidate_opportunities:[],pre_breakout_watchlist:[],data_warnings:[],universe_size:0,passed_filters:0}});
+    if(u.pathname==='/api/regime')return r.fulfill({json:regime});
+    if(u.pathname==='/api/value-radar')return r.fulfill({json:{ideas:[],summary:{}}});
+    if(u.pathname==='/api/quotes'){
+      restCalls++;
+      const timestamp=await page.evaluate(()=>new Date(Date.now()-500).toISOString());
+      const keys=(u.searchParams.get('symbols')||'').split(',');
+      return r.fulfill({json:Object.fromEntries(keys.map(symbol=>[symbol,{symbol,market:'IN',provider:'upstox',price:123,exchange_ts:timestamp,freshness:'FRESH',realtime:true,market_session_open:true}]))});
+    }
+    if(u.pathname==='/api/market/quote-stream'){
+      streamCalls++;
+      return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"status","symbol":"","market":"IN","provider":"upstox","status":"MARKET_CLOSED","reason":"CONTINUOUS_SESSION_CLOSED"}\n\n'});
+    }
+    if(u.pathname==='/api/stream')return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
+    return r.fulfill({json:[]});
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('market-pulse-RELIANCE')).toContainText('MARKET CLOSED');
+  await expect.poll(()=>streamCalls).toBe(1);
+  const initialRest=restCalls;
+  expect(initialRest).toBeGreaterThan(0);
+  await page.clock.fastForward(45_000);
+  expect(streamCalls).toBe(1);
+  expect(restCalls).toBe(initialRest);
+  await page.getByRole('button',{name:'Refresh Quotes',exact:true}).click();
+  await expect.poll(()=>restCalls).toBe(initialRest+1);
+  await expect(page.getByTestId('market-pulse-RELIANCE')).not.toContainText('FRESH');
+  expect(streamCalls).toBe(1);
+  await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});document.dispatchEvent(new Event('visibilitychange'));});
+  await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'visible'});document.dispatchEvent(new Event('visibilitychange'));});
+  await page.clock.fastForward(1_000);
+  await expect.poll(()=>streamCalls).toBe(2);
+  await page.clock.setSystemTime(new Date('2026-12-29T05:00:00Z'));
+  await page.clock.fastForward(3_000);
+  await expect.poll(()=>streamCalls).toBe(3);
+});
