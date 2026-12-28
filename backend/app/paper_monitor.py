@@ -53,7 +53,8 @@ def next_intended(now, *, intraday):
         times = [dt.time(9 + (32 + 15*i)//60, (32 + 15*i)%60) for i in range(24)]
         # 09:32 through 15:17 IST, on verified regular NSE weekdays.
     else:
-        times = [dt.time(17, 15), dt.time(18, 45)]
+        # Match the literal workflow cron '45 11,13 * * 1-5' (UTC).
+        times = [dt.time(17, 15), dt.time(19, 15)]
     for offset in range(10):
         day = local.date() + dt.timedelta(days=offset)
         if day.weekday() >= 5:

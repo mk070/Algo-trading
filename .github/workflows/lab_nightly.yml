@@ -2,7 +2,7 @@ name: Lab Paper Nightly Evaluation
 
 on:
   schedule:
-    # Mon–Fri at 17:15 IST (11:45 UTC) and retry run at 18:45 IST (13:15 UTC)
+    # Mon–Fri at 17:15 IST (11:45 UTC) and retry run at 19:15 IST (13:45 UTC)
     - cron: '45 11,13 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -14,7 +14,14 @@ on:
         type: boolean
         default: false
         required: false
+      intended_at:
+        description: 'Optional external-clock intended UTC minute; stale slots are not replayed'
+        type: string
+        required: false
+        default: ''
 
+permissions:
+  contents: read
 concurrency:
   group: lab-nightly
   cancel-in-progress: false
@@ -28,7 +35,18 @@ jobs:
       BACKEND_URL: ${{ secrets.BACKEND_URL }}
       API_TOKEN: ${{ secrets.API_TOKEN }}
       STUDY_ID: ${{ inputs.study_id }}
+      INTENDED_AT: ${{ github.event_name == 'workflow_dispatch' && inputs.intended_at || '' }}
     steps:
+      - name: Read repository calendar for external clock
+        if: env.INTENDED_AT != ''
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reject stale external-clock intent before backend contact
+        if: env.INTENDED_AT != ''
+        run: python3 scripts/paper_schedule_gate.py swing
+
       - name: Validate required repository secrets
         run: |
           MISSING=""
@@ -67,35 +85,40 @@ jobs:
       - name: Call nightly evaluation endpoint
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preflight_only }}
         run: |
-          echo "Triggering nightly ingestion and evaluation at $BACKEND_URL/api/lab/jobs/nightly"
+          if [ -n "$INTENDED_AT" ]; then python3 scripts/paper_schedule_gate.py swing; fi
+          echo "Triggering completed-session paper evaluation (no live orders)."
 
           query_args=()
           if [ -n "$STUDY_ID" ]; then
             query_args=(--url-query "study_id=$STUDY_ID")
           fi
-          curl -f --retry 3 --retry-delay 30 --max-time 300 "${query_args[@]}" \
+          # Never blindly retry an ambiguous mutating POST; use the independent
+          # second configured EOD run and the backend's current-session check.
+          curl -fsS --connect-timeout 20 --max-time 300 "${query_args[@]}" \
             -X POST "${BACKEND_URL%/}/api/lab/jobs/nightly" \
             -H "Authorization: Bearer $API_TOKEN" \
             -H "Content-Type: application/json" \
             -o /tmp/eval_result.json
 
-          echo "Response:"
-          cat /tmp/eval_result.json
-
-          # Parse and assert response structure
-          python3 -c "
-          import json, sys
-          with open('/tmp/eval_result.json') as f:
-              data = json.load(f)
-          print(f\"Data through date: {data.get('data_through_date')}\")
-          print(f\"Ingest summary: {data.get('ingest_summary')}\")
-          print(f\"Evaluated {data.get('evaluated', 0)} studies\")
-          failed = [r for r in data.get('results', []) if r.get('status') != 'OK']
-          expected = data.get('evaluated', 0)
-          successful = data.get('successful', 0)
-          if failed:
-              print(f'Incomplete evaluations: {failed}')
-          if data.get('status') != 'OK' or expected <= 0 or successful != expected:
-              print('Nightly evaluation incomplete:', data.get('status'), successful, '/', expected, 'succeeded')
-              sys.exit(1)
-          "
+          # Public repository: never echo the private payload, study IDs, names,
+          # symbols, balances, provider errors, or Telegram details.
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          from pathlib import Path
+          data = json.loads(Path('/tmp/eval_result.json').read_text())
+          expected = data.get('evaluated')
+          successful = data.get('successful')
+          if type(expected) is not int or type(successful) is not int or expected <= 0 or not 0 <= successful <= expected:
+              raise SystemExit('Missing or invalid evaluation counts.')
+          result = data.get('results')
+          all_ok = isinstance(result, list) and len(result) == expected and all(
+              isinstance(row, dict) and row.get('status') == 'OK' for row in result)
+          try:
+              day = dt.date.fromisoformat(data.get('data_through_date') or '').isoformat()
+          except (ValueError, TypeError):
+              day = 'unverified'
+          print('Data through:', day, 'Completed studies:', successful, '/', expected)
+          if data.get('status') != 'OK' or successful != expected or not all_ok or day == 'unverified':
+              raise SystemExit('Nightly paper evaluation incomplete; inspect protected dashboard.')
+          PY

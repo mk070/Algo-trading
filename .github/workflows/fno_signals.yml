@@ -12,6 +12,11 @@ on:
         required: false
         type: boolean
         default: true
+      intended_at:
+        description: 'Optional external-clock intended UTC minute; stale slots are not replayed'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -27,11 +32,16 @@ jobs:
       BACKEND_URL: ${{ secrets.BACKEND_URL }}
       API_TOKEN: ${{ secrets.API_TOKEN }}
       PREFLIGHT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.preflight_only }}
+      INTENDED_AT: ${{ github.event_name == 'workflow_dispatch' && inputs.intended_at || '' }}
     steps:
       - name: Read repository calendar
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Reject stale external-clock intent before backend contact
+        if: env.INTENDED_AT != ''
+        run: python3 scripts/paper_schedule_gate.py fno
 
       - name: Gate delayed runs and NSE holidays locally before calling the backend
         id: session
@@ -151,6 +161,7 @@ jobs:
         if: steps.readiness.outputs.run_allowed == 'true'
         shell: bash
         run: |
+          if [ -n "$INTENDED_AT" ]; then python3 scripts/paper_schedule_gate.py fno; fi
           # No blind POST retry: an ambiguous timeout may have completed the
           # durable paper evaluation. The next scheduled slot can safely read it.
           curl -fsS --connect-timeout 20 --max-time 180 -X POST \
@@ -163,6 +174,7 @@ jobs:
           status = result.get('status')
           # Never echo contracts, market prices, credentials or full private response in Actions logs.
           print('Paper evaluation status:', status)
+          print('Attempt audit stored:', result.get('monitor_audit_status') == 'STORED')
           if status in ('DATA_UNAVAILABLE','STALE_DATA','ERROR','REVIEW_REQUIRED'):
               raise SystemExit('F&O paper evaluation did not have complete fresh usable data.')
           if status not in ('READY','NO_ELIGIBLE_CONTRACT','NO_SIGNAL','MARKET_CLOSED','DISABLED','OK','ALREADY_CURRENT','ALREADY_RUNNING','ENTRY_CUTOFF','WAITING_BARS'):
