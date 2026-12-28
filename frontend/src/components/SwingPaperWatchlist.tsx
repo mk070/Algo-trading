@@ -3,6 +3,7 @@ import { ArrowDown, Clock, ListChecks, Loader2, Telescope } from 'lucide-react';
 import { API_BASE, fetchJson } from '../api/client';
 
 type SetupStatus = 'PENDING'|'FILLED'|'SKIPPED'|'CANCELLED'|'EXITED'|'UNRESOLVED';
+type PaperTarget = {kind:'REFERENCE_2R'|'MODEL_TARGET'|'UNAVAILABLE';price?:number|null;fixed_model_target?:boolean|null};
 type Setup = {
   order_key: string;
   study_id: string;
@@ -22,9 +23,14 @@ type Setup = {
   created_at?: string | null;
   updated_at?: string | null;
   planned_exit_date?: string | null;
+  holding_days_target?: number | null;
+  planned_target?: PaperTarget | null;
+  fill_target?: PaperTarget | null;
+  model_exit_rule?: string | null;
+  fill_model_exit_rule?: string | null;
   signal_reason?: string | null;
   status: SetupStatus;
-  fill?: {entry_date?:string|null;entry_price?:number|null;qty?:number|null;recorded_at?:string|null;trade_key?:string|null}|null;
+  fill?: {entry_date?:string|null;entry_price?:number|null;stop_price?:number|null;qty?:number|null;recorded_at?:string|null;trade_key?:string|null}|null;
   exit?: {exit_date?:string|null;exit_price?:number|null;net_pnl?:number|null;reason?:string|null;trade_id?:number|null;recorded_at?:string|null}|null;
   outcome?: {session_date?:string|null;status?:string|null;reason?:string|null;recorded_at?:string|null;evaluation_id?:string|null}|null;
 };
@@ -68,6 +74,20 @@ function stopRisk(s:Setup) {
   const qty=plannedQty(s);
   return finite(s.planned_entry)&&finite(s.stop_price)&&finite(qty)&&s.planned_entry>s.stop_price&&s.stop_price>0&&qty>0&&Number.isInteger(qty)?(s.planned_entry-s.stop_price)*qty:null;
 }
+function targetLabel(t?:PaperTarget|null) {
+  if(t?.kind==='REFERENCE_2R'&&t.fixed_model_target===false)return '2R reference target';
+  if(t?.kind==='MODEL_TARGET'&&t.fixed_model_target===true)return 'Model target';
+  return 'Target';
+}
+function targetPrice(t?:PaperTarget|null) {
+  return ((t?.kind==='REFERENCE_2R'&&t.fixed_model_target===false)||(t?.kind==='MODEL_TARGET'&&t.fixed_model_target===true))
+    &&finite(t.price)&&t.price>0?money(t.price):'Unavailable';
+}
+function targetNote(t?:PaperTarget|null) {
+  if(t?.kind==='REFERENCE_2R'&&t.fixed_model_target===false&&finite(t.price)&&t.price>0)return '2R reference, not model exit. No fixed target.';
+  if(t?.kind==='MODEL_TARGET'&&t.fixed_model_target===true&&finite(t.price)&&t.price>0)return 'Recorded model target.';
+  return t?.fixed_model_target===false?'Reference unavailable. No fixed target.':'Target not verified.';
+}
 function Field({label,value}:{label:string;value:React.ReactNode}) {
   return <div className="min-w-0 rounded-md bg-slate-950/35 p-2"><p className="text-[11px] text-slate-400">{label}</p><p className="mt-0.5 text-sm font-semibold tabular-nums break-words text-slate-100">{value}</p></div>;
 }
@@ -79,13 +99,14 @@ function SetupCard({setup:s,name,onActivity,sessionDate}:{setup:Setup;name:strin
   return <article className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/25 p-3 space-y-2.5" data-testid={'paper-setup-'+s.order_key}>
     <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><h3 className="font-semibold text-base text-slate-100 break-words">{s.symbol}</h3><p className="mt-0.5 text-xs text-slate-300 break-words">{name}</p>{s.study_name&&<p className="text-[11px] text-slate-400 break-words">{s.study_name}</p>}</div><span className={'rounded-md border px-2 py-1 text-[11px] font-semibold '+info.tone}>{info.label}</span></div>
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400"><span>Setup date <b className="text-slate-200">{day(s.signal_date)}</b></span><span>Planned session <b className="text-slate-200">{day(s.next_session)}</b></span></div>
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-      <Field label="Planned entry" value={money(s.planned_entry)}/><Field label="Stop-loss" value={money(s.stop_price)}/>
+    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+      <Field label="Planned entry" value={money(s.planned_entry)}/><Field label="Stop-loss" value={money(s.stop_price)}/><Field label={targetLabel(s.planned_target)} value={targetPrice(s.planned_target)}/>
       <Field label="Planned paper qty" value={whole(plannedQty(s))}/><Field label="Est. stop risk" value={money(stopRisk(s))}/>
     </div>
+    <p className="text-[11px] text-slate-300">{targetNote(s.planned_target)}{s.model_exit_rule&&<span> {s.model_exit_rule}.</span>}</p>
     <p className="text-[11px] text-slate-400">Planned levels only. Stop-distance risk excludes fees and price gaps; not a fill or guaranteed loss limit.</p>
     {s.status==='PENDING'&&<p className="text-xs text-indigo-200">Watch only. Next completed-session evaluation will record the outcome. No paper buy yet.</p>}
-    {s.fill&&<div className="border-t border-slate-800 pt-2 text-xs space-y-1"><p className="font-semibold text-emerald-200">Recorded paper entry · {day(s.fill.entry_date)}</p><p className="text-slate-200 tabular-nums">{money(s.fill.entry_price)} · {whole(s.fill.qty)} units</p><p className="text-slate-400">Daily simulated fill; exact exchange execution time not recorded.</p></div>}
+    {s.fill&&<div className="border-t border-slate-800 pt-2 text-xs space-y-1"><p className="font-semibold text-emerald-200">Recorded paper entry · {day(s.fill.entry_date)}</p><p className="text-slate-200 tabular-nums">{money(s.fill.entry_price)} · {whole(s.fill.qty)} units</p><div className="grid grid-cols-2 gap-1.5"><Field label="Recorded fill stop-loss" value={money(s.fill.stop_price)}/><Field label={'Fill '+targetLabel(s.fill_target)} value={targetPrice(s.fill_target)}/></div><p className="text-slate-300">{targetNote(s.fill_target)}{s.fill_model_exit_rule&&<span> {s.fill_model_exit_rule}.</span>}</p><p className="text-slate-400">Daily simulated fill; exact exchange execution time not recorded.</p></div>}
     {s.exit&&<div className="border-t border-slate-800 pt-2 text-xs space-y-1"><p className="font-semibold text-slate-100">Recorded paper exit · {day(s.exit.exit_date)}</p><p className="text-slate-200 tabular-nums">Exit {money(s.exit.exit_price)} · Net paper P&amp;L {money(s.exit.net_pnl)}</p>{s.exit.reason&&<p className="text-slate-400 break-words">{s.exit.reason}</p>}</div>}
     {s.outcome?.reason&&<p className="text-xs text-slate-300 break-words">{s.outcome.reason}</p>}
     {s.status==='UNRESOLVED'&&<p className="text-xs text-amber-200">No verified terminal outcome; do not assume a fill or cancellation.</p>}

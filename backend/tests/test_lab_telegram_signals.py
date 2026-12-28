@@ -97,6 +97,8 @@ def test_paper_signal_and_exit_delivered_once_after_persistent_claim(bot, mem_db
         assert "WATCH ONLY" in message and "PAPER EXIT RECORDED" in message
         assert "Ref ₹100.00" in message and "SL ₹90.00" in message and "Qty 10" in message
         assert "Est. stop risk ₹100.00 before fees/gaps" in message
+        assert "2R reference target ₹120.00 (not model exit; no fixed target)" in message
+        assert "Model exit: stop or time exit" in message
         assert "HISTORICAL" not in message
         assert "Fixture &lt;Study&gt;" in message and "test &lt;signal&gt;" in message
         return True
@@ -289,6 +291,8 @@ def test_confirmed_published_setup_lifecycle_alerts_only_at_eod_and_deduped(bot,
     message=bot.send_message.call_args.args[0]
     assert "PAPER BUY RECORDED" in message and "confirmed in EOD evaluation" in message
     assert "Model fill ₹101.25 | Qty 3 | SL ₹95.00" in message
+    assert "2R reference target ₹113.75 (not model exit; no fixed target)" in message
+    assert "2R reference target ₹120.00" not in message
     assert "PAPER SETUP SKIPPED" in message and "Modeled round-trip costs exceed 25% of risk" in message
     assert "PAPER SETUP NOT VERIFIED" in message and "No actual entry-session bar" in message
     assert "UNKNOWN_FIXTURE" not in message and "OLD_FILL_FIXTURE" not in message
@@ -307,3 +311,25 @@ def test_format_update_preserves_preexisting_legacy_entry_claim_identity(bot, me
     mem_db.commit()
     assert _deliver(mem_db)["status"]=="DEDUPLICATED"
     bot.send_message.assert_not_called()
+
+
+def test_two_asof_reference_prices_and_no_stop_unavailable(bot, mem_db):
+    _study(mem_db)
+    _eval(mem_db)
+    _daily(mem_db)
+    mem_db.add(_order(symbol="IDFCFIRSTB",order_key="fixture-idfc",planned_entry=81.05,
+                      stop_price=77.54,research_qty=28,holding_days_target=7))
+    mem_db.add(_order(symbol="BALKRISIND",order_key="fixture-balk",planned_entry=2258.96,
+                      stop_price=2161.62,research_qty=1,holding_days_target=7))
+    mem_db.add(_order(symbol="NO_STOP_FIXTURE",order_key="fixture-no-stop",stop_price=None,
+                      holding_days_target=7))
+    mem_db.commit()
+    assert _deliver(mem_db)["delivered"]==3
+    message=bot.send_message.call_args.args[0]
+    assert "2R reference target ₹88.07 (not model exit; no fixed target)" in message
+    assert "2R reference target ₹2,453.64 (not model exit; no fixed target)" in message
+    assert "Reference target unavailable; no fixed target" in message
+    assert "Model exit: stop or time exit (7 sessions)" in message
+    assert "Model exit: time exit (7 sessions)" in message
+    assert _deliver(mem_db)["status"]=="DEDUPLICATED"
+    bot.send_message.assert_called_once()

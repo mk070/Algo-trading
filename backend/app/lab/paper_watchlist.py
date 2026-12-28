@@ -14,6 +14,7 @@ from sqlalchemy import or_
 from app.engine.calendars import get_expected_trading_days
 from app.lab.models_lab import LabTomorrowOrder, LabStudy, LabEvaluation, LabPaperTrade
 from app.lab.evaluator import make_order_key, make_trade_key
+from app.lab.paper_target_display import paper_target_display, time_exit_text
 from app.paper_monitor import IST, iso
 
 logger = logging.getLogger(__name__)
@@ -287,6 +288,12 @@ def _setup_view(row, study):
         outcome={**outcome,"reason_code":outcome["reason"],"reason":setup_reason_text(outcome["reason"])}
     qty=row.research_qty
     entry,stop=_finite(row.planned_entry),_finite(row.stop_price)
+    # Current evaluator intentionally has no fixed take-profit; keep hypothetical
+    # reference arithmetic separate from the persisted setup/fill facts.
+    target=paper_target_display(row.planned_entry,row.stop_price)
+    fill=value.get("fill")
+    fill_target=(paper_target_display(fill.get("entry_price"),fill.get("stop_price"))
+                 if isinstance(fill,dict) else None)
     risk=(entry-stop)*qty if entry and stop and entry>stop and qty and qty>0 else None
     return {"order_key":row.order_key,"study_id":row.study_id,"study_name":study.name,
             "strategy_id":row.strategy_id,"symbol":row.symbol,"signal_date":daystr(row.signal_date),
@@ -295,6 +302,9 @@ def _setup_view(row, study):
             "planned_entry":entry,"stop_price":stop,"research_qty":qty,"practical_qty":row.practical_qty,
             "risk_qty":qty,"estimated_stop_risk":round(risk,2) if risk is not None else None,
             "initial_capital":study.capital,"planned_exit_date":daystr(row.planned_exit_date),
+            "holding_days_target":row.holding_days_target,"planned_target":target,"fill_target":fill_target,
+            "model_exit_rule":time_exit_text(row.holding_days_target,row.stop_price),
+            "fill_model_exit_rule":(time_exit_text(row.holding_days_target,fill.get("stop_price")) if isinstance(fill,dict) else None),
             "signal_reason":row.signal_reason,"status":row.status,"fill":value.get("fill"),
             "exit":value.get("exit"),"outcome":outcome,
             "created_at":iso(row.created_at),"updated_at":iso(row.updated_at)}

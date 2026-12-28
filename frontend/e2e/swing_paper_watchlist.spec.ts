@@ -2,13 +2,13 @@ import { expect, test, type Page } from '@playwright/test';
 
 // Explicit synthetic UI fixtures: no provider requests or actual paper trades.
 const day='2026-12-28', serverTime='2026-12-28T12:00:00Z', older='2026-12-24';
-const base={order_key:'fixture-pending',study_id:'study-fixture',study_name:'Fixture study',strategy_id:'S01',symbol:'WAIT_FIXTURE',signal_date:day,next_session:'2026-12-29',planned_entry:100,stop_price:95,research_qty:10,practical_qty:10,risk_qty:10,estimated_stop_risk:50,initial_capital:20000,data_through_date:day,created_at:serverTime,planned_exit_date:'2027-01-07',signal_reason:'Fixture signal',status:'PENDING',fill:null,exit:null,outcome:null};
+const base={order_key:'fixture-pending',study_id:'study-fixture',study_name:'Fixture study',strategy_id:'S01',symbol:'WAIT_FIXTURE',signal_date:day,next_session:'2026-12-29',planned_entry:100,stop_price:95,research_qty:10,practical_qty:10,risk_qty:10,estimated_stop_risk:50,planned_target:{kind:'REFERENCE_2R',price:110,fixed_model_target:false},model_exit_rule:'Model exit: stop or time exit (7 sessions)',initial_capital:20000,data_through_date:day,created_at:serverTime,planned_exit_date:'2027-01-07',signal_reason:'Fixture signal',status:'PENDING',fill:null,exit:null,outcome:null};
 const rows=[
   base,
-  {...base,order_key:'fixture-filled',symbol:'FILLED_FIXTURE',signal_date:older,next_session:day,status:'FILLED',fill:{entry_date:day,entry_price:101,qty:9,recorded_at:serverTime,trade_key:'fixture-trade'},outcome:{session_date:day,reason:'Observed daily open',recorded_at:serverTime}},
+  {...base,order_key:'fixture-filled',symbol:'FILLED_FIXTURE',signal_date:older,next_session:day,status:'FILLED',fill_target:{kind:'REFERENCE_2R',price:111,fixed_model_target:false},fill_model_exit_rule:'Model exit: stop or time exit (7 sessions)',fill:{entry_date:day,entry_price:101,stop_price:96,qty:9,recorded_at:serverTime,trade_key:'fixture-trade'},outcome:{session_date:day,reason:'Observed daily open',recorded_at:serverTime}},
   {...base,order_key:'fixture-skipped',symbol:'SKIPPED_FIXTURE',signal_date:older,next_session:day,status:'SKIPPED',outcome:{session_date:day,status:'SKIPPED',reason:'Gap exceeded allowed entry limit',recorded_at:serverTime}},
   {...base,order_key:'fixture-exited',symbol:'EXITED_FIXTURE',signal_date:'2026-12-22',next_session:'2026-12-23',status:'EXITED',fill:{entry_date:'2026-12-23',entry_price:101,qty:9,recorded_at:'2026-12-23T12:00:00Z'},exit:{exit_date:older,exit_price:99,net_pnl:-20,reason:'Observed stop exit',trade_id:17,recorded_at:'2026-12-24T12:00:00Z'}},
-  {...base,order_key:'fixture-unresolved',symbol:'UNRESOLVED_FIXTURE',signal_date:older,next_session:day,planned_entry:null,stop_price:null,practical_qty:null,risk_qty:null,estimated_stop_risk:null,status:'UNRESOLVED',outcome:{session_date:day,status:'UNRESOLVED',reason:'Missing daily observation'}},
+  {...base,order_key:'fixture-unresolved',symbol:'UNRESOLVED_FIXTURE',signal_date:older,next_session:day,planned_entry:null,stop_price:null,practical_qty:null,risk_qty:null,estimated_stop_risk:null,planned_target:{kind:'UNAVAILABLE',price:null,fixed_model_target:false},status:'UNRESOLVED',outcome:{session_date:day,status:'UNRESOLVED',reason:'Missing daily observation'}},
   {...base,order_key:'fixture-cancelled',symbol:'CANCELLED_FIXTURE',signal_date:older,next_session:day,status:'CANCELLED',outcome:{session_date:day,status:'CANCELLED',reason:'Recorded cancellation',recorded_at:serverTime}}
 ];
 const monitor={paper_only:true,session_date:day,server_time:serverTime,storage_available:true,config:{paper_enabled:false},readiness:{status:'NOT_READY',reason:'LAB_PAPER_DISABLED'},timing:{},counts:{},coverage:{attempt_audit_complete:false},strategies:[],activity:[]};
@@ -49,9 +49,14 @@ for(const width of [320,390,1280]){
     await expect(pending.getByText('Planned session',{exact:false})).toContainText('29 Dec 2026');
     await expect(pending.getByText('Est. stop risk',{exact:true}).locator('..')).toContainText('50.00');
     await expect(pending.getByText(/No paper buy yet/)).toBeVisible();
+    await expect(pending.getByText('2R reference target',{exact:true}).locator('..')).toContainText('110.00');
+    await expect(pending.getByText(/2R reference, not model exit. No fixed target/)).toBeVisible();
+    await expect(pending.getByText(/Model exit: stop or time exit/)).toBeVisible();
     const filled=watchlist.getByTestId('paper-setup-fixture-filled');
     await expect(filled.getByText('Paper entry recorded',{exact:true})).toBeVisible();
     await expect(filled.getByText(/101.00.*9 units/)).toBeVisible();
+    await expect(filled.getByText('Fill 2R reference target',{exact:true}).locator('..')).toContainText('111.00');
+    await expect(watchlist.getByTestId('paper-setup-fixture-unresolved').getByText('Target',{exact:true}).locator('..')).toContainText('Unavailable');
     await expect(filled.getByText(/exact exchange execution time not recorded/)).toBeVisible();
     await expect(watchlist.getByTestId('paper-setup-fixture-skipped').getByText('Gap exceeded allowed entry limit',{exact:true})).toBeVisible();
     await expect(watchlist.getByTestId('paper-setup-fixture-unresolved').getByText(/do not assume a fill/)).toBeVisible();

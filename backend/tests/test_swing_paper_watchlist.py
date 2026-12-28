@@ -88,6 +88,10 @@ def test_watchlist_pending_fill_exit_lifecycle_without_new_setup_or_buy_ledger(m
     now=dt.datetime.combine(dates[-1],dt.time(18),IST)
     view=watchlist_summary(mem_db,now)["setups"][0]
     assert view["status"]=="EXITED" and view["order_key"]==key and view["fill"]==fill
+    from app.lab.paper_target_display import paper_target_display
+    assert view["planned_target"]==paper_target_display(row.planned_entry,row.stop_price)
+    assert view["fill_target"]==paper_target_display(fill["entry_price"],fill["stop_price"])
+    assert view["fill_model_exit_rule"]=="Model exit: stop or time exit (1 session)"
 
 
 def test_actual_open_gap_rejection_records_exact_evaluator_branch(mem_db,monkeypatch):
@@ -134,6 +138,8 @@ def test_watchlist_owner_protected_read_only_and_risk_from_actual_setup(mem_db,m
     setup=body["setups"][0];assert setup["order_key"]==key and setup["status"]=="PENDING"
     assert setup["next_session"] and setup["fill"] is None and setup["exit"] is None and setup["outcome"] is None
     assert setup["estimated_stop_risk"]==round((row.planned_entry-row.stop_price)*row.research_qty,2)
+    assert setup["planned_target"]["kind"]=="REFERENCE_2R" and setup["planned_target"]["fixed_model_target"] is False
+    assert setup["fill_target"] is None and setup["holding_days_target"]==1
     assert mem_db.query(LabTomorrowOrder).count()==1
 
 

@@ -21,6 +21,7 @@ from app.engine.calendars import (
 )
 from app.lab.models_lab import LabEvaluation, LabPaperDaily, LabPaperTrade, LabStudy, LabStudyStrategy, LabTomorrowOrder
 from app.lab.paper_watchlist import lifecycle, setup_reason_text
+from app.lab.paper_target_display import paper_target_display, time_exit_text
 from app.models import Alert
 from app.notify.telegram import telegram_notifier
 from app.settings import settings
@@ -50,6 +51,16 @@ def _positive(value: Any) -> Optional[float]:
 
 def _money(value):
     return "₹" + f"{value:,.2f}"
+
+
+def _target_line(entry, stop, *, modeled_target=None):
+    target = paper_target_display(entry, stop, modeled_target=modeled_target)
+    if target["kind"] == "MODEL_TARGET":
+        return "Model target " + _money(target["price"])
+    if target["kind"] == "REFERENCE_2R":
+        return "2R reference target " + _money(target["price"]) + " (not model exit; no fixed target)"
+    return ("Reference target unavailable; no fixed target"
+            if target["fixed_model_target"] is False else "Model target not verified")
 
 
 def _finite(value):
@@ -139,7 +150,9 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
         body = (f"WATCH ONLY | {order.symbol} ({order.strategy_id})\n"
                 f"Next NSE: {next_session} • paper setup\n"
                 f"Ref {_money(entry)} | SL {_money(stop) if stop is not None else 'none'} | Qty {int(qty)}\n"
-                f"{risk_line}\nAwait next EOD check; no buy yet. No fixed target.")
+                f"{_target_line(order.planned_entry,order.stop_price)}\n"
+                f"{time_exit_text(order.holding_days_target,order.stop_price)}\n"
+                f"{risk_line}\nAwait next EOD check; no buy yet.")
         if order.signal_reason:
             body += f"\n{str(order.signal_reason)[:100]}"
         signal = _signal(study_id, order.strategy_id, order.symbol, order.signal_date, session, "ENTRY", body, evaluation_id)
@@ -173,7 +186,9 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
             if px and qty and qty.is_integer() and fill.get("trade_key") and order.order_key and order.signal_date < session:
                 body = (f"PAPER BUY RECORDED | {order.symbol} ({order.strategy_id})\n"
                         f"Session {session} • confirmed in EOD evaluation\n"
-                        f"Model fill {_money(px)} | Qty {int(qty)} | SL {_money(sl) if sl else 'none'}")
+                        f"Model fill {_money(px)} | Qty {int(qty)} | SL {_money(sl) if sl else 'none'}\n"
+                        f"{_target_line(fill.get('entry_price'),fill.get('stop_price'))}\n"
+                        f"{time_exit_text(order.holding_days_target,fill.get('stop_price'))}")
                 signal = _signal(study_id, order.strategy_id, order.symbol, order.signal_date, session, "BUY", body, evaluation_id)
                 signal["payload"].update(order_key=order.order_key, trade_key=fill["trade_key"])
                 signals.append(signal)
