@@ -155,7 +155,7 @@ function StrategyRow({strategy,mode,onChart,studyName,outcome}:{strategy:Strateg
   </details>;
 }
 
-export function PaperActivityMonitor({mode,refreshKey=0,onAvailable}:{mode:Mode;refreshKey?:number;onAvailable?:(available:boolean)=>void}) {
+export function PaperActivityMonitor({mode,refreshKey=0,onAvailable,requestedDay}:{mode:Mode;refreshKey?:number;onAvailable?:(available:boolean)=>void;requestedDay?:{day:string;key:number}|null}) {
   const [day,setDay]=useState('');
   const [read,setRead]=useState<{key:string;data:Monitor;at:string}|null>(null);
   const [failure,setFailure]=useState<{key:string;reason:string}|null>(null);
@@ -174,6 +174,7 @@ export function PaperActivityMonitor({mode,refreshKey=0,onAvailable}:{mode:Mode;
   const today=todayInIst(data?.server_time?new Date(data.server_time):new Date())||todayInIst();
   const selectedDay=day||data?.session_date||today;
   const historical=selectedDay!==today;
+  useEffect(()=>{if(requestedDay&&/^\d{4}-\d{2}-\d{2}$/.test(requestedDay.day)&&requestedDay.day<=today)setDay(requestedDay.day===today?'':requestedDay.day);},[requestedDay,today]);
   useEffect(()=>{
     const abort=new AbortController();
     const url=API_BASE+(mode==='fno'?'/fno/monitor':'/lab/monitor')+(day?'?day='+encodeURIComponent(day):'');

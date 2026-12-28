@@ -16,6 +16,7 @@ import {
 import { API_BASE, fetchJson } from '../api/client';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
 import { PaperActivityMonitor } from '../components/PaperActivityMonitor';
+import { SwingPaperWatchlist } from '../components/SwingPaperWatchlist';
 import { VIRTUAL_CAPITAL_INR, formatVirtualCapital } from '../constants/virtualCapital';
 
 interface StudySummary {
@@ -167,7 +168,7 @@ function ChartAction({ symbol, description, onClick }: { symbol: string; descrip
   </button>;
 }
 
-function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<string, string> }) {
+function StudyDashboard({ detail, names, showLegacySignals }: { detail: PaperDetail; names: Record<string, string>; showLegacySignals: boolean }) {
   const { study, strategies, holdings, daily, recent_trades: trades, tomorrow_orders: signals, staleness } = detail;
   const [chart, setChart] = useState<PaperChartSelection | null>(null);
   const openHolding = (h: Holding) => {
@@ -295,7 +296,7 @@ function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<
         )}
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
+      {showLegacySignals&&<section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
           <h2 className="text-sm text-white font-semibold">Next-session recorded signals</h2>
           <span className="text-xs text-slate-400">{staleness.is_stale && signals.length ? "Saved historical records · Not current instructions" : "Observation only · No broker orders"}</span>
@@ -311,7 +312,7 @@ function StudyDashboard({ detail, names }: { detail: PaperDetail; names: Record<
             ))}</tbody>
           </table></div>
         )}
-      </section>
+      </section>}
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-800">
@@ -342,6 +343,8 @@ export const PaperTradingPage: React.FC = () => {
   const [names, setNames] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [watchlistAvailable,setWatchlistAvailable] = useState(false);
+  const [activityRequest,setActivityRequest] = useState<{day:string;key:number}|null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -385,6 +388,7 @@ export const PaperTradingPage: React.FC = () => {
   }, [refresh]);
 
   const detail = details.find(d => d.study.id === selected);
+  const openActivity=(date:string)=>{setActivityRequest(previous=>({day:date,key:(previous?.key||0)+1}));document.getElementById("swing-paper-activity")?.scrollIntoView({behavior:"smooth",block:"start"});};
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap gap-3 items-start justify-between">
@@ -394,7 +398,8 @@ export const PaperTradingPage: React.FC = () => {
         </div>
         <button type="button" onClick={() => setRefresh(n => n + 1)} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-2 min-h-[44px] text-sm text-slate-200"><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Refresh records</button>
       </div>
-      <PaperActivityMonitor mode="swing" refreshKey={refresh} />
+      <SwingPaperWatchlist refreshKey={refresh} names={names} onActivity={openActivity} onAvailable={setWatchlistAvailable}/>
+      <div id="swing-paper-activity" className="scroll-mt-20"><PaperActivityMonitor mode="swing" refreshKey={refresh} requestedDay={activityRequest}/></div>
       <div className="flex flex-wrap gap-2 items-center">
         <Link to="/strategy-lab" className="inline-flex gap-1.5 items-center rounded-lg bg-indigo-950/50 hover:bg-indigo-900/50 border border-indigo-800 px-3 py-2 min-h-[44px] text-indigo-200 text-xs font-medium">Manage swing strategies <ArrowRight className="w-3.5 h-3.5" /></Link>
         <Link to="/strategy-lab?tab=paper" className="inline-flex gap-1.5 items-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 min-h-[44px] px-3 py-2 text-slate-200 text-xs font-medium">Review swing paper performance <ArrowRight className="w-3.5 h-3.5" /></Link>
@@ -412,7 +417,7 @@ export const PaperTradingPage: React.FC = () => {
               </select>
             </label>
           )}
-          {detail ? <StudyDashboard key={detail.study.id} detail={detail} names={names} /> : !error && <div className="rounded-xl border border-slate-800 bg-slate-900/60 py-10 px-4 text-center text-slate-400"><FlaskConical className="w-8 h-8 mx-auto mb-2 text-slate-600" /><h2 className="font-medium text-slate-200">No active {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} study found</h2><p className="text-sm mt-1">Create a study through the Swing Strategy Lab. No paper account or performance records have been invented.</p></div>}
+          {detail ? <StudyDashboard key={detail.study.id} detail={detail} names={names} showLegacySignals={!watchlistAvailable} /> : !error && <div className="rounded-xl border border-slate-800 bg-slate-900/60 py-10 px-4 text-center text-slate-400"><FlaskConical className="w-8 h-8 mx-auto mb-2 text-slate-600" /><h2 className="font-medium text-slate-200">No active {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} study found</h2><p className="text-sm mt-1">Create a study through the Swing Strategy Lab. No paper account or performance records have been invented.</p></div>}
         </>
       )}
     </div>
