@@ -27,14 +27,16 @@ export function readDisplayQuote(raw: any, market: 'IN' | 'US', now: number, fai
   const provider = typeof raw?.provider === 'string' && raw.provider.trim() ? raw.provider : (typeof raw?.source === 'string' && raw.source.trim() ? raw.source : null);
   const timestamp = typeof raw?.exchange_ts === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/.test(raw.exchange_ts) ? Date.parse(raw.exchange_ts) : NaN;
   const age = (now - timestamp) / 1000;
-  const realtime = raw?.realtime === true && raw?.is_realtime !== false;
+  const realtime = raw?.realtime === true && raw?.is_realtime !== false && (market !== 'IN' || raw?.is_stale !== true);
+  const marketClosed = raw?.market_session_open === false || (market === 'IN' && !isMarketOpenClient('IN',now));
   const declared = String(raw?.freshness || '').toUpperCase();
   const valid = raw && (!raw.market || raw.market === market) && !['mock', 'synthetic_fallback', 'synthetic_fixture'].includes(String(provider).toLowerCase()) && declared !== 'UNAVAILABLE' && (!Number.isFinite(timestamp) || age >= -5);
   const price = valid ? finiteQuoteNumber(raw.price ?? raw.last_price, true) : null;
   let freshness = 'UNAVAILABLE';
   if (price !== null) {
     if (!Number.isFinite(timestamp) || !provider) freshness = 'UNVERIFIED';
-    else if (failed || declared === 'STALE' || age > (realtime ? 20 : 60)) freshness = 'STALE';
+    else if (failed || declared === 'STALE' || (market === 'IN' && (marketClosed || raw?.is_stale === true)) || age > (realtime ? 20 : 60)) freshness = 'STALE';
+    else if (market === 'IN' && raw?.market_session_open !== true) freshness = 'UNVERIFIED';
     else if (!realtime || declared === 'DELAYED') freshness = 'DELAYED';
     else if (declared === 'FRESH') freshness = 'FRESH';
     else freshness = 'UNVERIFIED';
@@ -48,8 +50,8 @@ export function readDisplayQuote(raw: any, market: 'IN' | 'US', now: number, fai
     price, open: actual(raw?.open, true), high: actual(raw?.high, true), low: actual(raw?.low, true),
     prev: actual(raw?.prev_close, true), change: actual(raw?.change), pct: actual(raw?.change_pct),
     provider: price !== null ? (provider || 'Source unavailable') : null, asOf, freshness,
-    marketClosed: raw?.market_session_open === false,
-    statusLabel: raw?.market_session_open === false && price !== null && !failed ? 'MARKET CLOSED' : freshness,
+    marketClosed,
+    statusLabel: marketClosed && price !== null && !failed ? 'MARKET CLOSED' : freshness,
   };
 }
 export function quoteNumber(n: number | null, market: 'IN' | 'US') {

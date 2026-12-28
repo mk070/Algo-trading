@@ -12,7 +12,7 @@ export type VisibleQuote = {
   symbol?: string; market?: string; provider?: string; source?: string;
   instrument_key?: string; exchange?: string; price?: number; last_price?: number; exchange_ts?: string;
   received_ts?: string; freshness?: string; realtime?: boolean; is_realtime?: boolean;
-  market_session_open?: boolean; prev_close?: number; change?: number; change_pct?: number;
+  market_session_open?: boolean; is_stale?: boolean; prev_close?: number; change?: number; change_pct?: number;
   open?: number; high?: number; low?: number;
 };
 type StoreView = {
@@ -32,6 +32,7 @@ let restRequest: AbortController | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
+let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let notifyTimer: ReturnType<typeof setTimeout> | null = null;
 let retryAt = 0;
 let lastRest = 0;
@@ -42,7 +43,39 @@ let lastMessage = 0;
 let closedIndiaDate = '';
 const indiaDay = (now: number) => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));
 const serverClosed = (now = Date.now()) => closedIndiaDate !== '' && closedIndiaDate === indiaDay(now);
-const closedSnapshot = (quote:VisibleQuote):VisibleQuote => ({...quote, market_session_open:false,realtime:false,is_realtime:false,freshness:'STALE'});
+const closedSnapshot = (quote:VisibleQuote):VisibleQuote => ({...quote, market_session_open:false,realtime:false,is_realtime:false,is_stale:true,freshness:'STALE'});
+function atContinuousOpen(now=Date.now()) {
+  return !serverClosed(now) && isMarketOpenClient('IN',now);
+}
+function closeLiveView(now:number, authoritative:boolean) {
+  if (connection) { connection.abort(); connection=null; runId++; }
+  if(retryTimer) clearTimeout(retryTimer);
+  retryTimer=null;
+  if(closeTimer)clearTimeout(closeTimer);
+  closeTimer=null;
+  const status=authoritative?'MARKET_CLOSED':'MARKET_WINDOW_CLOSED';
+  // Retain the newest genuine observed price as a closed/stale snapshot, not
+  // as a live mark. An initial or explicit REST request may finish independently.
+  const snapshots={...view.snapshot};
+  for(const [symbol,quote] of Object.entries(view.stream)) {
+    if(!view.selected.has(symbol))continue;
+    const old=snapshots[symbol];
+    if(!old || Date.parse(quote.exchange_ts || '')>Date.parse(old.exchange_ts || '')) snapshots[symbol]=quote;
+  }
+  if(view.streamState!==status || Object.keys(view.stream).length || Object.values(snapshots).some(q=>q.market_session_open!==false || q.freshness!=='STALE')) {
+    publish({streamState:status,stream:{},snapshot:Object.fromEntries(Object.entries(snapshots).map(([symbol,q])=>[symbol,closedSnapshot(q)])),now});
+  }
+}
+function armWindowClose(now:number) {
+  if(closeTimer || !atContinuousOpen(now) || !view.selected.size)return;
+  const ist=new Date(now+330*60_000);
+  const close=Date.UTC(ist.getUTCFullYear(),ist.getUTCMonth(),ist.getUTCDate(),15,30)-330*60_000;
+  closeTimer=setTimeout(()=>{
+    closeTimer=null;
+    const clock=Date.now();
+    if(!atContinuousOpen(clock))closeLiveView(clock,serverClosed(clock));
+  },Math.max(0,close-now));
+}
 
 function publish(update: Partial<StoreView>) {
   view = { ...view, ...update };
@@ -55,6 +88,7 @@ function stopConnection() {
   restRequest?.abort(); restRequest = null;
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
+  if(closeTimer)clearTimeout(closeTimer); closeTimer=null;
 }
 function actuallyVisible(el:Element) {
   if (!el.isConnected || !el.getClientRects().length) return false;
@@ -89,10 +123,12 @@ function reconcile() {
   selectedKey = key;
   stopConnection();
   const selected = new Set(symbols);
-  publish({ selected, stream: filterMap(view.stream, selected), snapshot: filterMap(view.snapshot, selected), streamState: key ? (serverClosed() ? 'MARKET_CLOSED' : 'CONNECTING') : 'INACTIVE', failed: false, loading: false, now: Date.now() });
+  const now=Date.now();
+  publish({ selected, stream: filterMap(view.stream, selected), snapshot: filterMap(view.snapshot, selected), streamState: key ? 'CONNECTING' : 'INACTIVE', failed: false, loading: false, now });
   if (!key) return;
+  if (!atContinuousOpen(now)) closeLiveView(now,serverClosed(now));
+  else { armWindowClose(now); void connectStream(symbols); }
   void refreshVisibleQuotes(true, true);
-  if (!serverClosed() && isMarketOpenClient('IN')) void connectStream(symbols);
 }
 function scheduleReconcile() {
   if (timer) clearTimeout(timer);
@@ -122,11 +158,8 @@ function ensureLifecycle() {
     if (!view.selected.size) return;
     const now = Date.now();
     publish({ now });
-    if (serverClosed(now)) return;
-    if (!isMarketOpenClient('IN')) {
-      if (connection) { connection.abort(); connection = null; runId++; publish({streamState: 'MARKET_WINDOW_CLOSED'}); }
-      return;
-    }
+    if (!atContinuousOpen(now)) { closeLiveView(now,serverClosed(now)); return; }
+    armWindowClose(now);
     if (connection && lastMessage && now - lastMessage > 45_000) {
       connection.abort(); connection = null; runId++; publish({streamState: 'RECONNECTING'});
     }
@@ -158,16 +191,18 @@ function clearTargets(id: string) {
 }
 function verifiedTick(raw: any, selected: ReadonlySet<string>): raw is VisibleQuote & { symbol: string; exchange_ts: string; price: number } {
   const timestamp = typeof raw?.exchange_ts === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/.test(raw.exchange_ts) ? Date.parse(raw.exchange_ts) : NaN;
-  const age = Date.now() - timestamp;
+  const now=Date.now(), age = now - timestamp;
   return raw?.type === 'quote' && typeof raw.symbol === 'string' && selected.has(raw.symbol) &&
     raw.market === 'IN' && raw.provider === 'upstox' && typeof raw.instrument_key === 'string' &&
-    raw.realtime === true && raw.is_realtime !== false && raw.market_session_open === true && raw.freshness === 'FRESH' &&
+    raw.realtime === true && raw.is_realtime !== false && raw.is_stale !== true && raw.market_session_open === true && raw.freshness === 'FRESH' &&
+    atContinuousOpen(now) && isMarketOpenClient('IN',timestamp) &&
     typeof raw.price === 'number' && Number.isFinite(raw.price) && raw.price > 0 &&
     Number.isFinite(timestamp) && age >= -5_000 && age <= FRESH_SECONDS;
 }
 function acceptEvent(raw: any, sequence: number) {
   if (sequence !== runId || !isTabVisible()) return;
   lastMessage = Date.now();
+  if(raw?.type==='quote' && !atContinuousOpen(lastMessage)) { closeLiveView(lastMessage,serverClosed(lastMessage)); return; }
   if (verifiedTick(raw, view.selected)) {
     const previous = view.stream[raw.symbol];
     if (previous?.exchange_ts && Date.parse(previous.exchange_ts) > Date.parse(raw.exchange_ts)) return;
@@ -185,14 +220,14 @@ function acceptEvent(raw: any, sequence: number) {
         if (status === 'MARKET_CLOSED') {
           closedIndiaDate = indiaDay(Date.now());
           retryAt = 0;
-          publish({ streamState: status, stream: {}, snapshot: Object.fromEntries(Object.entries(view.snapshot).map(([key,quote])=>[key,closedSnapshot(quote)])) });
+          closeLiveView(Date.now(),true);
         } else publish({ streamState: status, stream: {} });
       }
     }
   }
 }
 async function connectStream(symbols: string[]) {
-  if (connection || !symbols.length || !isTabVisible() || !isMarketOpenClient('IN') || serverClosed() || Date.now() < retryAt) return;
+  if (connection || !symbols.length || !isTabVisible() || !atContinuousOpen() || Date.now() < retryAt) return;
   const controller = new AbortController();
   const sequence = ++runId;
   connection = controller;
@@ -240,7 +275,7 @@ async function connectStream(symbols: string[]) {
 }
 function quoteFresh(raw: VisibleQuote | undefined, now: number) {
   const seen = raw?.exchange_ts ? Date.parse(raw.exchange_ts) : NaN;
-  return raw?.market_session_open === true && raw.realtime === true && raw.freshness === 'FRESH' && Number.isFinite(seen) && now-seen >= -5_000 && now-seen <= FRESH_SECONDS;
+  return atContinuousOpen(now) && raw?.market_session_open === true && raw.realtime === true && raw.is_realtime!==false && raw.is_stale!==true && raw.freshness === 'FRESH' && Number.isFinite(seen) && isMarketOpenClient('IN',seen) && now-seen >= -5_000 && now-seen <= FRESH_SECONDS;
 }
 export async function refreshVisibleQuotes(force = false, initial = false) {
   if (!isTabVisible() || restRequest || !view.selected.size || (!force && serverClosed())) return;
@@ -263,7 +298,7 @@ export async function refreshVisibleQuotes(force = false, initial = false) {
       if (q && typeof q === 'object' && q.market === 'IN' &&
           typeof (q.provider || q.source) === 'string' && !['mock','synthetic_fallback','synthetic_fixture'].includes(String(q.provider || q.source).toLowerCase()) &&
           typeof q.exchange_ts === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/.test(q.exchange_ts) && Number.isFinite(Date.parse(q.exchange_ts)) && Date.now()-Date.parse(q.exchange_ts)>=-5000 &&
-          (!sym.startsWith('BSE:') || q.exchange === 'BSE' || typeof q.instrument_key === 'string' && q.instrument_key.startsWith('BSE_'))) snapshot[sym] = serverClosed() ? closedSnapshot(q) : q;
+          (!sym.startsWith('BSE:') || q.exchange === 'BSE' || typeof q.instrument_key === 'string' && q.instrument_key.startsWith('BSE_'))) snapshot[sym] = !atContinuousOpen() ? closedSnapshot(q) : q;
       else delete snapshot[sym];
     }
     publish({snapshot,failed:false,now:Date.now()});
@@ -300,9 +335,9 @@ export function useVisibleQuotes(scope:string, market:string, layoutKey:string, 
   const quote = (symbol: string) => {
     if (market !== 'IN' || !state.selected.has(symbol)) return undefined;
     const tick = state.stream[symbol];
-    return state.streamState === 'CONNECTED' && quoteFresh(tick,state.now) ? tick : state.snapshot[symbol];
+    return state.streamState === 'CONNECTED' && quoteFresh(tick,Math.max(state.now,Date.now())) ? tick : state.snapshot[symbol];
   };
-  const isStreaming = (symbol:string) => state.streamState === "CONNECTED" && quoteFresh(state.stream[symbol],state.now);
+  const isStreaming = (symbol:string) => state.streamState === "CONNECTED" && quoteFresh(state.stream[symbol],Math.max(state.now,Date.now()));
   return { ...state, quote, isStreaming, refresh: refreshVisibleQuotes };
 }
 
@@ -313,7 +348,7 @@ export function useVisibleQuoteForSymbol(symbol:string, market:string) {
   const last=useRef<SymbolView>(noSymbolView);
   const get=()=>{
     if (market!=='IN' || !view.selected.has(symbol)) {last.current=noSymbolView; return noSymbolView;}
-    const streaming=view.streamState==='CONNECTED' && quoteFresh(view.stream[symbol],view.now);
+    const streaming=view.streamState==='CONNECTED' && quoteFresh(view.stream[symbol],Math.max(view.now,Date.now()));
     const raw=streaming?view.stream[symbol]:view.snapshot[symbol];
     const failed=view.failed&&!streaming;
     if (last.current.raw===raw && last.current.failed===failed && last.current.now===view.now && last.current.streaming===streaming) return last.current;

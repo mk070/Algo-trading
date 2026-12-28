@@ -13,16 +13,16 @@ export function isTabVisible(): boolean {
  * US: 09:30 - 16:00 EST/EDT (America/New_York) Mon-Fri
  * Prevents continuous polling when markets are closed (nights, weekends).
  */
-export function isMarketOpenClient(market: 'IN' | 'US'): boolean {
-  const now = new Date();
+export function isMarketOpenClient(market: 'IN' | 'US', time = Date.now()): boolean {
+  const now = new Date(time);
 
   if (market === 'IN') {
-    const utcMillis = now.getTime() + now.getTimezoneOffset() * 60000;
-    const istDate = new Date(utcMillis + 5.5 * 3600000);
-    const day = istDate.getDay();
+    const istDate = new Date(time + 5.5 * 3600000);
+    const day = istDate.getUTCDay();
     if (day === 0 || day === 6) return false; // Weekend
-    const mins = istDate.getHours() * 60 + istDate.getMinutes();
-    return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
+    const mins = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+    // Continuous equity candle/quote window is half-open at 15:30:00.
+    return mins >= 9 * 60 + 15 && mins < 15 * 60 + 30;
   } else if (market === 'US') {
     try {
       const nyStr = now.toLocaleString('en-US', { timeZone: 'America/New_York' });

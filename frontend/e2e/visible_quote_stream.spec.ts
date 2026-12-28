@@ -4,9 +4,9 @@ const marketTime = new Date('2026-12-28T05:00:00Z');
 const symbols = Array.from({length:80}, (_,i) => 'FIXTURE' + String(i).padStart(2,'0'));
 const price = 1234.56;
 
-async function setup(page:Page) {
+async function setup(page:Page, unavailableStream=false) {
   await page.clock.setFixedTime(marketTime);
-  await page.addInitScript(() => {
+  await page.addInitScript((unavailableStream) => {
     sessionStorage.setItem('algo_trading_api_token','fixture-owner');
     const original=window.fetch.bind(window);
     const requests:any[]=[];
@@ -16,6 +16,7 @@ async function setup(page:Page) {
     window.fetch=async (input:RequestInfo|URL,init?:RequestInit)=>{
       const url = new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin);
       if(url.pathname==='/api/market/quote-stream'){
+        if(unavailableStream)return new Response('Unavailable',{status:404,headers:{'content-type':'text/plain'}});
         const record={symbols:(url.searchParams.get('symbols')||'').split(','),auth:new Headers(init?.headers).get('authorization'),aborted:false};
         requests.push(record);
         let own:ReadableStreamDefaultController<Uint8Array>;
@@ -25,7 +26,7 @@ async function setup(page:Page) {
       }
       return original(input,init);
     };
-  });
+  },unavailableStream);
   const restRequests:string[][]=[];
   const metadataFlags:(string|null)[]=[];
   await page.route(url => !['localhost','127.0.0.1'].includes(url.hostname), route=>route.abort());
@@ -129,4 +130,57 @@ test('positions and holdings derive only fresh display P&L from visible verified
   await expect(holding).toContainText('110.00');
   await expect(holding).toContainText('120.00');
   await expect(holding).toContainText('+60.00');
+});
+
+async function positionFixture(page:Page, stale:boolean) {
+  await page.route(url=>url.pathname==='/api/positions',route=>route.fulfill({json:[{id:1,symbol:'INFY',market:'IN',source:'MANUAL',mode:'PAPER',entry_date:'2026-12-21',entry_price:1500,qty:10,initial_stop:1400,active_stop:1400,target1:1700,status:'OPEN',current_price:null,unrealized_pnl:null,unrealized_pct:null,unrealized_r:null,days_held:5}]}));
+  await page.route(url=>url.pathname==='/api/portfolio/valuation',route=>route.fulfill({json:{summary:{is_authenticated:false},holdings:[]}}));
+  await page.route(url=>url.pathname==='/api/quotes',async route=>{
+    const keys=(new URL(route.request().url()).searchParams.get('symbols')||'').split(',');
+    const timestamp=await page.evaluate(()=>new Date(Date.now()-500).toISOString());
+    return route.fulfill({json:Object.fromEntries(keys.map(symbol=>[symbol,{symbol,market:'IN',provider:'upstox',price:1510,exchange_ts:timestamp,freshness:stale?'STALE':'FRESH',realtime:true,market_session_open:true}]))});
+  });
+}
+
+test('stale positive snapshot cannot calculate position P&L; queued tick after 15:30 cannot become live',async({page})=>{
+  await setup(page);
+  await page.clock.setFixedTime(new Date('2026-12-28T09:59:50Z'));
+  await positionFixture(page,true);
+  await page.goto('/positions');
+  const row=page.locator('[data-live-quote-scope=portfolio][data-live-quote-symbol=INFY]');
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toContainText('1,510.00');
+  await expect(row).toContainText('STALE');
+  await expect(row.getByRole('cell').nth(7)).toHaveText('—');
+  await expect.poll(async()=> (await activeRequests(page))[0]?.symbols.includes('INFY')).toBe(true);
+  await page.evaluate(()=>{
+    (window as any).__visibleTest.send({type:'quote',symbol:'INFY',instrument_key:'NSE_EQ|fixture-infy',market:'IN',provider:'upstox',price:1600,realtime:true,freshness:'FRESH',market_session_open:true,exchange_ts:new Date(Date.now()-500).toISOString()});
+  });
+  await expect(row.getByRole('cell').nth(7)).toContainText('+1,000.00');
+  await page.clock.setFixedTime(new Date('2026-12-28T10:00:00.100Z')); // 15:30 exact cutoff
+  await page.evaluate(()=>{
+    try{(window as any).__visibleTest.send({type:'quote',symbol:'INFY',instrument_key:'NSE_EQ|fixture-infy',market:'IN',provider:'upstox',price:1700,realtime:true,freshness:'FRESH',market_session_open:true,exchange_ts:'2026-12-28T09:59:59.900Z'});}catch{ /* the exact cutoff may already have aborted it */ }
+  });
+  await expect(row).toContainText('1,600.00');
+  await expect(row).not.toContainText('1,700.00');
+  await expect(row).toContainText('MARKET CLOSED');
+  await expect(row).not.toContainText('FRESH');
+  await expect(row.getByRole('cell').nth(7)).toHaveText('—');
+  await expect.poll(async()=> (await activeRequests(page)).length).toBe(0);
+});
+
+test('cached formerly fresh REST quote expires at exact close even with no stream connection',async({page})=>{
+  await setup(page,true);
+  await page.clock.setFixedTime(new Date('2026-12-28T09:59:50Z'));
+  await positionFixture(page,false);
+  await page.goto('/positions');
+  const row=page.locator('[data-live-quote-scope=portfolio][data-live-quote-symbol=INFY]');
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toContainText('1,510.00');
+  await expect(row.getByRole('cell').nth(7)).toContainText('+100.00');
+  await page.clock.setFixedTime(new Date('2026-12-28T10:00:00.100Z'));
+  await expect(row).toContainText('1,510.00');
+  await expect(row).toContainText('MARKET CLOSED');
+  await expect(row).not.toContainText('FRESH');
+  await expect(row.getByRole('cell').nth(7)).toHaveText('—');
 });

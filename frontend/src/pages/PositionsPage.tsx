@@ -21,6 +21,7 @@ import { FlaskConical } from 'lucide-react';
 import { Position } from '../types';
 import { useVisibleQuotes } from '../hooks/useVisibleQuotes';
 import { readDisplayQuote } from '../components/Sidebar';
+import { isMarketOpenClient } from '../utils/polling';
 
 interface PositionsPageProps {
   currentMarket: 'IN' | 'US';
@@ -116,10 +117,13 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
 
   const holdings = Array.isArray(valuation?.holdings) ? valuation.holdings : [];
   const visible = useVisibleQuotes("portfolio", currentMarket, currentMarket + ":" + positions.map(p=>p.symbol).join(",") + ":" + holdings.map(holdingSymbol).join(","), 1);
-  const displayQuote = (symbol:string) => readDisplayQuote(visible.quote(symbol), 'IN', visible.now, visible.failed && !visible.isStreaming(symbol));
+  const displayQuote = (symbol:string) => readDisplayQuote(visible.quote(symbol), 'IN', Math.max(visible.now,Date.now()), visible.failed && !visible.isStreaming(symbol));
   const quoteFor = (symbol:string) => {
+    const raw=visible.quote(symbol);
     const q=displayQuote(symbol);
-    return q.freshness === 'FRESH' && !q.marketClosed && q.price !== null ? q.price : null;
+    return isMarketOpenClient('IN') && raw?.market==='IN' && raw.market_session_open===true &&
+      raw.realtime===true && raw.is_realtime!==false && raw.is_stale!==true && raw.freshness==='FRESH' &&
+      q.freshness==='FRESH' && !q.marketClosed && q.price!==null ? q.price : null;
   };
   const holdingsLive = currentMarket === 'IN' ? holdings.map((h:any) => {
     const price=quoteFor(holdingSymbol(h));
