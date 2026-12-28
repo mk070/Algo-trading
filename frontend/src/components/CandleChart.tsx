@@ -1,5 +1,6 @@
+import { formatExchangeTick,formatExchangeTime } from "./chartTime";
 import { exchangeLabel } from '../utils/exchangeLabel';
-import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useMemo, useCallback, useId } from 'react';
 import {
   createChart,
   CandlestickSeries,
@@ -7,6 +8,7 @@ import {
   HistogramSeries,
   createSeriesMarkers,
   ColorType,
+  TickMarkType,
   CrosshairMode,
   LineStyle,
   IChartApi,
@@ -31,8 +33,7 @@ import {
   ChevronUp,
   Zap,
   Activity,
-  Maximize2,
-  Minimize2,
+  ScanLine,
   Layers,
   Target,
 } from 'lucide-react';
@@ -202,7 +203,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   scopeRef.current = scope;
   const [isChartReady, setIsChartReady] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [showFullscreenTools,setShowFullscreenTools] = useState(false);
+  const secondaryToolsId=useId();
 
   // Hover Crosshair Ticker state
   const [hoveredBar, setHoveredBar] = useState<CandleBar | null>(null);
@@ -547,7 +549,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     }
 
     const container = chartContainerRef.current;
-    const chartHeight = container.clientHeight || (isExpanded ? 740 : 560);
+    const chartHeight = Math.max(1, container.clientHeight);
 
     const chart = createChart(container, {
       width: container.clientWidth || 800,
@@ -587,7 +589,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         borderColor: '#1e293b',
         timeVisible: !['1d', '1w', '1mth'].includes(timeframe.toLowerCase()),
         secondsVisible: false,
+        tickMarkFormatter: (time:Time, type:TickMarkType) => formatExchangeTick(time,type,market),
       },
+      localization: { timeFormatter: (time:Time) => formatExchangeTime(time,market) },
       handleScale: {
         mouseWheel: true,
         pinch: true,
@@ -826,10 +830,13 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const resizeObserver = new ResizeObserver((entries) => {
       if (!entries || entries.length === 0 || !chartInstanceRef.current) return;
       const { width, height } = entries[0].contentRect;
-      chartInstanceRef.current.applyOptions({
-        width: Math.max(1, width),
-        height: Math.max(240, height || 500),
-      });
+      if(width<1||height<1)return;
+      const scale=chartInstanceRef.current.timeScale();
+      const visible=scale.getVisibleRange();
+      chartInstanceRef.current.resize(Math.floor(width),Math.floor(height));
+      // Preserve panned dates during resize rather than resetting to the live edge.
+      if(visible&&userInteracted.current)try{scale.setVisibleRange(visible);}catch{}
+
       setRenderTick((t) => t + 1);
     });
     resizeObserver.observe(container);
@@ -875,8 +882,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     effectiveTarget2,
     effectiveEntryHigh,
     strategyData,
-    fullHeight,
-    isExpanded,
     initialBars,
     tradeMarkers,
     tradeSegments,
@@ -1045,12 +1050,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   };
 
   return (
-    <div className={`bg-slate-900 border border-slate-800 rounded-2xl flex flex-col shadow-2xl overflow-hidden font-sans transition-all duration-300 ${
-      isExpanded ? 'fixed inset-2 sm:inset-4 z-50 bg-slate-950/95 backdrop-blur-md border-indigo-500/50 shadow-[0_0_50px_rgba(0,0,0,0.8)]' : 'w-full'
-    }`}>
+    <div className={`chart-viewport-root bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden font-sans w-full ${fullHeight ? 'chart-viewport-immersive' : ''}`}>
       {/* 1. Header Toolbar: Symbol, Market, Timeframe, Live Feed Status, Quote Ticker */}
-      <div className="px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800/90 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-3">
+      <div className="chart-primary-toolbar px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800/90 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+        <div className="chart-primary-items flex flex-wrap items-center gap-2 sm:gap-3">
           <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-slate-800">
             <span className="font-extrabold text-white text-base tracking-tight">{symbol}</span>
             <span data-testid="chart-header-exchange" className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
@@ -1094,7 +1097,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </div> : <span className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">{timeframe} recorded candles</span>}
 
           {/* Independent external reference, not the paper record. */}
-          {!staticDataset && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" title="Open independent TradingView website; data may differ or be delayed" className="px-2.5 py-1 rounded-md border border-slate-800 text-xs text-slate-300 hover:text-white">TradingView site</a>}
+          {!staticDataset && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" title="Open independent TradingView website; data may differ or be delayed" className="chart-secondary-link px-2.5 py-1 rounded-md border border-slate-800 text-xs text-slate-300 hover:text-white">TradingView site</a>}
 
           {/* Live / Feed Status Pill */}
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border bg-slate-950/60 border-slate-800">
@@ -1127,14 +1130,16 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </div>
 
           {!auditMode && lastQuoteTime && (
-            <span className="text-[10px] text-slate-500 hidden sm:inline">
+            <span className="chart-secondary-link text-[10px] text-slate-500 hidden sm:inline">
               Updated: {new Date(lastQuoteTime).toLocaleTimeString()}
             </span>
           )}
+          <button type="button" aria-label="Fit chart to loaded candles" title="Fit chart to loaded candles (reset zoom)" onClick={()=>selectRange(null)} disabled={!chartBars.length} className="chart-fit-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 disabled:opacity-40"><ScanLine className="w-3.5 h-3.5"/>Fit</button>
+          {fullHeight && <button type="button" aria-expanded={showFullscreenTools} aria-controls={secondaryToolsId} onClick={()=>setShowFullscreenTools(v=>!v)} className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Tools &amp; data {showFullscreenTools ? '−' : '+'}</button>}
         </div>
-
-
       </div>
+      {fullHeight && feedStatus!=='LIVE' && !auditMode && <div className="chart-compact-warning text-[10px] text-amber-300 px-2 py-0.5">{marketOpen===false ? "Market closed — last available candles." : "Historical / delayed quotes — verify on your broker."}</div>}
+      <div id={secondaryToolsId} data-expanded={showFullscreenTools} className="chart-secondary-tools">
 
       {/* ⚠ DELAYED DATA BANNER — always shown, prevents acting on stale chart prices */}
       {!auditMode && feedStatus !== 'LIVE' && (
@@ -1426,26 +1431,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             </button>
           )}
 
-          <button
-            onClick={() => chartInstanceRef.current?.timeScale().fitContent()}
-            title="Reset Zoom / Fit Content"
-            className="p-1.5 rounded border bg-slate-900 border-slate-800 text-slate-400 hover:text-white transition"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Expand / Minimize Toggle */}
-          <button
-            onClick={() => setIsExpanded(!isExpanded)}
-            title={isExpanded ? 'Minimize Chart' : 'Expand Chart to Full Screen'}
-            className={`p-1.5 rounded border transition ${
-              isExpanded
-                ? 'bg-indigo-600 text-white border-indigo-500'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5 text-indigo-400" />}
-          </button>
         </div>
       </div>}
 
@@ -1585,9 +1570,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         </div>
       )}
 
+      </div>
       {/* 5. Chart Body: native Lightweight Charts and interactive drawing overlay */}
-      <div className={`relative w-full flex-1 ${planValid && !isExpanded ? 'min-h-[330px]' : isExpanded ? 'min-h-[460px] sm:min-h-[720px] h-full sm:h-[calc(100vh-140px)]' : 'min-h-[380px] sm:min-h-[560px] h-[400px] sm:h-[560px]'} bg-slate-950`}
-        style={planValid && !isExpanded ? {height:'clamp(330px, calc(100dvh - 325px), 650px)',flex:'0 0 auto'} : undefined}>
+      <div className={`chart-canvas-region relative w-full ${fullHeight ? 'min-h-0 flex-1' : planValid ? 'min-h-[330px]' : 'min-h-[380px] sm:min-h-[560px] h-[400px] sm:h-[560px]'} bg-slate-950`}
+        style={planValid && !fullHeight ? {height:'clamp(330px, calc(100dvh - 325px), 650px)',flex:'0 0 auto'} : undefined}>
             {loading && (
               <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/70 backdrop-blur-sm text-slate-400 text-sm gap-2">
                 <RefreshCw className="w-6 h-6 animate-spin text-indigo-400" />
@@ -1618,7 +1604,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
               data-testid={isChartReady && !loading ? "chart-ready" : undefined}
               data-view-from={userPanRangeRef.current ? String(userPanRangeRef.current.from) : undefined}
               data-view-to={userPanRangeRef.current ? String(userPanRangeRef.current.to) : undefined}
-              className={`w-full ${planValid && !isExpanded ? "h-full min-h-[330px]" : isExpanded ? "h-full min-h-[460px] sm:min-h-[720px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
+              className={`w-full ${fullHeight ? "absolute inset-0 h-full min-h-0" : planValid ? "h-full min-h-[330px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
             />
 
         {/* SVG Drawing Overlay */}
@@ -1741,7 +1727,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   </div>
 
       {/* 4. Bottom Status & Crosshair Bar: Live OHLCV, RSI, ATR, and Range Info */}
-      <div className="px-4 py-2.5 bg-slate-950/90 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
+      <div className="chart-bottom-toolbar shrink-0 px-4 py-2.5 bg-slate-950/90 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
         {activeBar ? (
           <div data-testid="chart-active-candle" data-candle-time={String(activeBar.time)} data-sampled={activeBar.sampled?'true':'false'} className="flex flex-wrap items-center gap-3 text-slate-300">
             {activeBar.sampled&&<span className="text-amber-300">Sampled OHLC</span>}
@@ -1778,11 +1764,12 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             <span>Hover / drag crosshair over any candle to inspect OHLCV, RSI & ATR</span>
           </div>
         )}
-        <div className="flex items-center gap-3 text-[11px] text-slate-500">
+        <div className="chart-bottom-info flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
           <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="text-slate-400 hover:text-white">TradingView Lightweight Charts</a>
           <span>{chartBars.length} Provider Bars{samples.length?` · ${samples.length} sampled`:''}</span>
           <span>•</span>
           <span>{timeframe} Interval</span>
+          <span data-testid="chart-timezone" className="shrink-0 font-semibold text-slate-300">{market === "IN" ? "IST (UTC+5:30)" : "New York time (ET)"}</span>
         </div>
       </div>
     </div>

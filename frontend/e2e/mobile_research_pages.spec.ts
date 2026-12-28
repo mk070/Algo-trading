@@ -142,7 +142,7 @@ test('mobile F&O exact chart is accessible from scrollable event history and can
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x+box.width).toBeLessThanOrEqual(391);
   const close=dialog.getByRole('button',{name:'Close (Esc)'});
-  const full=dialog.getByRole('button',{name:'Full Screen',exact:true});
+  const full=dialog.getByRole('button',{name:'Maximize chart',exact:true});
   for (const button of [close,full]) {
     const r=(await button.boundingBox())!;
     expect(r.height).toBeGreaterThanOrEqual(44);

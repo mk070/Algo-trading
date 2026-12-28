@@ -1,4 +1,6 @@
 import { expect,test } from '@playwright/test';
+import { TickMarkType } from 'lightweight-charts';
+import { formatExchangeTick,formatExchangeTime } from '../src/components/chartTime';
 import { exchangeLabel } from '../src/utils/exchangeLabel';
 import { parseChartStreamEvent } from '../src/api/chartStreamProtocol';
 import { verifiedChartQuote,verifiedStreamCandles,mergeStreamCandles } from '../src/components/liveCandleSamples';
@@ -8,6 +10,13 @@ const stamp='2026-12-28T04:35:02Z';
 const rawQuote=(symbol:string,price:number,t=stamp,ohlc:unknown[]=[])=>({type:'quote',symbol,market:'IN',provider:'upstox',price,exchange_ts:t,received_ts:t,provider_ts:t,freshness:'FRESH',realtime:true,market_session_open:true,ohlc});
 const bar=(time:string|number,open=100,high=103,low=98,close=101,volume=1000)=>({time,open,high,low,close,volume});
 
+test('chart timestamps are rendered in exchange timezone, not UTC mislabeled IST',()=>{
+  const time=Date.parse('2026-12-28T03:45:00Z')/1000;
+  expect(formatExchangeTick(time as any,TickMarkType.Time,'IN')).toBe('09:15');
+  expect(formatExchangeTime(time as any,'IN')).toContain('09:15');
+  expect(formatExchangeTick('2026-12-28' as any,TickMarkType.DayOfMonth,'IN')).toBeNull();
+  expect(formatExchangeTime('2026-12-28','IN')).toContain('28 Dec 2026');
+});
 test('exchange labels follow explicit exchange, canonical index, and verified stock identities without changing routing',()=>{
   for (const symbol of ['SENSEX','^BSESN','BSESN','BSE:SENSEX','BSE:TATAMOTORS','TATAMOTORS.BO']) expect(exchangeLabel(symbol,'IN')).toBe('BSE');
   for (const symbol of ['TCS','RELIANCE','HDFCBANK','NSE:TATAMOTORS','TATAMOTORS.NS','NIFTY50','BANKNIFTY']) expect(exchangeLabel(symbol,'IN')).toBe('NSE');
@@ -97,6 +106,49 @@ test('selected native chart uses one owner-authenticated broker stream, suppress
   expect(Number(to)).toBeLessThan(closed+60);
   await page.clock.fastForward(1000);await price('SENSEX',112);await expect(modal.getByTestId('chart-live-price')).toHaveText('112.00');
   expect(await chart.getAttribute('data-view-from')).toBe(from);expect(await chart.getAttribute('data-view-to')).toBe(to);
+  // CSS fallback (mobile browser denying native fullscreen), responsive rotation,
+  // same candle canvas/subscription and date range, all native chart controls intact.
+  await page.evaluate(()=>{(window as any).__requestFullscreenBefore=HTMLElement.prototype.requestFullscreen;HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('offline mobile fullscreen denied'));};});
+  const maximize=modal.getByRole('button',{name:'Maximize chart'});
+  await expect(maximize).toHaveCount(1);
+  await maximize.click();await expect(modal).toHaveAttribute('data-fullscreen','true');
+  const layout=async(width:number,height:number)=>{
+    await page.setViewportSize({width,height});await page.clock.fastForward(500);
+    const bounds=(await modal.boundingBox())!;const c=(await chart.boundingBox())!;
+    const tz=(await modal.getByTestId('chart-timezone').boundingBox())!;
+    expect(bounds.width).toBeGreaterThanOrEqual(width-2);expect(bounds.height).toBeGreaterThanOrEqual(height-2);
+    expect(c.height).toBeGreaterThan(height*.35);expect(c.y+c.height).toBeLessThanOrEqual(height+1);
+    expect(tz.y+tz.height).toBeLessThanOrEqual(height+1);
+    const timeAxis=(await chart.locator('tr').last().boundingBox())!;
+    expect(timeAxis.y+timeAxis.height).toBeLessThanOrEqual(height+1);
+    expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1)).toBeTruthy();
+    expect(await chart.locator('canvas').first().evaluate((node,other)=>node===other,originalCanvas)).toBeTruthy();
+  };
+  await layout(390,844);await layout(844,390);
+  await expect(modal.getByTestId('chart-timezone')).toHaveText('IST (UTC+5:30)');
+  await modal.getByRole('button',{name:'Tools & data +'}).click();await expect(modal.getByTestId('chart-live-sampling')).toBeVisible();
+  await modal.getByRole('button',{name:'Tools & data −'}).click();
+  await page.clock.fastForward(1000);await price('SENSEX',113);
+  await expect(modal.getByTestId('chart-live-price')).toHaveText('113.00');expect((await opened()).length).toBe(1);
+  await page.keyboard.press('Escape');await expect(modal).toHaveAttribute('data-fullscreen','false');await expect(modal).toBeVisible();
+  await page.setViewportSize({width:390,height:844});await page.clock.fastForward(500);
+  expect(await chart.getAttribute('data-view-from')).toBe(from);expect(await chart.getAttribute('data-view-to')).toBe(to);
+  // Fit changes zoom only; it never toggles fullscreen.
+  await modal.getByRole('button',{name:'Fit chart to loaded candles'}).click();
+  await page.clock.fastForward(500);await expect(modal).toHaveAttribute('data-fullscreen','false');await expect.poll(async()=>Number(await chart.getAttribute('data-view-to'))).toBeGreaterThan(Number(to));
+  // Actual Chromium fullscreen API, not an injected mock. Exit restores the modal.
+  await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=(window as any).__requestFullscreenBefore;});
+  await page.setViewportSize({width:1280,height:800});
+  await maximize.click();await expect(modal).toHaveAttribute('data-fullscreen','true');
+  await expect.poll(()=>page.evaluate(()=>document.fullscreenElement?.getAttribute('role'))).toBe('dialog');
+  await expect(modal.getByTestId('chart-timezone')).toBeVisible();
+  const desktop=await page.evaluate(()=>({w:innerWidth,h:innerHeight}));const fullBounds=(await modal.boundingBox())!;
+  expect(fullBounds.width).toBeGreaterThanOrEqual(desktop.w-2);expect(fullBounds.height).toBeGreaterThanOrEqual(desktop.h-2);
+  const axisBounds=(await chart.locator('tr').last().boundingBox())!;expect(axisBounds.y+axisBounds.height).toBeLessThanOrEqual(desktop.h+1);
+  await modal.getByRole('button',{name:'Exit Fullscreen'}).click();
+  await expect.poll(()=>page.evaluate(()=>document.fullscreenElement===null)).toBeTruthy();
+  await expect(modal).toHaveAttribute('data-fullscreen','false');expect((await opened()).length).toBe(1);
+  await page.setViewportSize({width:390,height:844});
   // An explicit transport failure permits the bounded REST fallback and reconnect.
   await emit({type:'status',status:'DISCONNECTED',symbol:'SENSEX',market:'IN',provider:'upstox'});
   await expect(modal.getByTestId('chart-live-price')).toHaveText('115.00');expect(polls).toBe(1);

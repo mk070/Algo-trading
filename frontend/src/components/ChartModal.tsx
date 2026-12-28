@@ -1,3 +1,4 @@
+import './chartViewport.css';
 import { exchangeLabel } from '../utils/exchangeLabel';
 import type { StrategyOverlay } from '../api/client';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -84,7 +85,10 @@ const chartFocusables = (dialog: HTMLElement) => Array.from(dialog.querySelector
   .filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0 && !control.closest('[inert],[aria-hidden="true"]'));
 
 export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol, market, trigger, stop, target, tradeContext, setupContext }) => {
-  const [isFullScreen, setIsFullScreen] = useState(Boolean(setupContext));
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [showRecordedDetails,setShowRecordedDetails] = useState(false);
+  const fullscreenIntent = useRef(false);
+  const nativeFullscreen = useRef(false);
   const [liveVisible,setLiveVisible]=useState(false);
   const [loaded, setLoaded] = useState<{ path: string; data: TradeChartResponse } | null>(null);
   const [error, setError] = useState<{ path: string; message: string } | null>(null);
@@ -100,7 +104,50 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
   const history = useMemo(() => tradeData?.history
     ? { ...tradeData.history, note: tradeData.history.note || tradeData.history.message } : null, [tradeData?.history]);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const leaveFullscreen = useCallback(() => {
+    fullscreenIntent.current = false;
+    setIsFullScreen(false);
+    if (document.fullscreenElement === dialogRef.current && document.exitFullscreen) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, []);
+  const closeChart = useCallback(() => {
+    leaveFullscreen();
+    onClose();
+  }, [leaveFullscreen, onClose]);
+  onCloseRef.current = closeChart;
+  const toggleFullscreen = () => {
+    if (fullscreenIntent.current) { leaveFullscreen(); return; }
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    fullscreenIntent.current = true;
+    setIsFullScreen(true); // CSS immersive fallback also works on mobile Safari.
+    if (document.fullscreenEnabled && typeof dialog.requestFullscreen === 'function' && !document.fullscreenElement) {
+      void dialog.requestFullscreen().then(() => {
+        if (!fullscreenIntent.current && document.fullscreenElement === dialog) void document.exitFullscreen().catch(() => {});
+      }).catch(() => {}); // Permission/unsupported API: stay CSS immersive.
+    }
+  };
+  useEffect(() => {
+    if (!isOpen) { setIsFullScreen(false); setShowRecordedDetails(false); return; }
+    const dialog = dialogRef.current;
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement === dialog) {
+        nativeFullscreen.current = true;
+      } else if (nativeFullscreen.current) {
+        nativeFullscreen.current = false;
+        fullscreenIntent.current = false;
+        setIsFullScreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      fullscreenIntent.current = false;
+      nativeFullscreen.current = false;
+      if (document.fullscreenElement === dialog && document.exitFullscreen) void document.exitFullscreen().catch(() => {});
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -122,7 +169,8 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
-        onCloseRef.current();
+        if (fullscreenIntent.current) leaveFullscreen();
+        else onCloseRef.current();
       }
       if (event.key !== 'Tab') return;
       const items = chartFocusables(dialog);
@@ -160,7 +208,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
         }
       });
     };
-  }, [isOpen, symbol]);
+  }, [isOpen, symbol, leaveFullscreen]);
 
   useEffect(() => {
     if (!isOpen || !path || !isTrade) return;
@@ -199,11 +247,11 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
   ] : [];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-2 md:p-4 bg-slate-950/85 backdrop-blur-sm overscroll-contain" onClick={onClose}>
+    <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm overscroll-contain ${isFullScreen ? "p-0" : "p-0 sm:p-2 md:p-4"}`} onClick={closeChart}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={`${heading}: ${actualSymbol}`} tabIndex={-1}
-        className={`w-full min-h-0 max-h-[100dvh] ${isFullScreen ? 'h-[100dvh] sm:h-[96dvh] sm:max-w-[98vw]' : 'h-[100dvh] sm:h-[90dvh] sm:max-w-[92vw]'} sm:rounded-2xl bg-slate-900 border-0 sm:border border-slate-700/80 shadow-2xl overflow-hidden flex flex-col`}
+        className={`chart-dialog w-full min-h-0 max-h-[100dvh] bg-slate-900 shadow-2xl overflow-hidden flex flex-col ${isFullScreen ? 'chart-dialog-immersive' : `h-[100dvh] sm:h-[90dvh] sm:max-w-[92vw] sm:rounded-2xl border-0 sm:border border-slate-700/80 ${setupContext ? 'sm:!h-[96dvh] sm:!max-w-[98vw]' : ''}`}`} data-fullscreen={isFullScreen ? 'true' : 'false'}
         onClick={e => e.stopPropagation()}>
-        <div className="flex flex-wrap items-center justify-between px-3 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900 gap-2 shrink-0">
+        <div className="chart-modal-topbar flex flex-wrap items-center justify-between px-3 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900 gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-indigo-950 border border-indigo-800 flex items-center justify-center text-indigo-400 shrink-0"><BarChart3 className="w-4 h-4"/></div>
             <div className="min-w-0">
@@ -217,12 +265,13 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
 
           <div className="flex items-center gap-1">
             {!isTrade && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Open in TradingView</a>}
-            <button type="button" onClick={() => setIsFullScreen(!isFullScreen)} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label={isFullScreen ? 'Exit Full Screen' : 'Full Screen'} title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}>{isFullScreen ? <Minimize2 className="w-4 h-4"/> : <Maximize2 className="w-4 h-4"/>}</button>
-            <button ref={closeRef} type="button" onClick={onClose} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label="Close (Esc)" title="Close (Esc)"><X className="w-5 h-5"/></button>
+            <button type="button" onClick={toggleFullscreen} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label={isFullScreen ? 'Exit Fullscreen' : 'Maximize chart'} title={isFullScreen ? 'Exit Fullscreen' : 'Maximize chart'} aria-pressed={isFullScreen}>{isFullScreen ? <Minimize2 className="w-4 h-4"/> : <Maximize2 className="w-4 h-4"/>}</button>
+            <button ref={closeRef} type="button" onClick={closeChart} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label="Close (Esc)" title="Close (Esc)"><X className="w-5 h-5"/></button>
           </div>
         </div>
-        <div role="region" aria-label="Chart and recorded details, scroll vertically" tabIndex={0} className="overflow-y-auto overflow-x-hidden flex-1 bg-slate-950 min-h-0 overscroll-contain focus-visible:outline focus-visible:outline-indigo-400">
-        {isTrade && <div className="px-3 sm:px-5 py-2 bg-slate-950/80 border-b border-slate-800" data-testid="trade-recorded-details">
+        <div role="region" aria-label="Chart and recorded details, scroll vertically" tabIndex={0} className="chart-dialog-region overflow-y-auto overflow-x-hidden flex-1 bg-slate-950 min-h-0 overscroll-contain focus-visible:outline focus-visible:outline-indigo-400">
+        {isTrade && isFullScreen && <button type="button" aria-expanded={showRecordedDetails} onClick={()=>setShowRecordedDetails(v=>!v)} className="shrink-0 text-xs px-3 py-1 text-indigo-300 border-b border-slate-800">Recorded trade details {showRecordedDetails ? "−" : "+"}</button>}
+        {isTrade && <div data-expanded={showRecordedDetails} className="chart-recorded-details px-3 sm:px-5 py-2 bg-slate-950/80 border-b border-slate-800" data-testid="trade-recorded-details">
           {info?.reason_text && <p className="text-xs text-slate-400 mb-2 break-words">{info.reason_text}</p>}
           <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1.5">Recorded paper trade • simulated, not broker execution</div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
@@ -235,7 +284,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
           <div className="mt-1 text-[11px] text-slate-400">{typeof tradeData?.trade_info?.exit_reason === 'string' ? `Exit reason: ${tradeData.trade_info.exit_reason}. ` : ''}Risk/reward shading uses only recorded levels. A planned session exit is not a price target.</div>
           {history?.note && <div className="mt-1 text-[11px] text-amber-300">{history.note}</div>}
         </div>}
-        <div className="p-1 sm:p-3 bg-slate-950 min-w-0">
+        <div className="chart-dialog-content p-1 sm:p-3 bg-slate-950 min-w-0">
           {isTrade ? (
             !path ? <p role="alert" className="text-red-300 text-sm p-4">Invalid recorded trade identity.</p>
             : tradeError ? <div role="alert" className="text-red-300 text-sm p-5"><p>{tradeError}</p><button type="button" onClick={() => setRetry(x => x + 1)} className="mt-3 rounded bg-slate-800 px-3 py-2">Retry chart</button></div>
