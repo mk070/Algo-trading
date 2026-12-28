@@ -1,3 +1,4 @@
+import { VisibleStockQuote } from './VisibleStockQuote';
 import { useState } from 'react';
 import { Layers, ChevronDown, LineChart } from 'lucide-react';
 import type { Signal } from '../types';
@@ -76,7 +77,7 @@ export function OpportunityRadar({items,filter,onFilterChange,session,historical
       const risk=c.decision_stages?.find(s=>s.stage_name==='Risk Validator')?.status;
       return <article key={c.id||c.symbol} data-testid={`radar-${c.symbol}`} className="p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-[minmax(100px,1fr)_minmax(145px,1fr)_minmax(230px,2fr)_auto] gap-3 md:items-start">
-          <div className="min-w-0"><h4 className="font-semibold text-white text-sm break-words">{c.symbol}</h4><div className="text-xs text-slate-400 mt-1">{pattern(c)}</div>{typeof c.rs_rank==='number'&&Number.isFinite(c.rs_rank)&&<div className="text-xs text-slate-400 mt-1">Relative strength: {(c.rs_rank*100).toFixed(0)}%</div>}</div>
+          <div className="min-w-0"><h4 className="font-semibold text-white text-sm break-words">{c.symbol}</h4><VisibleStockQuote symbol={c.symbol} market={market}/><div className="text-xs text-slate-400 mt-1">{pattern(c)}</div>{typeof c.rs_rank==='number'&&Number.isFinite(c.rs_rank)&&<div className="text-xs text-slate-400 mt-1">Relative strength: {(c.rs_rank*100).toFixed(0)}%</div>}</div>
           <div><span className={`inline-block rounded-md border px-2 py-1 text-xs font-semibold ${tones[d]}`}>{labels[d]}</span>{d==='BLOCKED'&&risk==='PASS'&&<p className="text-xs text-slate-400 mt-1">Risk check passed; another required check failed.</p>}</div>
           <div className="min-w-0 text-xs leading-relaxed text-slate-300"><p>{historical&&d==='WATCH'?'Historical observation - wait for a fresh scan.':reason(c,d)}</p>{d==='BLOCKED'&&b&&<p className="mt-1 text-slate-400 break-words">{b.check}: {b.value} · Required: {b.threshold}{b.note?` · ${b.note}`:''}</p>}{d==='READY'&&<p className="mt-1 text-slate-300">Planned trigger {currency}{c.trigger.toFixed(2)} · stop {currency}{c.stop.toFixed(2)} · {c.qty} shares</p>}</div>
           <button onClick={()=>onChart(c)} aria-label={`Open ${c.symbol} setup chart`} className="min-h-[44px] self-start inline-flex items-center justify-center gap-2 rounded-lg bg-slate-800 px-3 text-sm text-slate-200 hover:bg-slate-700"><LineChart className="h-4 w-4"/>Chart</button>

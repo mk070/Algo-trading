@@ -1,3 +1,4 @@
+import { VisibleStockQuote } from '../components/VisibleStockQuote';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -356,7 +357,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
                   <span className="rounded bg-amber-950/80 border border-amber-800/60 px-1 text-[9px] text-amber-300 font-mono">VALUE_RADAR</span>
                 </div>
                 <div className="mt-1.5 text-[10px] space-y-0.5">
-                  <span className="block text-slate-400">{idea.stabilizing} · Quality {idea.quality?.status || 'Unknown'}</span>
+                  <VisibleStockQuote symbol={idea.symbol} market={currentMarket} /><span className="block text-slate-400">{idea.stabilizing} · Quality {idea.quality?.status || 'Unknown'}</span>
                   {idea.is_cyclical && <span className="block text-amber-400/90 font-medium">⚠️ Cyclical peak risk</span>}
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-2 pt-1 border-t border-slate-800/60">

@@ -145,7 +145,7 @@ def get_holdings():
 
 
 @router.get("/portfolio/valuation")
-def get_portfolio_valuation():
+def get_portfolio_valuation(include_quotes: bool = True):
     """Calculates live portfolio valuation comparing Broker-Reported vs Angel One Calculated P&L,
     including Zerodha available cash balance and total account equity."""
     is_auth = provider_manager.kite.is_authenticated()
@@ -161,7 +161,7 @@ def get_portfolio_valuation():
     available_cash = float(funds["available_cash"])
 
     symbols = [h["tradingsymbol"] for h in holdings]
-    quotes = provider_manager.get_quotes(symbols, market="IN")
+    quotes = provider_manager.get_quotes(symbols, market="IN") if include_quotes else {}
 
     now = datetime.datetime.utcnow()
     total_invested = 0.0
@@ -177,38 +177,43 @@ def get_portfolio_valuation():
         total_invested += invested
 
         # Broker-reported
-        broker_last_price = float(h.get("last_price", avg_price))
-        broker_pnl = float(h.get("pnl", 0.0))
-        broker_val = invested + broker_pnl
-        total_broker_val += broker_val
+        broker_last_price = float(h.get("last_price", avg_price)) if include_quotes else (float(h["last_price"]) if h.get("last_price") is not None else None)
+        broker_pnl = float(h.get("pnl", 0.0)) if include_quotes else (float(h["pnl"]) if h.get("pnl") is not None else None)
+        broker_val = invested + broker_pnl if broker_pnl is not None else None
+        if broker_val is None:
+            total_broker_val = None
+        elif total_broker_val is not None:
+            total_broker_val += broker_val
 
         # Our Angel One calculated valuation
         q = quotes.get(sym)
-        angel_ltp = q.last_price if q else broker_last_price
-        calc_val = qty * angel_ltp
-        total_calc_val += calc_val
-        calc_pnl = calc_val - invested
-        calc_pnl_pct = (calc_pnl / invested * 100.0) if invested > 0 else 0.0
+        angel_ltp = q.last_price if q else (broker_last_price if include_quotes else None)
+        calc_val = qty * angel_ltp if angel_ltp is not None else None
+        if calc_val is not None:
+            total_calc_val += calc_val
+        calc_pnl = calc_val - invested if calc_val is not None else None
+        calc_pnl_pct = (calc_pnl / invested * 100.0) if calc_pnl is not None and invested > 0 else (0.0 if include_quotes else None)
 
         items.append(
             {
                 "symbol": sym,
+                "exchange": h.get("exchange"),
                 "quantity": qty,
                 "average_price": round(avg_price, 2),
                 "broker_reported": {
-                    "last_price": round(broker_last_price, 2),
-                    "pnl": round(broker_pnl, 2),
+                    "last_price": round(broker_last_price, 2) if broker_last_price is not None else None,
+                    "pnl": round(broker_pnl, 2) if broker_pnl is not None else None,
                     "source": "Zerodha (Snapshot)",
                     "timestamp": now.isoformat(),
                 },
                 "calculated": {
-                    "last_price": round(angel_ltp, 2),
-                    "pnl": round(calc_pnl, 2),
-                    "pnl_pct": round(calc_pnl_pct, 2),
-                    "source": q.source if q else "AngelOne (Fallback)",
+                    "last_price": round(angel_ltp, 2) if angel_ltp is not None else None,
+                    "pnl": round(calc_pnl, 2) if calc_pnl is not None else None,
+                    "pnl_pct": round(calc_pnl_pct, 2) if calc_pnl_pct is not None else None,
+                    "source": q.source if q else ("AngelOne (Fallback)" if include_quotes else None),
                     "is_realtime": q.is_realtime if q else False,
                     "is_stale": q.is_stale if q else True,
-                    "timestamp": q.timestamp.isoformat() if q else now.isoformat(),
+                    "timestamp": q.timestamp.isoformat() if q else (now.isoformat() if include_quotes else None),
                 },
             }
         )
@@ -228,9 +233,9 @@ def get_portfolio_valuation():
             "total_invested": round(total_invested, 2),
             "available_cash": round(available_cash, 2),
             "total_account_equity": round(total_invested + available_cash, 2),
-            "broker_reported_value": round(total_broker_val, 2),
-            "calculated_live_value": round(total_calc_val, 2),
-            "calculated_live_pnl": round(total_calc_val - total_invested, 2),
+            "broker_reported_value": round(total_broker_val, 2) if total_broker_val is not None else None,
+            "calculated_live_value": round(total_calc_val, 2) if include_quotes else None,
+            "calculated_live_pnl": round(total_calc_val - total_invested, 2) if include_quotes else None,
             "is_authenticated": is_auth,
             "user_id": user_id,
             "as_of": now.isoformat(),

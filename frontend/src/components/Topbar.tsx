@@ -1,3 +1,4 @@
+import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -152,6 +153,7 @@ export const Topbar: React.FC<TopbarProps> = ({
               ? `${selectedRegime.index_symbol.replace('^', '')} last close: ${close.toLocaleString(currentMarket === 'IN' ? 'en-IN' : 'en-US', { maximumFractionDigits: 2 })}`
               : 'Index close unavailable'}
           </span>
+          {currentMarket === 'IN' && <VisibleStockQuote symbol='NIFTY' market='IN' priority={2}/>}
         </div>
 
         {/* Custom Price Alerts Trigger */}

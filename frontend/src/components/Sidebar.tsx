@@ -14,6 +14,7 @@ import {
 import { matchesNavItem, NAV_GROUPS } from './navItems';
 import { apiClient } from '../api/client';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
+import { useVisibleQuotes } from '../hooks/useVisibleQuotes';
 
 /** Display lane: never replace absent market fields with illustrative numbers. */
 export function finiteQuoteNumber(value: unknown, positive = false): number | null {
@@ -133,9 +134,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         { symbol: 'AAPL', name: 'Apple Inc' },
       ];
 
+  const visible = useVisibleQuotes('sidebar', currentMarket, currentMarket + ':' + isMobileOpen, 2);
   // Fetch once even outside the regular session for last verified quotes.
   // Do not poll repeatedly while the market is closed; age any displayed quotes locally.
   useEffect(() => {
+    if (currentMarket === 'IN') return;
     let isMounted = true;
     let busy = false;
     const fetchPinnedQuotes = async () => {
@@ -176,14 +179,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }).catch(() => { if (mounted) setBrokerStatus(null); });
     return () => { mounted = false; };
   }, []);
+  const quoteClock = currentMarket === "IN" ? visible.now : clock;
   const expiration = brokerStatus?.token_expiry ? Date.parse(brokerStatus.token_expiry) : NaN;
-  const brokerConnected = brokerStatus?.configured === true && brokerStatus?.authenticated === true && (!Number.isFinite(expiration) || expiration > clock);
-  const brokerLabel = brokerConnected ? 'Read-only connected' : brokerStatus?.configured === false ? 'Not configured' : brokerStatus?.configured === true && brokerStatus.authenticated === false ? 'Reconnect required' : Number.isFinite(expiration) && expiration <= clock ? 'Session expired' : 'Status unavailable';
+  const brokerConnected = brokerStatus?.configured === true && brokerStatus?.authenticated === true && (!Number.isFinite(expiration) || expiration > quoteClock);
+  const brokerLabel = brokerConnected ? 'Read-only connected' : brokerStatus?.configured === false ? 'Not configured' : brokerStatus?.configured === true && brokerStatus.authenticated === false ? 'Reconnect required' : Number.isFinite(expiration) && expiration <= quoteClock ? 'Session expired' : 'Status unavailable';
 
   const currencySymbol = currentMarket === 'IN' ? '₹' : '$';
   const liveQuotes = snapshot?.market === currentMarket ? snapshot.quotes : {};
   const pinnedStocks = defaultPinned.map(item => {
-    const q = readDisplayQuote(liveQuotes[item.symbol], currentMarket, clock, snapshot?.market === currentMarket && snapshot.failed);
+    const q = readDisplayQuote(currentMarket === "IN" ? visible.quote(item.symbol) : liveQuotes[item.symbol], currentMarket, quoteClock, currentMarket === "IN" ? visible.failed && !visible.isStreaming(item.symbol) : snapshot?.market === currentMarket && snapshot.failed);
     return {
       ...item,
       price: q.price === null ? '—' : currencySymbol + quoteNumber(q.price, currentMarket),
@@ -293,6 +297,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {pinnedStocks.map((s) => (
               <button
                 key={s.symbol}
+                data-live-quote-scope="sidebar" data-live-quote-symbol={s.symbol}
                 onClick={() => handleStockClick(s.symbol)}
                 className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs hover:bg-slate-900 transition-colors text-left group min-h-[38px]"
               >

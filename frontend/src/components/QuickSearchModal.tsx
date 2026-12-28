@@ -1,3 +1,4 @@
+import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useEffect, useRef, useState } from 'react';
 import { LineChart, Newspaper, Search, Star } from 'lucide-react';
 import { apiClient } from '../api/client';
@@ -161,17 +162,17 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
                       {res.sector}
                     </span>
                   </div>
-                  <span className="text-xs text-slate-400 line-clamp-1">{res.name}</span>
+                  <span className="text-xs text-slate-400 line-clamp-1">{res.name}</span>{currentMarket === "IN" && <VisibleStockQuote symbol={res.symbol} market={currentMarket} priority={0}/>}
                 </div>
 
                 <div className="flex items-center gap-3 text-right">
-                  {res.price != null && (
+                  {currentMarket !== "IN" && res.price != null && (
                     <div className="font-mono text-sm font-bold text-slate-100">
-                      {currentMarket === 'IN' ? '₹' : '$'}
+                      $
                       {res.price.toFixed(2)}
                     </div>
                   )}
-                  {res.freshness && res.freshness !== 'UNAVAILABLE' && (
+                  {currentMarket !== 'IN' && res.freshness && res.freshness !== 'UNAVAILABLE' && (
                     <span
                       className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider ${
                         res.freshness === 'FRESH'

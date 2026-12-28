@@ -29,6 +29,8 @@ import { AiResearchCard } from '../components/AiResearchCard';
 import { ChartModal } from '../components/ChartModal';
 import { FundamentalReport } from '../components/FundamentalReport';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
+import { useVisibleQuoteTargets, useVisibleQuoteForSymbol, refreshVisibleQuotes, type VisibleQuote } from '../hooks/useVisibleQuotes';
+import { readDisplayQuote } from '../components/Sidebar';
 
 interface WatchlistPageProps {
   currentMarket: 'IN' | 'US';
@@ -104,6 +106,17 @@ const PRESET_LISTS: Record<string, { name: string; market: 'IN' | 'US'; symbols:
 };
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
+function liveSymbol(row: WatchlistItemData) { return row.exchange?.toUpperCase() === 'BSE' && !row.symbol.includes(':') ? 'BSE:' + row.symbol : row.symbol; }
+
+function overlayVisibleQuote(row: WatchlistItemData, raw: VisibleQuote | undefined, now: number, failed: boolean): WatchlistItemData {
+  const q = readDisplayQuote(raw, 'IN', now, failed);
+  if (q.price === null) return row;
+  const fresh = q.freshness === 'FRESH' && !q.marketClosed;
+  const validTrigger = row.freshness !== "PREVIOUS SNAPSHOT" && row.trigger != null && row.trigger > 0 && row.filter_category !== 'NO_SETUP';
+  const validStop = row.stop != null && row.stop > 0 && validTrigger;
+  return {...row, last_price:q.price, day_change_pct:q.pct, freshness:q.freshness, is_realtime:fresh, market_session_open:raw?.market_session_open, quote_source:q.provider, exchange_ts:raw?.exchange_ts || null, data_session:null, observation_type:null, dist_trigger_pct:fresh && validTrigger ? ((row.trigger! - q.price)/row.trigger!)*100 : null, dist_stop_pct:fresh && validStop ? ((q.price-row.stop!)/q.price)*100 : null};
+}
+
 function fmtPrice(val: number | null | undefined, market: string): string {
   if (val == null) return '—';
   const sym = market === 'IN' ? '₹' : '$';
@@ -130,7 +143,7 @@ function FilterBadge({ category, small }: { category: string; small?: boolean })
 
 // ─── Stock Row (expandable) ────────────────────────────────────────────────
 function StockRow({
-  row,
+  row: baseRow,
   market,
   onOpenChart,
   onRemove,
@@ -148,14 +161,30 @@ function StockRow({
   onToggleExpand: (sym: string) => void;
   flash?: 'UP' | 'DOWN';
 }) {
+  const quote = useVisibleQuoteForSymbol(liveSymbol(baseRow),market);
+  const row = market === "IN" ? overlayVisibleQuote(baseRow,quote.raw,quote.now,quote.failed) : baseRow;
   const knownMove = row.day_change_pct != null;
   const isUp = knownMove && row.day_change_pct! > 0;
   const isDown = knownMove && row.day_change_pct! < 0;
+  const prev = React.useRef<number|null|undefined>(undefined);
+  const [liveFlash, setLiveFlash] = useState<'UP'|'DOWN'|undefined>();
+  useEffect(() => {
+    const price = row.last_price;
+    if (market === 'IN' && row.is_realtime && row.freshness === 'FRESH' && price != null && prev.current != null && price !== prev.current) {
+      setLiveFlash(price > prev.current ? 'UP' : 'DOWN');
+      prev.current = price;
+      const timer = setTimeout(() => setLiveFlash(undefined),800);
+      return () => clearTimeout(timer);
+    }
+    prev.current = price; setLiveFlash(undefined);
+  },[market,row.last_price,row.freshness,row.is_realtime]);
+  const displayFlash = market === 'IN' ? liveFlash : flash;
 
   return (
     <>
       <tr
         className={`hover:bg-slate-800/40 transition-colors cursor-pointer ${expanded ? 'bg-slate-800/20' : ''}`}
+        data-live-quote-scope="watchlist" data-live-quote-symbol={liveSymbol(row)}
         onClick={() => onToggleExpand(row.symbol)}
       >
         {/* Symbol */}
@@ -183,9 +212,9 @@ function StockRow({
         <td className="px-3 py-2.5 text-right">
           <span
             className={`font-mono font-bold text-sm tabular-nums px-2 py-0.5 rounded transition-all duration-300 ${
-              flash === 'UP'
+              displayFlash === 'UP'
                 ? 'bg-emerald-500/30 text-emerald-300 ring-1 ring-emerald-400 font-black'
-                : flash === 'DOWN'
+                : displayFlash === 'DOWN'
                 ? 'bg-rose-500/30 text-rose-300 ring-1 ring-rose-400 font-black'
                 : 'text-slate-100'
             }`}
@@ -216,7 +245,7 @@ function StockRow({
         <td className="px-3 py-2.5 text-right font-mono text-xs tabular-nums">
           {row.trigger != null && row.trigger > 0 && row.filter_category !== 'NO_SETUP' && row.dist_trigger_pct != null ? (
             <span className={row.dist_trigger_pct <= 2.5 ? 'text-amber-400 font-bold' : 'text-slate-400'}>
-              {row.dist_trigger_pct > 0 ? `${row.dist_trigger_pct.toFixed(1)}%` : 'Triggered'}
+              {row.dist_trigger_pct > 0 ? `${row.dist_trigger_pct.toFixed(1)}%` : market === 'IN' ? 'At/above trigger' : 'Triggered'}
             </span>
           ) : (
             <span className="text-slate-600 font-sans text-[11px]">{row.trigger != null ? 'Quote unavailable' : '—'}</span>
@@ -377,7 +406,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
     const seq = ++itemRequest.current;
     try {
       if (!isSilent) setRefreshing(true);
-      const res = await apiClient.getWatchlistItems(wlId);
+      const res = await apiClient.getWatchlistItems(wlId, currentMarket !== "IN");
       if (seq !== itemRequest.current || activeIdRef.current !== wlId) return;
       if (res?.watchlist?.id !== wlId || res?.watchlist?.market !== currentMarket || !Array.isArray(res?.items)) throw new Error('Invalid watchlist snapshot');
       if (res.items) {
@@ -407,7 +436,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
         setItemsError(null);
       }
     } catch (e) {
-      if (seq===itemRequest.current && activeIdRef.current===wlId) setItemsError('Could not refresh quotes.');
+      if (seq===itemRequest.current && activeIdRef.current===wlId) setItemsError(currentMarket === 'IN' ? 'Could not refresh watchlist scan data.' : 'Could not refresh quotes.');
     } finally {
       if (seq===itemRequest.current && activeIdRef.current===wlId) {
         setLoading(false);
@@ -431,14 +460,14 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
     return () => { ++itemRequest.current; };
   }, [activeListId]);
 
-  // 15s quote polling (paused when tab hidden or outside market hours)
+  // US snapshot refresh; India quotes are shared/viewport-bounded. Refresh only scan metadata on a slower interval.
   useEffect(() => {
     if (!activeListId) return;
     const interval = setInterval(() => {
       if (isTabVisible() && isMarketOpenClient(currentMarket)) {
         fetchItems(activeListId, true);
       }
-    }, 15000);
+    }, currentMarket === "IN" ? 60000 : 15000);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible' && isMarketOpenClient(currentMarket)) {
@@ -577,6 +606,8 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
       return row.filter_category === activeFilter;
     });
 
+  useVisibleQuoteTargets("watchlist", currentMarket, activeListId + ":" + filteredItems.map(liveSymbol).join(","), 1);
+
   const tabCounts = {
     ALL: items.length,
     NEAR_BREAKOUT: items.filter((i) => i.filter_category === 'NEAR_BREAKOUT').length,
@@ -654,7 +685,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
           })}
         </div>
         <button
-          onClick={() => activeListId && fetchItems(activeListId)}
+          onClick={() => { if (activeListId) void fetchItems(activeListId); if (currentMarket === "IN") void refreshVisibleQuotes(true); }}
           aria-label="Refresh"
           disabled={refreshing}
           className="flex min-h-[44px] min-w-[44px] justify-center items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 border border-slate-800 text-xs text-slate-400 hover:text-white flex-shrink-0"
@@ -774,7 +805,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
       )}
 
       {/* ── Table or empty states ── */}
-      {(listError || itemsError) && <div role="alert" className="rounded-xl border border-amber-900 bg-amber-950/30 p-3 text-xs text-amber-200 flex flex-wrap gap-2 items-center justify-between"><span>{listError ?? (items.length ? `${itemsError} Showing previous snapshot, not current quotes.` : itemsError)}</span><button className="px-3 py-2 rounded border border-amber-800" onClick={()=>listError?void fetchWatchlists():activeListId&&void fetchItems(activeListId)}>Retry</button></div>}
+      {(listError || itemsError) && <div role="alert" className="rounded-xl border border-amber-900 bg-amber-950/30 p-3 text-xs text-amber-200 flex flex-wrap gap-2 items-center justify-between"><span>{listError ?? (items.length ? `${itemsError} Showing previous snapshot of scan data. Quote observations are separate.` : itemsError)}</span><button className="px-3 py-2 rounded border border-amber-800" onClick={()=>listError?void fetchWatchlists():activeListId&&void fetchItems(activeListId)}>Retry</button></div>}
       {loading && items.length === 0 ? (
         <div className="h-48 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-center gap-3 text-slate-500">
           <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
@@ -807,7 +838,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
                   <th className="px-3 py-2.5 text-right">Price</th>
                   <th className="px-3 py-2.5 text-right">Day %</th>
                   <th className="px-3 py-2.5 text-right">Trigger</th>
-                  <th className="px-3 py-2.5 text-right">Dist</th>
+                  <th className="px-3 py-2.5 text-right" title="Current quote distance; scan setup classification is retained">Dist</th>
                   <th className="px-3 py-2.5 text-right">Stop</th>
                   <th className="px-3 py-2.5 text-right">Feed</th>
                   <th className="px-3 py-2.5 text-right">Actions</th>

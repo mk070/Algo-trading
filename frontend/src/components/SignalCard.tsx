@@ -1,3 +1,4 @@
+import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Copy, Check, ExternalLink, GitCommit, LockKeyhole, ShieldAlert, Sparkles, TrendingUp, BookOpen, X, AlertTriangle, Info } from 'lucide-react';
 import { apiClient } from '../api/client';
@@ -136,7 +137,7 @@ export const SignalCard: React.FC<SignalCardProps> = ({
       {/* Top Header */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-3">
-          <h3 className="text-xl font-bold tracking-tight text-slate-100">{signal.symbol}</h3>
+          <div><h3 className="text-xl font-bold tracking-tight text-slate-100">{signal.symbol}</h3><VisibleStockQuote symbol={signal.symbol} market={signal.market} /></div>
           <span className="text-xs px-2.5 py-0.5 rounded-full font-semibold border bg-slate-800/80 text-indigo-300 border-indigo-500/20">
             {getSetupLabel(signal.setup, signal.state)}
           </span>
@@ -495,7 +496,7 @@ export const SignalCard: React.FC<SignalCardProps> = ({
                     </div>
                     <span className="text-xs text-slate-400">
                       Tier: {dossier.tier} · State: <span className="font-mono text-slate-200">{dossier.state}</span>
-                      {dossier.last_price != null ? ` · Last Price: ${currencySymbol}${dossier.last_price.toFixed(2)}` : ''}
+                      {dossier.last_price != null ? ` · Recorded price: ${currencySymbol}${dossier.last_price.toFixed(2)}` : ''}
                     </span>
                   </div>
                   {dossier.factors && (

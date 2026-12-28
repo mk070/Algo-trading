@@ -1,3 +1,4 @@
+import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useEffect, useState } from 'react';
 import {
   TrendingUp,
@@ -594,8 +595,9 @@ export const FundamentalReport: React.FC<Props> = ({ symbol, market }) => {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {/* Price & 52w */}
         <Section icon={Activity} title="Price & Technical">
+          {market === "IN" && <VisibleStockQuote symbol={symbol} market={market} priority={1}/>}
           <MetricRow
-            label="Current Market Price"
+            label={market === "IN" ? "Valuation snapshot price" : "Current Market Price"}
             value={pr.current != null ? `${currency}${pr.current.toFixed(2)}` : '—'}
           />
           <MetricRow

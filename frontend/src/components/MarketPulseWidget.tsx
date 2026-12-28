@@ -4,6 +4,7 @@ import { apiClient } from '../api/client';
 import { TradingViewStockHeatmap } from './TradingViewStockHeatmap';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 import { readDisplayQuote, quoteNumber, signedQuote, quoteTone } from './Sidebar';
+import { useVisibleQuotes } from '../hooks/useVisibleQuotes';
 
 interface MarketPulseWidgetProps {
   currentMarket: 'IN' | 'US';
@@ -68,8 +69,10 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
   const sectorUniverse = currentMarket === 'IN' ? inSectors : usSectors;
   const symbols = Array.from(new Set([...pulseUniverse.map(p => p.ticker), ...sectorUniverse.flatMap(sec => sec.stocks.map(s => s.symbol))]));
 
+  const visible = useVisibleQuotes('pulse', currentMarket, currentMarket + ':' + rightPanelView + ':' + activeLeaderGroup, 3);
   const inFlightMarket = useRef<string | null>(null);
   const fetchLiveMarketData = async (isSilent = false) => {
+    if (currentMarket === "IN") { await visible.refresh(true); return; }
     if (isSilent && inFlightMarket.current === currentMarket) return;
     inFlightMarket.current = currentMarket;
     const requestId = ++requestSerial.current;
@@ -93,6 +96,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
   };
 
   useEffect(() => {
+    if (currentMarket === "IN") return;
     mounted.current = true;
     fetchLiveMarketData(false);
     // Only fetch periodically within the approximate regular market window.
@@ -115,19 +119,22 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
 
   const currency = currentMarket === 'IN' ? '₹' : '$';
   const quotes = snapshot?.market === currentMarket ? snapshot.quotes : {};
-  const failed = snapshot?.market === currentMarket && snapshot.failed;
-  const quoteFor = (symbol: string) => readDisplayQuote( quotes[symbol] ?? (symbol === 'SENSEX' ? quotes['BSE:SENSEX'] : undefined), currentMarket, clock, failed);
+  const failed = currentMarket === "IN" ? visible.failed : snapshot?.market === currentMarket && snapshot.failed;
+  const displayLoading = currentMarket === "IN" ? visible.loading : loading;
+  const quoteFor = (symbol: string) => readDisplayQuote(currentMarket === 'IN' ? visible.quote(symbol) : quotes[symbol] ?? (symbol === 'SENSEX' ? quotes['BSE:SENSEX'] : undefined), currentMarket, currentMarket === 'IN' ? visible.now : clock, currentMarket === 'IN' ? failed && !visible.isStreaming(symbol) : failed);
+  const snapshotFor = (symbol: string) => currentMarket === 'IN' ? readDisplayQuote(visible.snapshot[symbol], currentMarket, visible.now, failed) : quoteFor(symbol);
   const pulseCards = pulseUniverse.map(stock => ({ ...stock, quote: quoteFor(stock.ticker) }));
   const sectorQuotes = sectorUniverse.map(sec => ({ ...sec, stocks: sec.stocks.map(stock => ({ ...stock, quote: quoteFor(stock.symbol) })) }));
   const leaderGroups = currentMarket === 'IN'
     ? [{ id: 'group1', label: 'Banks' }, { id: 'group2', label: 'Technology' }, { id: 'group3', label: 'Industry' }]
     : [{ id: 'group1', label: 'Financial' }, { id: 'group2', label: 'Technology' }, { id: 'group3', label: 'Consumer' }];
   const leaders = (sectorQuotes.find(sec => sec.group === activeLeaderGroup)?.stocks || [])
-    .filter(stock => stock.quote.pct !== null)
+    .filter(stock => currentMarket === "IN" || stock.quote.pct !== null)
     .sort((a, b) => (b.quote.pct ?? -Infinity) - (a.quote.pct ?? -Infinity));
+  const hasVerifiedLeader = leaders.some(s => s.quote.pct !== null);
   const freshCount = pulseCards.filter(card => card.quote.freshness === 'FRESH').length;
   const marketClosed = pulseCards.some(card => card.quote.marketClosed);
-  const feedSummary = loading ? 'Loading quotes' : failed ? 'Refresh failed · last received quotes shown when available' : marketClosed ? 'Market closed · last available quotes' : `${freshCount}/${pulseCards.length} pulse quotes fresh`;
+  const feedSummary = displayLoading ? 'Loading quotes' : failed ? 'Refresh failed · last received quotes shown when available' : marketClosed ? 'Market closed · last available quotes' : `${freshCount}/${pulseCards.length} pulse quotes fresh${currentMarket === 'IN' ? (visible.streamState === 'CONNECTED' ? ' · stream connected' : ' · snapshot fallback') : ''}`;
 
   return (
     <div className="space-y-6 select-none">
@@ -145,7 +152,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
           onClick={() => fetchLiveMarketData(false)}
           className="text-indigo-400 font-semibold hover:underline flex items-center gap-1"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${displayLoading ? 'animate-spin' : ''}`} />
           <span>Refresh Quotes</span>
         </button>
       </div>
@@ -225,7 +232,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
           {pulseCards.map((card) => (
             <div
               key={card.name}
-              data-testid={`market-pulse-${card.ticker}`}
+              data-testid={`market-pulse-${card.ticker}`} data-live-quote-scope="pulse" data-live-quote-symbol={card.ticker}
               role="button"
               tabIndex={0}
               onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleStockClick(card.ticker); } }}
@@ -286,8 +293,9 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
             </div>
 
             <div data-testid="market-pulse-leaders" className="min-h-32 space-y-2 py-2">
+              {!hasVerifiedLeader && leaders.length > 0 && <p className="text-xs text-slate-400">No verified percentage-change observations for this group.</p>}
               {leaders.length === 0 ? <p className="text-xs text-slate-400">No verified percentage-change observations for this group.</p> : leaders.map(stock => (
-                <button key={stock.symbol} onClick={() => handleStockClick(stock.symbol)} className="flex justify-between gap-2 w-full text-left px-1 py-2 border-b border-slate-800/60 text-xs">
+                <button key={stock.symbol} data-live-quote-scope="pulse" data-live-quote-symbol={stock.symbol} onClick={() => handleStockClick(stock.symbol)} className="flex justify-between gap-2 w-full text-left px-1 py-2 border-b border-slate-800/60 text-xs">
                   <span className="text-slate-200">{stock.symbol}<span className="block text-[10px] text-slate-400">{stock.quote.statusLabel} · {stock.quote.provider} · {stock.quote.asOf}</span></span>
                   <span className={`font-mono ${quoteTone(stock.quote.pct)}`}>{signedQuote(stock.quote.pct, currentMarket, true)}</span>
                 </button>
@@ -308,7 +316,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
                 <span className="text-[10px] font-normal text-slate-400">Broker data and independent reference</span>
               </h3>
               <p className="text-[11px] text-slate-400">
-                Quote freshness is shown per symbol. External heatmap is a separate reference.
+                Quote freshness is shown per symbol. O/H/L are separate quote snapshots; the stream carries LTP and available prior-close fields. External heatmap is a separate reference.
               </p>
             </div>
 
@@ -382,7 +390,7 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
                     {sec.stocks.map((stock) => (
                       <tr
                         key={stock.symbol}
-                        data-testid={`market-quote-row-${stock.symbol}`}
+                        data-testid={`market-quote-row-${stock.symbol}`} data-live-quote-scope="pulse" data-live-quote-symbol={stock.symbol}
                         onClick={() => handleStockClick(stock.symbol)}
                         className="hover:bg-slate-800/50 cursor-pointer transition"
                       >
@@ -399,9 +407,9 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
                         </td>
                         <td className={`px-4 py-2.5 font-mono tabular-nums ${quoteTone(stock.quote.change)}`}>{signedQuote(stock.quote.change, currentMarket)}</td>
                         <td className={`px-4 py-2.5 font-mono font-bold tabular-nums ${quoteTone(stock.quote.pct)}`}>{signedQuote(stock.quote.pct, currentMarket, true)}</td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-open-${stock.symbol}`}>{quoteNumber(stock.quote.open, currentMarket)}</td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-high-${stock.symbol}`}>{quoteNumber(stock.quote.high, currentMarket)}</td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-low-${stock.symbol}`}>{quoteNumber(stock.quote.low, currentMarket)}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-open-${stock.symbol}`}>{quoteNumber(snapshotFor(stock.symbol).open, currentMarket)}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-high-${stock.symbol}`}>{quoteNumber(snapshotFor(stock.symbol).high, currentMarket)}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400 hidden sm:table-cell tabular-nums" data-testid={`market-quote-low-${stock.symbol}`}>{quoteNumber(snapshotFor(stock.symbol).low, currentMarket)}</td>
                         <td className="px-4 py-2.5 font-mono text-slate-400 hidden md:table-cell tabular-nums" data-testid={`market-quote-prev-${stock.symbol}`}>{quoteNumber(stock.quote.prev, currentMarket)}</td>
                       </tr>
                     ))}

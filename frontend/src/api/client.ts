@@ -198,8 +198,8 @@ export const apiClient = {
     return fetchJson(`${API_BASE}/watchlists/${id}`, { method: 'DELETE' });
   },
 
-  async getWatchlistItems(watchlistId: number) {
-    return fetchJson(`${API_BASE}/watchlists/${watchlistId}/items`);
+  async getWatchlistItems(watchlistId: number, includeQuotes = true) {
+    return fetchJson(`${API_BASE}/watchlists/${watchlistId}/items${includeQuotes ? "" : "?include_quotes=false"}`);
   },
 
   async addWatchlistItem(watchlistId: number, data: { symbol: string; notes?: string; source?: string }) {
@@ -236,9 +236,9 @@ export const apiClient = {
     return fetchJson<BarsResponse>(`${API_BASE}/bars/${encodeURIComponent(symbol)}?${query}`, { signal: options?.signal });
   },
 
-  async getPositions(status: string = 'OPEN', market?: string): Promise<Position[]> {
+  async getPositions(status: string = 'OPEN', market?: string, includeQuotes = true): Promise<Position[]> {
     const url = market ? `${API_BASE}/positions?status=${status}&market=${market}` : `${API_BASE}/positions?status=${status}`;
-    return fetchJson<Position[]>(url);
+    return fetchJson<Position[]>(url + (includeQuotes ? '' : '&include_quotes=false'));
   },
 
   async createPosition(data: {
@@ -283,8 +283,8 @@ export const apiClient = {
     return fetchJson(`${API_BASE}/stats`);
   },
 
-  async getPortfolioValuation() {
-    return fetchJson(`${API_BASE}/portfolio/valuation`);
+  async getPortfolioValuation(includeQuotes = true) {
+    return fetchJson(`${API_BASE}/portfolio/valuation${includeQuotes ? "" : "?include_quotes=false"}`);
   },
 
   async getPortfolioStatus() {

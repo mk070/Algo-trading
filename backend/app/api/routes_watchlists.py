@@ -203,6 +203,7 @@ def delete_watchlist(
 def get_watchlist_items(
     watchlist_id: int,
     db: Session = Depends(get_db),
+    include_quotes: bool = True,
 ):
     """Returns watchlist items with live prices, % day change, opportunity states,
     and the first failing check for stocks with no setup.
@@ -249,9 +250,9 @@ def get_watchlist_items(
 
     # Every row above is a materialized scalar projection, not a lazy ORM
     # entity. End the read-only session before any external quote request.
-    snapshot_fields = {} if market_open or not symbols else load_closed_heatmap_fields(db, symbols, wl.market)[0]
+    snapshot_fields = {} if not include_quotes or market_open or not symbols else load_closed_heatmap_fields(db, symbols, wl.market)[0]
     db.close()
-    quotes = provider_manager.get_quotes(symbols, market=wl.market, db=None) if market_open and symbols else {}
+    quotes = provider_manager.get_quotes(symbols, market=wl.market, db=None) if include_quotes and market_open and symbols else {}
 
     now = datetime.datetime.now(datetime.timezone.utc)
     last_date = wl.last_reimported_at or wl.imported_at or wl.created_at
@@ -322,7 +323,7 @@ def get_watchlist_items(
             filter_category = "BLOCKED"
         elif has_valid_setup and state in ("TRIGGERED_PROVISIONAL", "TRIGGERED_CONFIRMED", "BUY_CONFIRMED"):
             filter_category = "WAITING_CONFIRMATION"
-        elif has_valid_setup and fresh_quote and (state == "APPROACHING" or (dist_trigger is not None and 0 <= dist_trigger <= 2.5)):
+        elif has_valid_setup and ((not include_quotes and state == "APPROACHING") or (fresh_quote and (state == "APPROACHING" or (dist_trigger is not None and 0 <= dist_trigger <= 2.5)))):
             filter_category = "NEAR_BREAKOUT"
         elif has_valid_setup:
             filter_category = "VALID_SETUP"

@@ -52,6 +52,7 @@ def list_positions(
     market: Optional[str] = None,
     mode: Optional[str] = None,
     db: Session = Depends(get_db),
+    include_quotes: bool = True,
 ):
     """Lists tracked swing positions with current quotes and unrealized P&L."""
     query = db.query(Position)
@@ -64,17 +65,17 @@ def list_positions(
 
     positions = query.order_by(Position.entry_date.desc()).all()
     symbols = [p.symbol for p in positions]
-    quotes = provider_manager.get_quotes(symbols, market="IN")
+    quotes = provider_manager.get_quotes(symbols, market="IN") if include_quotes else {}
 
     result = []
     for p in positions:
         q = quotes.get(p.symbol)
-        curr_price = q.last_price if q else p.entry_price
-        unrealized_pnl = (curr_price - p.entry_price) * p.qty
-        unrealized_pct = ((curr_price - p.entry_price) / p.entry_price * 100.0) if p.entry_price > 0 else 0.0
+        curr_price = q.last_price if q else (p.entry_price if include_quotes else None)
+        unrealized_pnl = (curr_price - p.entry_price) * p.qty if curr_price is not None else None
+        unrealized_pct = ((curr_price - p.entry_price) / p.entry_price * 100.0) if curr_price is not None and p.entry_price > 0 else (0.0 if include_quotes else None)
 
         r0 = p.entry_price - p.initial_stop
-        unrealized_r = (curr_price - p.entry_price) / r0 if r0 > 0 else 0.0
+        unrealized_r = (curr_price - p.entry_price) / r0 if curr_price is not None and r0 > 0 else (0.0 if include_quotes else None)
         days_held = (datetime.date.today() - p.entry_date).days
 
         result.append(
@@ -91,10 +92,10 @@ def list_positions(
                 "active_stop": p.active_stop,
                 "target1": p.target1,
                 "status": p.status,
-                "current_price": round(curr_price, 2),
-                "unrealized_pnl": round(unrealized_pnl, 2),
-                "unrealized_pct": round(unrealized_pct, 2),
-                "unrealized_r": round(unrealized_r, 2),
+                "current_price": round(curr_price, 2) if curr_price is not None else None,
+                "unrealized_pnl": round(unrealized_pnl, 2) if unrealized_pnl is not None else None,
+                "unrealized_pct": round(unrealized_pct, 2) if unrealized_pct is not None else None,
+                "unrealized_r": round(unrealized_r, 2) if unrealized_r is not None else None,
                 "days_held": days_held,
                 "notes": p.notes,
                 "as_of": q.timestamp.isoformat() if q else None,

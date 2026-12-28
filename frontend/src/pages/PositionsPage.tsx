@@ -19,10 +19,21 @@ import { RecordExitModal } from '../components/RecordExitModal';
 import { Link } from 'react-router-dom';
 import { FlaskConical } from 'lucide-react';
 import { Position } from '../types';
+import { useVisibleQuotes } from '../hooks/useVisibleQuotes';
+import { readDisplayQuote } from '../components/Sidebar';
 
 interface PositionsPageProps {
   currentMarket: 'IN' | 'US';
 }
+
+const fmt = (value: unknown, decimals = 2) => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('en-IN', {minimumFractionDigits:decimals,maximumFractionDigits:decimals}) : '—';
+const signed = (value: number|null, decimals=2) => value == null ? '—' : (value>=0?'+':'') + fmt(value,decimals);
+const holdingSymbol = (h:any) => {
+  const exchange = String(h?.exchange || '').toUpperCase();
+  if (exchange === 'BSE') return 'BSE:' + h.symbol;
+  return exchange === 'NSE' ? h.symbol : '';
+};
+const goodBasis = (price: unknown, qty: unknown) => typeof price === 'number' && Number.isFinite(price) && price > 0 && typeof qty === 'number' && Number.isFinite(qty) && qty > 0;
 
 export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) => {
   const [positions, setPositions] = useState<Position[]>([]);
@@ -36,8 +47,8 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
     try {
       setLoading(true);
       const [posData, valData] = await Promise.allSettled([
-        apiClient.getPositions('OPEN', currentMarket),
-        apiClient.getPortfolioValuation(),
+        apiClient.getPositions('OPEN', currentMarket, currentMarket !== 'IN'),
+        apiClient.getPortfolioValuation(currentMarket !== 'IN'),
       ]);
       if (posData.status === "fulfilled") setPositions(posData.value || []);
       if (valData.status === "fulfilled") { setValuation(valData.value); setValuationUnavailable(false); }
@@ -102,6 +113,21 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
       window.removeEventListener('focus', handleFocus);
     };
   }, [currentMarket]);
+
+  const holdings = Array.isArray(valuation?.holdings) ? valuation.holdings : [];
+  const visible = useVisibleQuotes("portfolio", currentMarket, currentMarket + ":" + positions.map(p=>p.symbol).join(",") + ":" + holdings.map(holdingSymbol).join(","), 1);
+  const displayQuote = (symbol:string) => readDisplayQuote(visible.quote(symbol), 'IN', visible.now, visible.failed && !visible.isStreaming(symbol));
+  const quoteFor = (symbol:string) => {
+    const q=displayQuote(symbol);
+    return q.freshness === 'FRESH' && !q.marketClosed && q.price !== null ? q.price : null;
+  };
+  const holdingsLive = currentMarket === 'IN' ? holdings.map((h:any) => {
+    const price=quoteFor(holdingSymbol(h));
+    return price !== null && goodBasis(h.average_price,h.quantity) ? { value:price*h.quantity, pnl:(price-h.average_price)*h.quantity } : null;
+  }) : [];
+  const completeTotal = holdingsLive.length > 0 && holdingsLive.every(Boolean);
+  const calculatedValue = currentMarket === 'IN' ? completeTotal ? holdingsLive.reduce((sum:number,h:any)=>sum+h.value,0) : null : valuation?.summary?.calculated_live_value ?? 0;
+  const calculatedPnl = currentMarket === 'IN' ? completeTotal ? holdingsLive.reduce((sum:number,h:any)=>sum+h.pnl,0) : null : valuation?.summary?.calculated_live_pnl ?? 0;
 
   return (
     <div className="flex flex-col gap-6">
@@ -202,11 +228,12 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
           <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl">
             <span className="text-xs text-slate-400 block mb-1">Calculated Live Estimated Value</span>
             <span className="text-xl font-bold font-mono text-indigo-300">
-              ₹{(valuation.summary.calculated_live_value ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              ₹{fmt(calculatedValue)}
             </span>
-            <span className={`text-xs font-bold block mt-1 ${(valuation.summary.calculated_live_pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-              Estimated P&L: {(valuation.summary.calculated_live_pnl ?? 0) >= 0 ? '+' : ''}₹{(valuation.summary.calculated_live_pnl ?? 0).toFixed(2)}
+            <span className={`text-xs font-bold block mt-1 ${calculatedPnl == null ? 'text-slate-400' : calculatedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+              Estimated P&L: {signed(calculatedPnl)}
             </span>
+            {currentMarket === "IN" && <span className="block text-[10px] text-slate-400 mt-1">{holdingsLive.filter(Boolean).length}/{holdings.length} holdings have fresh visible quotes; total requires complete coverage.</span>}
           </div>
         </div>
       )}
@@ -235,7 +262,7 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
                   <th className="px-4 py-3">Qty</th>
                   <th className="px-4 py-3">Active Stop</th>
                   <th className="px-4 py-3">Target 1</th>
-                  <th className="px-4 py-3">Live Price</th>
+                  <th className="px-4 py-3">Observed Price</th>
                   <th className="px-4 py-3">Unrealized P&L</th>
                   <th className="px-4 py-3">R-Multiple</th>
                   <th className="px-4 py-3">Days</th>
@@ -244,9 +271,14 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
                 {positions.map((pos) => {
-                  const isProfit = pos.unrealized_pnl >= 0;
+                  const live = displayQuote(pos.symbol);
+                  const price = currentMarket === 'IN' ? quoteFor(pos.symbol) : pos.current_price;
+                  const pnl = currentMarket === 'IN' ? price !== null && goodBasis(pos.entry_price,pos.qty) ? (price-pos.entry_price)*pos.qty : null : pos.unrealized_pnl;
+                  const pct = currentMarket === 'IN' ? price !== null && goodBasis(pos.entry_price,pos.qty) ? (price-pos.entry_price)/pos.entry_price*100 : null : pos.unrealized_pct;
+                  const r = currentMarket === 'IN' ? price !== null && pos.entry_price > pos.initial_stop ? (price-pos.entry_price)/(pos.entry_price-pos.initial_stop) : null : pos.unrealized_r;
+                  const isProfit = pnl != null && pnl >= 0;
                   return (
-                    <tr key={pos.id} className="hover:bg-slate-800/40 transition-colors">
+                    <tr key={pos.id} data-live-quote-scope="portfolio" data-live-quote-symbol={pos.symbol} className="hover:bg-slate-800/40 transition-colors">
                       <td className="px-4 py-3 font-bold text-white font-sans text-sm">
                         {pos.symbol}
                         <span className="text-[10px] text-slate-500 block font-normal">{pos.source}</span>
@@ -256,12 +288,12 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
                       <td className="px-4 py-3 text-indigo-300 font-semibold">{pos.qty}</td>
                       <td className="px-4 py-3 text-rose-400 font-semibold">{pos.active_stop.toFixed(2)}</td>
                       <td className="px-4 py-3 text-cyan-400">{pos.target1.toFixed(2)}</td>
-                      <td className="px-4 py-3 text-slate-100 font-bold">{pos.current_price?.toFixed(2)}</td>
-                      <td className={`px-4 py-3 font-bold ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {isProfit ? '+' : ''}{pos.unrealized_pnl?.toFixed(2)} ({pos.unrealized_pct?.toFixed(1)}%)
+                      <td className="px-4 py-3 text-slate-100 font-bold">{currentMarket === 'IN' ? <>{fmt(live.price)}<span className="block text-[10px] text-slate-400">{live.statusLabel}{live.provider ? ' · '+live.provider+' · '+live.asOf : ''}</span></> : pos.current_price?.toFixed(2)}</td>
+                      <td className={`px-4 py-3 font-bold ${pnl == null ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {signed(pnl)} {pct != null ? '('+pct.toFixed(1)+'%)' : ''}
                       </td>
-                      <td className={`px-4 py-3 font-bold ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {pos.unrealized_r >= 0 ? '+' : ''}{pos.unrealized_r?.toFixed(2)}R
+                      <td className={`px-4 py-3 font-bold ${pnl == null ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {r == null ? '—' : signed(r)+'R'}
                       </td>
                       <td className="px-4 py-3 text-slate-400 font-sans">{pos.days_held}d</td>
                       <td className="px-4 py-3 text-right font-sans">
@@ -314,27 +346,31 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
                   <th className="px-4 py-3">Qty</th>
                   <th className="px-4 py-3">Avg Price</th>
                   <th className="px-4 py-3">Broker LTP</th>
-                  <th className="px-4 py-3">Live LTP</th>
+                  <th className="px-4 py-3">Observed LTP</th>
                   <th className="px-4 py-3">Broker P&L</th>
-                  <th className="px-4 py-3">Live P&L</th>
+                  <th className="px-4 py-3">Estimated P&L</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
-                {valuation.holdings.map((h: any, idx: number) => (
-                  <tr key={idx} className="hover:bg-slate-800/40 transition-colors">
+                {valuation.holdings.map((h: any, idx: number) => {
+                  const symbol = holdingSymbol(h);
+                  const live = displayQuote(symbol);
+                  const est = currentMarket === 'IN' ? holdingsLive[idx] : null;
+                  const reported = currentMarket === 'IN' ? est?.pnl ?? null : h.calculated?.pnl ?? null;
+                  return <tr key={idx} data-live-quote-scope="portfolio" data-live-quote-symbol={symbol} className="hover:bg-slate-800/40 transition-colors">
                     <td className="px-4 py-3 font-bold text-white font-sans text-sm">{h.symbol}</td>
                     <td className="px-4 py-3 text-indigo-300 font-semibold">{h.quantity}</td>
                     <td className="px-4 py-3 text-slate-200">₹{h.average_price.toFixed(2)}</td>
-                    <td className="px-4 py-3 text-slate-300">₹{h.broker_reported?.last_price?.toFixed(2)}</td>
-                    <td className="px-4 py-3 text-slate-100 font-bold">₹{h.calculated?.last_price?.toFixed(2)}</td>
+                    <td className="px-4 py-3 text-slate-300">₹{fmt(h.broker_reported?.last_price)}</td>
+                    <td className="px-4 py-3 text-slate-100 font-bold">₹{currentMarket === "IN" ? <>{fmt(live.price)}<span className="block text-[10px] text-slate-400">{live.statusLabel}{live.provider ? " · "+live.provider+" · "+live.asOf : ""}</span></> : fmt(h.calculated?.last_price)}</td>
                     <td className={`px-4 py-3 font-bold ${h.broker_reported?.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {h.broker_reported?.pnl >= 0 ? '+' : ''}₹{h.broker_reported?.pnl?.toFixed(2)}
+                      {signed(h.broker_reported?.pnl ?? null)}
                     </td>
-                    <td className={`px-4 py-3 font-bold ${h.calculated?.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {h.calculated?.pnl >= 0 ? '+' : ''}₹{h.calculated?.pnl?.toFixed(2)} ({h.calculated?.pnl_pct?.toFixed(1)}%)
+                    <td className={`px-4 py-3 font-bold ${reported == null ? 'text-slate-400' : reported >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {signed(reported)} {reported != null && h.average_price*h.quantity > 0 ? '('+(reported/(h.average_price*h.quantity)*100).toFixed(1)+'%)' : ''}
                     </td>
-                  </tr>
-                ))}
+                  </tr>;
+                })}
               </tbody>
             </table>
           </div>
@@ -345,6 +381,7 @@ export const PositionsPage: React.FC<PositionsPageProps> = ({ currentMarket }) =
       {exitModalPos && (
         <RecordExitModal
           position={exitModalPos}
+          requireExplicitPrice={currentMarket === "IN"}
           onClose={() => setExitModalPos(null)}
           onSubmit={handleRecordExitSubmit}
         />

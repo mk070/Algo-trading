@@ -4,6 +4,7 @@ import { Position } from '../types';
 
 interface RecordExitModalProps {
   position: Position;
+  requireExplicitPrice?: boolean;
   onClose: () => void;
   onSubmit: (data: {
     position_id: number;
@@ -16,21 +17,24 @@ interface RecordExitModalProps {
 
 export const RecordExitModal: React.FC<RecordExitModalProps> = ({
   position,
+  requireExplicitPrice = false,
   onClose,
   onSubmit,
 }) => {
-  const [exitPrice, setExitPrice] = useState(position.current_price || position.entry_price);
+  const [exitPrice, setExitPrice] = useState<number|string>(requireExplicitPrice ? "" : position.current_price || position.entry_price);
   const [qty, setQty] = useState(position.qty);
   const [exitReason, setExitReason] = useState('Target 1 Reached (2R)');
   const [note, setNote] = useState('');
 
   const rInitial = position.entry_price - position.initial_stop;
+  const hasPrice = exitPrice !== "" && Number.isFinite(Number(exitPrice)) && Number(exitPrice)>0;
   const pnlPerShare = Number(exitPrice) - position.entry_price;
   const estimatedPnl = pnlPerShare * Number(qty);
   const estimatedR = rInitial > 0 ? (estimatedPnl / (rInitial * Number(qty))) : 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasPrice) return;
     onSubmit({
       position_id: position.id,
       exit_price: Number(exitPrice),
@@ -64,7 +68,9 @@ export const RecordExitModal: React.FC<RecordExitModalProps> = ({
               type="number"
               step="0.05"
               value={exitPrice}
-              onChange={(e) => setExitPrice(parseFloat(e.target.value) || 0)}
+              onChange={(e) => setExitPrice(e.target.value === "" ? "" : parseFloat(e.target.value))}
+              min="0.01"
+              placeholder={requireExplicitPrice ? "Enter actual executed fill price" : undefined}
               className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono"
               required
             />
@@ -105,13 +111,13 @@ export const RecordExitModal: React.FC<RecordExitModalProps> = ({
             <div>
               <span className="text-slate-400 block text-[10px]">Estimated P&L</span>
               <span className={`text-sm font-bold ${estimatedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {estimatedPnl >= 0 ? '+' : ''}{estimatedPnl.toFixed(2)}
+                {hasPrice ? (estimatedPnl >= 0 ? '+' : '') + estimatedPnl.toFixed(2) : '—'}
               </span>
             </div>
             <div>
               <span className="text-slate-400 block text-[10px]">R-Multiple</span>
               <span className={`text-sm font-bold ${estimatedR >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {estimatedR >= 0 ? '+' : ''}{estimatedR.toFixed(2)}R
+                {hasPrice ? (estimatedR >= 0 ? '+' : '') + estimatedR.toFixed(2)+'R' : '—'}
               </span>
             </div>
           </div>
@@ -136,7 +142,7 @@ export const RecordExitModal: React.FC<RecordExitModalProps> = ({
               Cancel
             </button>
             <button
-              type="submit"
+              type="submit" disabled={!hasPrice}
               className="px-5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow"
             >
               Record Exit & Save to Journal
