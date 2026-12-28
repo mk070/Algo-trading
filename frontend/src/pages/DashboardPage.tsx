@@ -328,7 +328,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       />
 
       {/* Primary Section: Today's Ranked Trade Plan */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
+      <div role="region" aria-label="Operational research funnel" className="rounded-xl border border-slate-800 bg-slate-900 p-3">
         <h2 className="text-sm font-semibold text-white">Operational research funnel {historicalScan && <span className="ml-1 text-xs text-amber-300">HISTORICAL</span>}</h2>
         <p className="mt-1 mb-3 text-xs text-slate-400">Last recorded operational scan: {hasStoredScan ? plan?.session_date : 'Unavailable'} · Latest completed session: {plan?.latest_completed_session ?? 'Unavailable'}. This is the legacy setup/watchlist scan, not the full NSE research census.</p>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-3">

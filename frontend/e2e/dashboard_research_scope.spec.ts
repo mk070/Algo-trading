@@ -40,7 +40,7 @@ test('historical operational universe and private broad research remain distinct
   await expect(page.getByText('Planned operational universe',{exact:true}).locator('..')).toContainText('70');
   await expect(page.getByText('Recorded candidates (includes watchlists)',{exact:true}).locator('..')).toContainText('73');
   await expect(page.getByText('Passed operational filters',{exact:true}).locator('..')).toContainText('0');
-  await expect(page.getByText('Not evaluated',{exact:true})).toHaveCount(6);
+  await expect(page.getByRole('region',{name:'Operational research funnel'}).getByText('Not evaluated',{exact:true})).toHaveCount(6);
   await expect(page.getByText('No current ranked trade plan.',{exact:false})).toBeVisible();
   const radar=page.getByRole('region',{name:'Candidate Opportunity Radar'});
   await expect(radar.getByRole('button',{name:'No setup (60)'})).toBeVisible();

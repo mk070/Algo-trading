@@ -175,5 +175,5 @@ for(const mobile of [false,true])test('native '+(mobile?'mobile short':'desktop 
   await tools.getByRole('button',{name:'Undo',exact:true}).click();await expect(tools.getByRole('button',{name:'Objects (1)'})).toBeVisible();expect((await stored())[0].locked).toBe(false);
   page.once('dialog',d=>d.accept());await tools.getByRole('button',{name:'Load cloud'}).click();await expect(tools.getByRole('status')).toContainText('Cloud document loaded at revision 1');
   expect((await stored())[0].locked).toBe(true);expect(mutationCount).toBe(1);expect(cloudCalls).toBe(3);
-  if(mobile){await modal.getByRole('button',{name:'Tools & data -'}).click();await expect(modal.getByTestId('chart-ready')).toBeVisible();}
+  if(mobile){const expanded=modal.getByRole('button',{name:/Tools & data/});await expect(expanded).toHaveAttribute('aria-expanded','true');await expanded.click();await expect(expanded).toHaveAttribute('aria-expanded','false');await expect(modal.getByTestId('chart-ready')).toBeVisible();}
 });

@@ -73,12 +73,17 @@ export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,lega
   };
   useEffect(()=>{
     if(!chart||!series)return;
-    const p=drawingPrimitive(chart,series);primitiveRef.current=p;series.attachPrimitive(p.primitive);
+    // A concurrent history/timeframe update can retire this binding before
+    // the child passive effect runs. Validate the live pane before attaching;
+    // the parent publishes a new binding once the replacement chart is ready.
+    let pane:HTMLElement|null;
+    try{pane=series.getPane().getHTMLElement();}catch{return;}
+    if(!pane||!pane.isConnected)return;
+    const p=drawingPrimitive(chart,series);series.attachPrimitive(p.primitive);primitiveRef.current=p;
     // Native chart subscribeClick suppresses the second click in its double-
     // click window, even when anchors are far apart. For placement only, use
     // passive pointer-up on the public pane element; never prevent chart pan,
     // zoom, pinch or crosshair behavior. Cursor selection remains native.
-    const pane=series.getPane().getHTMLElement();
     let pointer:{id:number;x:number;y:number;moved:boolean}|null=null,lastHandled=-Infinity;
     const down=(e:PointerEvent)=>{
       if(!placingRef.current){pointer=null;return;}
@@ -90,7 +95,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,lega
     const up=(e:PointerEvent)=>{
       if(!pointer||e.pointerId!==pointer.id)return;
       const start=pointer;pointer=null;
-      if(!pane||!placingRef.current||start.moved||Math.hypot(e.clientX-start.x,e.clientY-start.y)>7)return;
+      if(!pane?.isConnected||!placingRef.current||start.moved||Math.hypot(e.clientX-start.x,e.clientY-start.y)>7)return;
       const rect=pane.getBoundingClientRect(),x=e.clientX-rect.left-chart.priceScale('left',0).width(),y=e.clientY-rect.top;
       const size=chart.paneSize(0);if(x<0||y<0||x>=size.width||y>=size.height)return;
       const time=chart.timeScale().coordinateToTime(x),logical=chart.timeScale().coordinateToLogical(x);

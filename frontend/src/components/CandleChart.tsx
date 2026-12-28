@@ -185,6 +185,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const scope = JSON.stringify([symbol, market, timeframe, auditMode]);
   scopeRef.current = scope;
   const [isChartReady, setIsChartReady] = useState<boolean>(false);
+  // Published only after creation: props never rely on mutable refs paired with a stale ready flag.
+  const [drawingBinding,setDrawingBinding]=useState<{chart:IChartApi;series:ISeriesApi<'Candlestick'>}|null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showFullscreenTools,setShowFullscreenTools] = useState(false);
   const secondaryToolsId=useId();
@@ -816,6 +818,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         position: tradePosition || null,
       };
     }
+    setDrawingBinding({chart,series:candleSeries});
     setIsChartReady(true);
     setRenderTick(t => t + 1);
 
@@ -824,6 +827,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       container.removeEventListener('pointerdown', onInteraction);
       container.removeEventListener('touchstart', onInteraction);
       scale.unsubscribeVisibleLogicalRangeChange(onLogicalChange);
+      setDrawingBinding(previous=>previous?.chart===chart?null:previous);
       setIsChartReady(false);
       if (typeof window !== 'undefined') {
         delete (window as any).__chartDebug;
@@ -1245,8 +1249,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       </div>}
       <div className="border-b border-slate-800 px-3 sm:px-5 py-2">
         {drawingIdentity ? <ChartDrawingWorkspace key={scopeKey(drawingIdentity.local)} scope={drawingIdentity.local}
-          cloudScope={drawingIdentity.cloud} symbol={symbol} chart={isChartReady?chartInstanceRef.current:null}
-          series={isChartReady?candleSeriesRef.current:null} legacyAnchor={legacyAnchor}/> :
+          cloudScope={drawingIdentity.cloud} symbol={symbol} chart={drawingBinding?.chart??null}
+          series={drawingBinding?.series??null} legacyAnchor={legacyAnchor}/> :
           <p className="text-xs text-slate-500">Drawings available when the chart has verified candles and source identity.</p>}
       </div>
 
