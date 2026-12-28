@@ -41,3 +41,33 @@ This UI consumes the authenticated batched LTPC endpoint
   real live ticks. The UI rejects unverifiable price/source/time, future/stale
   live ticks and wrong symbol/market. Explicit BSE quote fallbacks require BSE
   identity instead of guessing an NSE price from the same ticker.
+
+## Combined chart + visible-quote verification
+
+The two browser SSE routes are owner-authenticated display interfaces; the
+backend uses one Upstox V3 upstream socket per app process, sharing exact
+instrument keys and upgrading LTPC to full for an opened chart, downgrading
+back to LTPC only if another viewer still needs that instrument. Conservative
+application caps (not a claim that the vendor plan guarantees throughput)
+are 40 unique visible LTPC keys, 6 distinct full-chart keys, 12 full references,
+96 total references, and 2 active batch viewers. Each LTPC subscriber coalesces
+to the latest value no faster than 0.75 seconds; SSE leases are bounded at
+15 minutes and renew by reconnect/visibility. Run only a single server process
+for this shared socket guarantee; broker account and other app connections
+still count against the vendor's plan. No upgrade or paid service is assumed.
+Provider limit/cap errors remain unavailable, not fabricated values.
+
+Combined staging validation: TypeScript and Vite production build, 28 focused
+backend regressions, 12 browser/chart/visible/portfolio/market regressions,
+and an additional combined browser test all passed. The cross-component test
+uses mocked SSE: one visible LTPC subscription, one selected full chart
+subscription while the covered workspace unsubscribes, then exactly one
+restored visible batch when the chart closes. Actual upstream socket
+upgrade/downgrade and identity behavior are covered by a fake-socket backend
+test, not by the browser mock. A separate local owner-authenticated preview
+was independently confirmed to render genuine live data; this combined
+staging branch did not make actual provider requests. Long-lived hosted
+streaming/free-tier uptime still needs runtime verification. The server
+calendar is authoritative; client polling uses a coarse regular-session
+window, so visible snapshot fallback can still retry during a weekday holiday
+unless tightened to honor the server's closed status.
