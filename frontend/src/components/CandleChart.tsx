@@ -39,6 +39,7 @@ import { apiClient, CandleBar, StrategyOverlay, BarsResponse, BarsHistory } from
 import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, longPositionPrimitive, validPlannedSetup, setupAnchorIndex, plannedSetupPrimitive } from './chartTradeOverlay';
 import { tradingViewChartUrl } from '../utils/tradingView';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
+import { applyCandleSample, CHART_QUOTE_POLL_MS, displayCandleSamples, findChartQuote, MAX_FRESH_SAMPLE_MS, reconcileCandleSamples, type CandleSample, type DisplayCandle, type VerifiedChartQuote } from './liveCandleSamples';
 
 export interface CandleChartProps {
   symbol: string;
@@ -147,6 +148,20 @@ export const CandleChart: React.FC<CandleChartProps> = ({
 
   // Bars and Metadata state
   const [chartBars, setChartBars] = useState<CandleBar[]>(initialBars || []);
+  const chartBarsRef = useRef(chartBars);
+  chartBarsRef.current = chartBars;
+  const [samples, setSamples] = useState<CandleSample[]>([]);
+  const samplesRef = useRef<CandleSample[]>([]);
+  const latestVerifiedRef = useRef<VerifiedChartQuote | null>(null);
+  const [sampleStatus,setSampleStatus] = useState<'WAITING'|'SAMPLED'|'QUOTE_ONLY'|'PAUSED'>('WAITING');
+  const displayBars = useMemo(() => displayCandleSamples(chartBars,samples),[chartBars,samples]);
+  const displayBarsRef = useRef<DisplayCandle[]>(displayBars);
+  displayBarsRef.current = displayBars;
+  const displayByTimeRef = useRef(new Map<string,DisplayCandle>());
+  displayByTimeRef.current = new Map(displayBars.map(b=>[timeKey(b.time),b]));
+  const renderedBarsRef = useRef<DisplayCandle[]>([]);
+  const replaceSamples = (next:CandleSample[]) => { if(next!==samplesRef.current){samplesRef.current=next;setSamples(next);} };
+
   const [strategyData, setStrategyData] = useState<StrategyOverlay | null>(propStrategyOverlay || null);
   const [feedStatus, setFeedStatus] = useState<'LIVE' | 'DELAYED' | 'STALE' | 'DISCONNECTED'>('DELAYED');
   const [marketOpen,setMarketOpen]=useState<boolean|null>(null);
@@ -218,6 +233,28 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const userPanRangeRef = useRef<{ from: Time; to: Time } | null>(null);
   const prevPriceRef = useRef<number | null>(null);
   const [priceFlash, setPriceFlash] = useState<'UP' | 'DOWN' | null>(null);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Shared atomic sampler: REST snapshots and a future normalized market stream
+  // use this same verified-quote entry point, never strategy or paper state.
+  const acceptChartQuote = useCallback((quote:VerifiedChartQuote) => {
+    if(scopeRef.current!==scope||staticDataset)return;
+    const last=latestVerifiedRef.current;
+    if(last&&quote.timestampMs<=last.timestampMs)return;
+    latestVerifiedRef.current=quote;
+    const next=applyCandleSample(samplesRef.current,quote,timeframe,market,historyRef.current,chartBarsRef.current);
+    if(next!==null){replaceSamples(next);setSampleStatus('SAMPLED');}
+    else {setSampleStatus('QUOTE_ONLY');}
+    if(prevPriceRef.current!==null&&prevPriceRef.current!==quote.price){
+      setPriceFlash(quote.price>prevPriceRef.current?'UP':'DOWN');
+      if(flashTimerRef.current)clearTimeout(flashTimerRef.current);
+      flashTimerRef.current=setTimeout(()=>setPriceFlash(null),800);
+    }
+    prevPriceRef.current=quote.price;
+    setCurrentPrice(quote.price);setLastQuoteTime(new Date(quote.timestampMs).toISOString());
+    setProviderName(quote.provider);setFeedStatus('LIVE');setMarketOpen(true);
+  },[scope,staticDataset,timeframe,market]);
+
 
   const updateHistory = (value: BarsHistory | null) => {
     historyRef.current = value;
@@ -239,13 +276,23 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           setPageNotice('Refresh source changed. Reload chart to start a separate history.');
           return;
         }
+        const incomingHistory=data.history||null;
+        // Authoritative completed bars replace the corresponding provisional
+        // sample. Current-bucket samples keep the latest observed LTP close.
+        replaceSamples(reconcileCandleSamples(samplesRef.current,page,timeframe,market,incomingHistory,data.market_open===true));
         setChartBars(old => isPolling ? mergeCandles(old, page) : page);
-        if (!isPolling || !previous) updateHistory(data.history || null);
-        setFeedStatus(data.feed_status || 'DELAYED');
+        if (!isPolling || !previous) updateHistory(incomingHistory);
         setMarketOpen(typeof data.market_open==='boolean'?data.market_open:null);
-        setProviderName(data.provider || data.history?.source || 'Unknown source');
-        setLastQuoteTime(data.last_quote_time || null);
-        setCurrentPrice(marketPrice(data.current_price) ? data.current_price : null);
+        const sampledQuote=latestVerifiedRef.current;
+        if(data.market_open!==true||!sampledQuote){
+          setFeedStatus(data.feed_status || 'DELAYED');
+          setProviderName(data.provider || data.history?.source || 'Unknown source');
+          setLastQuoteTime(data.last_quote_time || null);
+          setCurrentPrice(marketPrice(data.current_price) ? data.current_price : null);
+          if(data.market_open===false){latestVerifiedRef.current=null;setSampleStatus('WAITING');}
+        } else if(Date.now()-sampledQuote.timestampMs>MAX_FRESH_SAMPLE_MS){
+          setFeedStatus('STALE');setSampleStatus('PAUSED');
+        }
         setStrategyData(propStrategyOverlay || data.strategy_overlay || null);
       } else if (!isPolling) {
         setChartBars([]);
@@ -320,6 +367,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     isInitialLoadRef.current = true;
     userPanRangeRef.current = null;
     setHoveredBar(null);
+    latestVerifiedRef.current=null;replaceSamples([]);setSampleStatus('WAITING');prevPriceRef.current=null;
+    if(flashTimerRef.current){clearTimeout(flashTimerRef.current);flashTimerRef.current=null;}
+    setPriceFlash(null);
     setCurrentPrice(null);
     setLastQuoteTime(null);
     setFeedStatus('DELAYED');
@@ -353,37 +403,36 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     return () => { controller.abort(); clearInterval(timer); };
   }, [fetchBarsData, market, staticDataset]);
 
-  // A live quote is separate from an OHLC candle: never inject it into a previous session's bar.
+  // Selected-chart REST sampling; this is not a tick stream. Keep existing
+  // 10-second cadence, one in-flight request, abort on scope/unmount.
   useEffect(() => {
     if (!symbol || staticDataset) return;
-    let mounted = true;
-    let inFlight = false;
-    const streamTick = async () => {
-      if (inFlight || !isTabVisible() || !isMarketOpenClient(market)) return;
-      inFlight = true;
-      try {
-        const quotes = await apiClient.getQuotes([symbol], market);
-        const rawSym = symbol.replace(/^(BSE|NSE):/, '').trim().toUpperCase();
-        const qualified = symbol.includes(':') ? symbol : `NSE:${rawSym}`;
-        const q = quotes[symbol] || quotes[qualified] || quotes[rawSym];
-        if (mounted && q && Number(q.price) > 0) {
-          const quotePrice = Number(q.price);
-          if (prevPriceRef.current !== null && prevPriceRef.current !== quotePrice) {
-            setPriceFlash(quotePrice > prevPriceRef.current ? 'UP' : 'DOWN');
-            setTimeout(() => { if (mounted) setPriceFlash(null); }, 800);
-          }
-          prevPriceRef.current = quotePrice;
-          setCurrentPrice(quotePrice);
-          setLastQuoteTime(q.exchange_ts || null);
-          // Quote realtime flag cannot upgrade the historical candle feed status.
-        }
-      } catch {
-        // Keep recorded prices intact when quote polling fails.
-      } finally { inFlight = false; }
+    const controller=new AbortController();
+    let mounted=true,inFlight=false,lastStarted=Date.now();
+    const streamTick=async()=>{
+      if(!mounted||!isTabVisible())return;
+      if(!isMarketOpenClient(market)){
+        if(samplesRef.current.length)replaceSamples([]);
+        if(latestVerifiedRef.current){latestVerifiedRef.current=null;setSampleStatus('WAITING');setMarketOpen(false);setFeedStatus('DELAYED');}
+        return;
+      }
+      const last=latestVerifiedRef.current;
+      if(last&&Date.now()-last.timestampMs>MAX_FRESH_SAMPLE_MS){setFeedStatus('STALE');setSampleStatus('PAUSED');}
+      if(inFlight||Date.now()-lastStarted<CHART_QUOTE_POLL_MS)return;
+      inFlight=true;lastStarted=Date.now();
+      try{
+        const quotes=await apiClient.getQuotes([symbol],market,controller.signal);
+        if(!mounted||controller.signal.aborted||scopeRef.current!==scope)return;
+        const genuine=findChartQuote(quotes,symbol,market);
+        if(genuine)acceptChartQuote(genuine);
+      } catch { /* no synthetic bar, price or timestamp on failed requests */ }
+      finally{inFlight=false;}
     };
-    const timer = setInterval(streamTick, 10000);
-    return () => { mounted = false; clearInterval(timer); };
-  }, [symbol, market, staticDataset]);
+    const timer=setInterval(streamTick,CHART_QUOTE_POLL_MS);
+    const onVisibility=()=>{if(isTabVisible())void streamTick();};
+    document.addEventListener('visibilitychange',onVisibility);
+    return()=>{mounted=false;controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);if(flashTimerRef.current){clearTimeout(flashTimerRef.current);flashTimerRef.current=null;}};
+  },[symbol,market,scope,staticDataset,acceptChartQuote]);
 
   // Trigger, Stop, Target effective values
   const planValid = !auditMode && validPlannedSetup(strategyData);
@@ -393,6 +442,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const effectiveTarget2 = planValid ? strategyData?.target2 : null;
   const effectiveEntryHigh = planValid ? strategyData?.entry_zone_high : undefined;
   const planAnchor = planValid ? setupAnchorIndex(chartBars, strategyData?.setup_session, market) : -1;
+
+  const candleDatum=(b:DisplayCandle)=>({time:b.time as Time,open:b.open,high:b.high,low:b.low,close:b.close,
+    ...(b.sampled?{color:b.close>=b.open?'#34d39999':'#fb718599',wickColor:'#fbbf24'}:{})});
 
   // Build Lightweight Chart instance
   useEffect(() => {
@@ -472,14 +524,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     });
     candleSeriesRef.current = candleSeries;
 
-    const candleData = cleanBars.map((b) => ({
-      time: b.time as Time,
-      open: b.open,
-      high: b.high,
-      low: b.low,
-      close: b.close,
-    }));
-    candleSeries.setData(candleData);
+    const visibleCandles=displayBarsRef.current;
+    candleSeries.setData(visibleCandles.map(candleDatum));
+    renderedBarsRef.current=visibleCandles;
 
     // 2. Volume Series (Pane 0, Overlay scale)
     if (prefs.showVolume) {
@@ -645,13 +692,12 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     }
 
     // 8. Crosshair hover inspection: constant-time lookups even on multi-year history.
-    const barsByTime = new Map(cleanBars.map(b => [timeKey(b.time), b]));
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || !param.seriesData) {
-        setHoveredBar(cleanBars[cleanBars.length - 1] || null);
+        setHoveredBar(displayBarsRef.current[displayBarsRef.current.length - 1] || null);
         return;
       }
-      const bar = barsByTime.get(timeKey(param.time as string | number));
+      const bar = displayByTimeRef.current.get(timeKey(param.time as string | number));
       if (bar) {
         setHoveredBar(bar);
       }
@@ -723,6 +769,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       if (chartInstanceRef.current) {
         chartInstanceRef.current.remove();
         chartInstanceRef.current = null;
+        candleSeriesRef.current = null;
+        renderedBarsRef.current = [];
       }
     };
   }, [
@@ -745,6 +793,21 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     tradePosition,
     auditMode,
   ]);
+
+  // Sampling updates the existing canvas/series rather than destroying the
+  // chart (and pan/zoom/drawings) on every quote. Reconciliation can remove
+  // provisional bars, in which case replace the candle series data only.
+  useEffect(()=>{
+    const series=candleSeriesRef.current;
+    const previous=renderedBarsRef.current;
+    if(!series||previous===displayBars||!displayBars.length)return;
+    const same=(a:DisplayCandle,b:DisplayCandle)=>timeKey(a.time)===timeKey(b.time)&&a.open===b.open&&a.high===b.high&&a.low===b.low&&a.close===b.close&&a.sampled===b.sampled;
+    const tail=Math.max(0,previous.length-1);
+    const incremental=previous.length>0&&displayBars.length>=previous.length&&previous.slice(0,tail).every((b,i)=>same(b,displayBars[i]))&&timeKey(previous[tail].time)===timeKey(displayBars[tail].time);
+    if(incremental){for(let i=tail;i<displayBars.length;i++)series.update(candleDatum(displayBars[i]));}
+    else series.setData(displayBars.map(candleDatum));
+    renderedBarsRef.current=displayBars;
+  },[displayBars]);
 
   // Handle click on drawing overlay
   const handleOverlayClick = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -860,22 +923,22 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     };
   }, [strategyData, renderTick]);
 
-  const activeBar = hoveredBar || chartBars[chartBars.length - 1];
+  const activeBar = (hoveredBar ? displayByTimeRef.current.get(timeKey(hoveredBar.time)) : null) || displayBars[displayBars.length - 1];
 
   const coverageLabel = chartBars.length
     ? `${typeof chartBars[0].time === 'number' ? new Date(chartBars[0].time * 1000).toISOString().slice(0,10) : chartBars[0].time} → ${typeof chartBars[chartBars.length - 1].time === 'number' ? new Date(Number(chartBars[chartBars.length - 1].time) * 1000).toISOString().slice(0,10) : chartBars[chartBars.length - 1].time}`
     : 'No verified bars';
   const selectRange = (days: number | 'YTD' | null) => {
     const scale = chartInstanceRef.current?.timeScale();
-    if (!scale || !chartBars.length) return;
+    if (!scale || !displayBars.length) return;
     userInteracted.current = false;
     if (days === null) { scale.fitContent(); return; }
-    const last = chartBars[chartBars.length - 1];
+    const last = displayBars[displayBars.length - 1];
     const cutoff = days === 'YTD'
       ? Date.UTC(new Date(timeValue(last.time)).getUTCFullYear(), 0, 1)
       : timeValue(last.time) - days * 86400000;
-    const first = chartBars.find(bar => timeValue(bar.time) >= cutoff) || chartBars[0];
-    if (first.time === last.time) scale.setVisibleLogicalRange({ from: Math.max(0, chartBars.length - 2), to: chartBars.length } as any);
+    const first = displayBars.find(bar => timeValue(bar.time) >= cutoff) || displayBars[0];
+    if (first.time === last.time) scale.setVisibleLogicalRange({ from: Math.max(0, displayBars.length - 2), to: displayBars.length } as any);
     else scale.setVisibleRange({ from: first.time as Time, to: last.time as Time });
   };
   const focusTrade = () => {
@@ -910,7 +973,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
               }`}
             >
               <span className="text-xs text-slate-400">{market === 'IN' ? '₹' : '$'}</span>
-              <span>{currentPrice.toFixed(2)}</span><span className="text-[9px] text-slate-400">QUOTE</span>
+              <span data-testid="chart-live-price">{currentPrice.toFixed(2)}</span><span className="text-[9px] text-slate-400">QUOTE</span>
               {priceFlash === 'UP' && <span className="text-[10px] text-emerald-400">▲</span>}
               {priceFlash === 'DOWN' && <span className="text-[10px] text-rose-400">▼</span>}
             </div>
@@ -960,7 +1023,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
                   : 'text-slate-400'
               }
             >
-              {auditMode ? 'RECORDED' : marketOpen===false ? 'MARKET CLOSED' : feedStatus}
+              {auditMode ? 'RECORDED' : marketOpen===false ? 'MARKET CLOSED' : sampleStatus==='SAMPLED'?'LIVE SAMPLED':sampleStatus==='QUOTE_ONLY'?'LIVE QUOTE ONLY':feedStatus==='LIVE'?'LIVE QUOTE / PROVIDER CANDLES':feedStatus}
             </span>
             <span className="text-slate-600">|</span>
             <span className="text-slate-400 text-[10px]">{providerName}</span>
@@ -989,6 +1052,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </span>
         </div>
       )}
+
+      {!staticDataset && marketOpen!==false && <div data-testid="chart-live-sampling" className="border-b border-slate-800 px-4 py-1.5 text-[11px] text-slate-400">
+        {sampleStatus==='SAMPLED'?'Live sampled candles · selected-chart quotes every ~10s; provider candles reconcile every 60s. Amber wicks indicate provisional prices. First observed quote is not an official opening; volume and indicators remain provider snapshots.':sampleStatus==='QUOTE_ONLY'?'Verified current quote; candle source/price basis is incompatible or unavailable. History remains unchanged.':sampleStatus==='PAUSED'?'Live sampling paused: no fresh verified quote. Previous observations retained, not live.':'Showing provider candles. Awaiting a verified current quote (no tick-by-tick claim).'}
+      </div>}
 
       {/* History controls: range changes zoom the observed data, never synthesize candles. */}
       <div className="px-3 sm:px-5 py-2 bg-slate-950 border-b border-slate-800 flex items-center gap-2 flex-wrap text-xs">
@@ -1450,6 +1517,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             <div
               ref={chartContainerRef}
               data-testid={isChartReady && !loading ? "chart-ready" : undefined}
+              data-view-from={userPanRangeRef.current ? String(userPanRangeRef.current.from) : undefined}
+              data-view-to={userPanRangeRef.current ? String(userPanRangeRef.current.to) : undefined}
               className={`w-full ${planValid && !isExpanded ? "h-full min-h-[330px]" : isExpanded ? "h-full min-h-[460px] sm:min-h-[720px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
             />
 
@@ -1575,7 +1644,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       {/* 4. Bottom Status & Crosshair Bar: Live OHLCV, RSI, ATR, and Range Info */}
       <div className="px-4 py-2.5 bg-slate-950/90 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
         {activeBar ? (
-          <div className="flex flex-wrap items-center gap-3 text-slate-300">
+          <div data-testid="chart-active-candle" data-candle-time={String(activeBar.time)} data-sampled={activeBar.sampled?'true':'false'} className="flex flex-wrap items-center gap-3 text-slate-300">
+            {activeBar.sampled&&<span className="text-amber-300">Sampled OHLC</span>}
             <span>
               O: <span className="text-slate-100 font-semibold">{activeBar.open.toFixed(2)}</span>
             </span>
@@ -1611,7 +1681,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         )}
         <div className="flex items-center gap-3 text-[11px] text-slate-500">
           <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="text-slate-400 hover:text-white">TradingView Lightweight Charts</a>
-          <span>{chartBars.length} Bars Loaded</span>
+          <span>{chartBars.length} Provider Bars{samples.length?` · ${samples.length} sampled`:''}</span>
           <span>•</span>
           <span>{timeframe} Interval</span>
         </div>

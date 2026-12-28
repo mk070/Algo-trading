@@ -222,8 +222,8 @@ export const apiClient = {
     });
   },
 
-  async getQuotes(symbols: string[], market: string = 'IN'): Promise<Record<string, any>> {
-    return fetchJson<Record<string, any>>(`${API_BASE}/quotes?symbols=${encodeURIComponent(symbols.join(','))}&market=${market}`);
+  async getQuotes(symbols: string[], market: string = 'IN', signal?: AbortSignal): Promise<Record<string, any>> {
+    return fetchJson<Record<string, any>>(`${API_BASE}/quotes?symbols=${encodeURIComponent(symbols.join(','))}&market=${market}`, { signal });
   },
 
   async getBars(symbol: string, market: string = 'IN', tfOrN: string | number = '1d', n: number = 600,
