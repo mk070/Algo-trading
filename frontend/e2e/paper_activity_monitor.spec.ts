@@ -139,3 +139,28 @@ test('HTTP-200 storage failure is not presented as ready and truncated history i
   await panel.getByText('Activity timeline',{exact:false}).click();
   await expect(panel.getByText('Bounded audit:',{exact:false})).toBeVisible();
 });
+
+for (const mode of ['fno','swing'] as const) {
+  test(`disabled ${mode} monitor distinguishes development runtime and shared study evidence`,async({page})=>{
+    await page.setViewportSize({width:390,height:844});
+    let enabled=false;
+    const calls=await setup(page,mode,()=>({...fno,config:{...config,paper_enabled:enabled},readiness:{...ready,status:'NOT_READY'},counts:{...counts,recorded_attempts:null}}));
+    await page.goto(mode==='fno'?'/fno-signals':'/paper-trading');
+    const panel=page.getByTestId(mode+'-activity-monitor');
+    await expect(panel.getByText('Paper engine OFF',{exact:true})).toBeVisible();
+    const note=panel.getByTestId('development-runtime-note');
+    if(process.env.PAPER_MONITOR_PRODUCTION_PREVIEW==='1') {
+      await expect(note).toHaveCount(0);
+    } else {
+      await expect(note).toContainText('Development runtime: paper execution is OFF.');
+      await expect(note).toContainText('shared database');
+      await expect(note).toContainText('not a local run');
+    }
+    await expect(cell(panel,'Recorded attempts')).toContainText(/(?:\u2014|-)/);
+    enabled=true;
+    await panel.getByRole('button',{name:`Refresh ${mode==='fno'?'F&O':'Swing'} activity`}).click();
+    await expect(panel.getByText('Paper engine ON',{exact:true})).toBeVisible();
+    await expect(note).toHaveCount(0);
+    expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
+  });
+}
