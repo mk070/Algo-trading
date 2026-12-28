@@ -1,5 +1,8 @@
 import { formatExchangeTick,formatExchangeTime } from "./chartTime";
 import { exchangeLabel } from '../utils/exchangeLabel';
+import { ChartDrawingWorkspace } from './ChartDrawingWorkspace';
+import { drawingScope } from './chartDrawingScope';
+import { normalizeTime, scopeKey } from './chartDrawingModel';
 import React, { useEffect, useRef, useState, useMemo, useCallback, useId } from 'react';
 import {
   createChart,
@@ -50,6 +53,7 @@ export interface CandleChartProps {
   market?: 'IN' | 'US';
   /** Recorded contract exchange, for display only. */
   recordedExchangeLabel?: string;
+  verifiedDrawingInstrument?: string | null;
   initialTimeframe?: string;
   bars?: CandleBar[];
   trigger?: number;
@@ -104,32 +108,11 @@ const DEFAULT_PREFS: ChartPreferences = {
 
 const PREFS_KEY = 'algo_trading_chart_prefs_v3';
 
-interface DrawingPoint {
-  time: Time;
-  price: number;
-}
-
-interface ChartDrawing {
-  id: string;
-  type: 'hline' | 'trendline' | 'rect' | 'fib';
-  price?: number;
-  p1?: DrawingPoint;
-  p2?: DrawingPoint;
-  color: string;
-}
-
-interface RenderedDrawing extends ChartDrawing {
-  yCoord?: number | null;
-  x1?: number | null;
-  y1?: number | null;
-  x2?: number | null;
-  y2?: number | null;
-}
-
 export const CandleChart: React.FC<CandleChartProps> = ({
   symbol,
   market = 'IN',
   recordedExchangeLabel,
+  verifiedDrawingInstrument,
   initialTimeframe = '1D',
   bars: initialBars,
   trigger: propTrigger,
@@ -222,16 +205,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const [showStrategyDrawer, setShowStrategyDrawer] = useState<boolean>(false);
   const [showSetupTools,setShowSetupTools]=useState(false);
 
-  // Manual Drawing Tools State
-  const [activeTool, setActiveTool] = useState<'cursor' | 'hline' | 'trendline' | 'rect' | 'fib'>('cursor');
-  const [drawings, setDrawings] = useState<ChartDrawing[]>(() => {
-    try {
-      const saved = localStorage.getItem(`algo_trading_drawings_${symbol}`);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [];
-  });
-  const [pendingPoint, setPendingPoint] = useState<DrawingPoint | null>(null);
   const [renderTick, setRenderTick] = useState<number>(0);
 
   const togglePref = (key: keyof ChartPreferences) => {
@@ -243,13 +216,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       return next;
     });
   };
-
-  // Save drawings per symbol
-  useEffect(() => {
-    try {
-      localStorage.setItem(`algo_trading_drawings_${symbol}`, JSON.stringify(drawings));
-    } catch {}
-  }, [drawings, symbol]);
 
   const userPanRangeRef = useRef<{ from: Time; to: Time } | null>(null);
   const prevPriceRef = useRef<number | null>(null);
@@ -911,61 +877,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     renderedBarsRef.current=displayBars;
   },[displayBars]);
 
-  // Handle click on drawing overlay
-  const handleOverlayClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (activeTool === 'cursor' || !chartInstanceRef.current || !candleSeriesRef.current) return;
-
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-
-    const chart = chartInstanceRef.current;
-    const series = candleSeriesRef.current;
-
-    const clickedPrice = series.coordinateToPrice(y);
-    const clickedTime = chart.timeScale().coordinateToTime(x);
-
-    if (clickedPrice == null) return;
-
-    if (activeTool === 'hline') {
-      const newDrawing: ChartDrawing = {
-        id: `hline_${Date.now()}`,
-        type: 'hline',
-        price: Number(clickedPrice.toFixed(2)),
-        color: '#f59e0b',
-      };
-      setDrawings((prev) => [...prev, newDrawing]);
-      setActiveTool('cursor');
-      return;
-    }
-
-    if (clickedTime == null) return;
-
-    if (!pendingPoint) {
-      setPendingPoint({ time: clickedTime, price: Number(clickedPrice.toFixed(2)) });
-    } else {
-      const newDrawing: ChartDrawing = {
-        id: `${activeTool}_${Date.now()}`,
-        type: activeTool,
-        p1: pendingPoint,
-        p2: { time: clickedTime, price: Number(clickedPrice.toFixed(2)) },
-        color: activeTool === 'rect' ? '#6366f1' : '#38bdf8',
-      };
-      setDrawings((prev) => [...prev, newDrawing]);
-      setPendingPoint(null);
-      setActiveTool('cursor');
-    }
-  };
-
-  const removeDrawing = (id: string) => {
-    setDrawings((prev) => prev.filter((d) => d.id !== id));
-  };
-
-  const clearAllDrawings = () => {
-    setDrawings([]);
-    setPendingPoint(null);
-  };
-
   const exportPineScript = () => {
     const pine = `//@version=5\nindicator("Swing Intel Strategy Lines · Visual Only", overlay=true)\n// Visual reference only. Swing Intel is the source of truth. No orders are placed.\ntrigger = ${Number(effectiveTrigger || 0)}\nstopLine = ${Number(effectiveStop || 0)}\ntarget1 = ${Number(effectiveTarget || 0)}\ntarget2 = ${Number(effectiveTarget2 || 0)}\nplot(trigger > 0 ? trigger : na, "Trigger", color=color.green, linewidth=2, style=plot.style_linebr)\nplot(stopLine > 0 ? stopLine : na, "Stop", color=color.red, linewidth=2, style=plot.style_linebr)\nplot(target1 > 0 ? target1 : na, "Target 1", color=color.aqua, linewidth=1, style=plot.style_linebr)\nplot(target2 > 0 ? target2 : na, "Target 2", color=color.teal, linewidth=1, style=plot.style_linebr)\n`;
     const blob = new Blob([pine], { type: 'text/plain;charset=utf-8' });
@@ -976,28 +887,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     anchor.click();
     URL.revokeObjectURL(url);
   };
-
-  // Compute screen coordinates for SVG drawings
-  const renderedDrawings: RenderedDrawing[] = useMemo(() => {
-    if (!chartInstanceRef.current || !candleSeriesRef.current) return [];
-    const chart = chartInstanceRef.current;
-    const series = candleSeriesRef.current;
-
-    return drawings.map((d): RenderedDrawing => {
-      if (d.type === 'hline' && d.price != null) {
-        const y = series.priceToCoordinate(d.price);
-        return { ...d, yCoord: y };
-      }
-      if (d.p1 && d.p2) {
-        const x1 = chart.timeScale().timeToCoordinate(d.p1.time);
-        const y1 = series.priceToCoordinate(d.p1.price);
-        const x2 = chart.timeScale().timeToCoordinate(d.p2.time);
-        const y2 = series.priceToCoordinate(d.p2.price);
-        return { ...d, x1, y1, x2, y2 };
-      }
-      return { ...d };
-    });
-  }, [drawings, renderTick]);
 
   // Compute VCP Base box coordinates
   const vcpBaseBox = useMemo(() => {
@@ -1048,6 +937,11 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const range = defaultTradeRange(tradeMarkers || [], chartBars);
     if (scale && range && range.from !== range.to) scale.setVisibleRange(range);
   };
+
+  const drawingIdentity=!loading&&!error&&chartBars.length?drawingScope(symbol,market,timeframe,history,auditMode,verifiedDrawingInstrument):null;
+  const lastRealBar=chartBars[chartBars.length-1];
+  const lastRealTime=normalizeTime(lastRealBar?.time as Time | undefined);
+  const legacyAnchor=lastRealBar&&lastRealTime!==null&&marketPrice(lastRealBar.close)?{time:lastRealTime,price:lastRealBar.close}:null;
 
   return (
     <div className={`chart-viewport-root bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden font-sans w-full ${fullHeight ? 'chart-viewport-immersive' : ''}`}>
@@ -1347,92 +1241,14 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           )}
         </div>
 
-        {/* Drawing Tools Toolbar */}
-        <div className="flex items-center gap-2">
-          <span className="text-slate-500 text-[11px] font-semibold">Draw:</span>
-
-          <button
-            onClick={() => {
-              setActiveTool('cursor');
-              setPendingPoint(null);
-            }}
-            title="Pan / Crosshair"
-            className={`p-1.5 rounded border transition ${
-              activeTool === 'cursor'
-                ? 'bg-indigo-600 text-white border-indigo-500'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            <Crosshair className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveTool('hline');
-              setPendingPoint(null);
-            }}
-            title="Horizontal Price Line (Click on chart)"
-            className={`p-1.5 rounded border transition ${
-              activeTool === 'hline'
-                ? 'bg-indigo-600 text-white border-indigo-500'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveTool('trendline');
-              setPendingPoint(null);
-            }}
-            title="Trendline (Click 2 points)"
-            className={`p-1.5 rounded border transition ${
-              activeTool === 'trendline'
-                ? 'bg-indigo-600 text-white border-indigo-500'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            <TrendingUp className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveTool('rect');
-              setPendingPoint(null);
-            }}
-            title="Rectangle / Base Area (Click 2 corners)"
-            className={`p-1.5 rounded border transition ${
-              activeTool === 'rect'
-                ? 'bg-indigo-600 text-white border-indigo-500'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            <Square className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            onClick={() => { setActiveTool('fib'); setPendingPoint(null); }}
-            title="Fibonacci retracement and extension (click two swing points)"
-            className={`rounded border p-1.5 transition ${activeTool === 'fib' ? 'border-indigo-500 bg-indigo-600 text-white' : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'}`}
-          >
-            <span className="px-0.5 text-[10px] font-bold">Fib</span>
-          </button>
-
-          {!auditMode && <button onClick={exportPineScript} title="Export current strategy lines to Pine Script (visual only)" className="rounded border border-slate-800 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-400 hover:text-white">Export Pine · Visual only</button>}
-
-          {drawings.length > 0 && (
-            <button
-              onClick={clearAllDrawings}
-              title="Clear all manual drawings"
-              className="p-1.5 rounded border bg-slate-900 border-slate-800 text-rose-400 hover:bg-rose-950/40 hover:border-rose-800 transition"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          )}
-
-        </div>
+        {!auditMode && <button onClick={exportPineScript} title="Export current strategy lines to Pine Script (visual only)" className="rounded border border-slate-800 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-400 hover:text-white">Export Pine · Visual only</button>}
       </div>}
+      <div className="border-b border-slate-800 px-3 sm:px-5 py-2">
+        {drawingIdentity ? <ChartDrawingWorkspace key={scopeKey(drawingIdentity.local)} scope={drawingIdentity.local}
+          cloudScope={drawingIdentity.cloud} symbol={symbol} chart={isChartReady?chartInstanceRef.current:null}
+          series={isChartReady?candleSeriesRef.current:null} legacyAnchor={legacyAnchor}/> :
+          <p className="text-xs text-slate-500">Drawings available when the chart has verified candles and source identity.</p>}
+      </div>
 
       {/* 3. Strategy Header Banner: VCP / Pullback Setup, Trigger, SL, Target & Trend Template */}
       {strategyData && (
@@ -1607,13 +1423,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
               className={`w-full ${fullHeight ? "absolute inset-0 h-full min-h-0" : planValid ? "h-full min-h-[330px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
             />
 
-        {/* SVG Drawing Overlay */}
-        <svg
-          onClick={handleOverlayClick}
-          className={`absolute inset-0 w-full h-full ${
-            activeTool === 'cursor' ? 'pointer-events-none' : 'pointer-events-auto cursor-crosshair'
-          }`}
-        >
+        {/* Strategy VCP display only. User objects are native pane primitives. */}
+        <svg className="absolute inset-0 h-full w-full pointer-events-none">
           {/* VCP Base Consolidation Area Highlight Box */}
           {prefs.showVcpBase && vcpBaseBox && (
             <g className="pointer-events-none">
@@ -1642,87 +1453,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             </g>
           )}
 
-          {/* Render User Manual Drawings */}
-          {renderedDrawings.map((d) => {
-            if (d.type === 'hline' && d.yCoord != null) {
-              return (
-                <g key={d.id} className="group cursor-pointer pointer-events-auto">
-                  <line
-                    x1="0"
-                    y1={d.yCoord}
-                    x2="100%"
-                    y2={d.yCoord}
-                    stroke={d.color}
-                    strokeWidth="1.5"
-                    strokeDasharray="4 4"
-                  />
-                  <text
-                    x="8"
-                    y={d.yCoord - 4}
-                    fill={d.color}
-                    fontSize="10"
-                    fontFamily="monospace"
-                    fontWeight="bold"
-                  >
-                    HL: {d.price?.toFixed(2)}
-                  </text>
-                </g>
-              );
-            }
-
-            if (d.type === 'trendline' && d.x1 != null && d.y1 != null && d.x2 != null && d.y2 != null) {
-              return (
-                <g key={d.id} className="cursor-pointer pointer-events-auto">
-                  <line
-                    x1={d.x1}
-                    y1={d.y1}
-                    x2={d.x2}
-                    y2={d.y2}
-                    stroke={d.color}
-                    strokeWidth="2"
-                  />
-                  <circle cx={d.x1} cy={d.y1} r="3" fill={d.color} />
-                  <circle cx={d.x2} cy={d.y2} r="3" fill={d.color} />
-                </g>
-              );
-            }
-
-            if (d.type === 'fib' && d.p1 && d.p2 && d.x1 != null && d.x2 != null) {
-              const levels = [0, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618];
-              const delta = d.p2.price - d.p1.price;
-              return <g key={d.id} className="pointer-events-auto">{levels.map((level) => {
-                const price = d.p1!.price + delta * level;
-                const y = candleSeriesRef.current?.priceToCoordinate(price);
-                if (y == null) return null;
-                return <g key={level}><line x1={Math.min(d.x1!, d.x2!)} y1={y} x2={Math.max(d.x1!, d.x2!)} y2={y} stroke={d.color} strokeWidth="1" strokeDasharray={level > 1 ? '2 4' : '4 3'} opacity="0.8"/><text x={Math.max(d.x1!, d.x2!) + 4} y={y - 2} fill={d.color} fontSize="9" fontFamily="monospace">{(level * 100).toFixed(1)}% · {price.toFixed(2)}</text></g>;
-              })}</g>;
-            }
-
-            if (d.type === 'rect' && d.x1 != null && d.y1 != null && d.x2 != null && d.y2 != null) {
-              const x = Math.min(d.x1, d.x2);
-              const y = Math.min(d.y1, d.y2);
-              const w = Math.abs(d.x2 - d.x1);
-              const h = Math.abs(d.y2 - d.y1);
-              return (
-                <g key={d.id} className="cursor-pointer pointer-events-auto">
-                  <rect
-                    x={x}
-                    y={y}
-                    width={w}
-                    height={h}
-                    fill={d.color}
-                    fillOpacity="0.12"
-                    stroke={d.color}
-                    strokeWidth="1.5"
-                    strokeDasharray="3 3"
-                    rx="2"
-                  />
-                </g>
-              );
-            }
-
-            return null;
-          })}
         </svg>
   </div>
 

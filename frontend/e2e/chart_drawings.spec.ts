@@ -1,0 +1,88 @@
+import {expect,test} from '@playwright/test';
+import {createDrawing,drawingReducer,emptyHistory,validateDrawings,validTime,scopeKey} from '../src/components/chartDrawingModel';
+import {drawingShape} from '../src/components/chartDrawingPrimitive';
+import {drawingScope} from '../src/components/chartDrawingScope';
+const source={source:'upstox',price_basis:'provider_reported_ohlc',status:'READY'};
+const point={time:'2026-12-24',price:100};
+test('drawing identities separate source/basis, exchange, timeframe and exact option contract',()=>{
+  const bse=drawingScope('SENSEX','IN','1D',source,false)!;
+  expect(bse.cloud?.instrument).toBe('IN:BSE:SENSEX');
+  expect(scopeKey(bse.local)).toBe(scopeKey(drawingScope('^BSESN','IN','1D',source,false)!.local));
+  expect(drawingScope('NSE:SENSEX','IN','1D',source,false)?.cloud).toBeNull();
+  expect(drawingScope('UNKNOWN','IN','1D',source,false)?.cloud).toBeNull();
+  expect(scopeKey(drawingScope('TCS.NS','IN','1D',source,false)!.local)).not.toBe(scopeKey(drawingScope('TCS.BO','IN','1D',source,false)!.local));
+  expect(scopeKey(bse.local)).not.toBe(scopeKey(drawingScope('SENSEX','IN','15m',source,false)!.local));
+  expect(scopeKey(bse.local)).not.toBe(scopeKey(drawingScope('SENSEX','IN','1D',{...source,source:'angelone'},false)!.local));
+  const option={source:'upstox_option',price_basis:'raw_option',status:'READY'};
+  expect(drawingScope('NIFTY 12345 CE','IN','15m',option,true)?.cloud).toBeNull();
+  expect(drawingScope('NIFTY 12345 CE','IN','15m',option,true,'NSE_FO|12345')?.cloud?.instrument).toBe('IN:NSE_FO|12345');
+  expect(drawingScope('SENSEX','IN','1D',null,false)).toBeNull();
+});
+test('model rejects invalid data, lock protects edits/deletes, undo and redo return exact anchors',()=>{
+  expect(validTime('2026-02-30')).toBe(false);expect(validTime(1e15)).toBe(false);
+  const d=createDrawing('hline',[point]);expect(validateDrawings([d])).not.toBeNull();
+  expect(validateDrawings([d,d])).toBeNull();expect(validateDrawings([{...d,anchors:[{...point,price:NaN}]}])).toBeNull();
+  let h=drawingReducer(emptyHistory(),{type:'add',drawing:d});
+  h=drawingReducer(h,{type:'update',drawing:{...d,locked:true}});
+  const locked=h.present[0];
+  expect(drawingReducer(h,{type:'delete',id:d.id})).toBe(h);
+  expect(drawingReducer(h,{type:'update',drawing:{...locked,anchors:[{...point,price:1}]}})).toBe(h);
+  h=drawingReducer(h,{type:'update',drawing:{...locked,hidden:true}});
+  expect(h.present[0].hidden).toBe(true);
+  h=drawingReducer(h,{type:'undo'});expect(h.present[0].hidden).toBe(false);
+  h=drawingReducer(h,{type:'redo'});expect(h.present[0].hidden).toBe(true);
+});
+test('native shape projections use current chart coordinates, ray extends in direction, hidden and missing anchors disappear',()=>{
+  const d=createDrawing('ray',[point,{time:'2026-12-28',price:120}]);
+  const m={x:(t:string|number)=>t===point.time?20:40,y:(p:number)=>200-p,width:100,height:200};
+  expect(drawingShape(d,m)?.lines[0]).toEqual({a:{x:20,y:100},b:{x:100,y:20}});
+  expect(drawingShape({...d,hidden:true},m)).toBeNull();
+  expect(drawingShape(d,{...m,x:()=>null})).toBeNull();
+  const fib=drawingShape({...d,type:'fib'},m)!;expect(fib.lines.length).toBe(9);expect(fib.labels?.[0].text).toBe('0.0% 100.00');
+});
+test('native drawing controls create/edit/lock/hide/undo/delete and persist locally; cloud is explicit only',async({page})=>{
+  await page.setViewportSize({width:1280,height:900});
+  await page.addInitScript(()=>sessionStorage.setItem('algo_trading_api_token','fixture-owner'));
+  await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
+  let cloudReads=0,cloudWrites=0;let cloud:any={schema_version:1,scope:{instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'},revision:0,drawings:[]};
+  const bars=Array.from({length:24},(_,i)=>({time:'2026-12-'+String(i+1).padStart(2,'0'),open:100+i,high:104+i,low:98+i,close:102+i,volume:1000}));
+  await page.route(url=>url.pathname.startsWith('/api/'),async r=>{
+    const url=new URL(r.request().url()),path=url.pathname;
+    if(path==='/api/market/chart-drawings'){
+      expect(r.request().headers().authorization).toBe('Bearer fixture-owner');
+      expect(url.searchParams.get('instrument')).toBe('IN:NSE:RELIANCE');
+      if(r.request().method()==='PUT'){cloudWrites++;const body=r.request().postDataJSON();cloud={...cloud,revision:cloud.revision+1,drawings:body.drawings};return r.fulfill({json:cloud});}
+      cloudReads++;return r.fulfill({json:cloud});
+    }
+    if(path.startsWith('/api/bars/'))return r.fulfill({json:{symbol:path.split('/').pop(),market:'IN',timeframe:'1d',provider:'upstox',feed_status:'DELAYED',market_open:false,bars,history:{...source,has_more:false}}});
+    if(path.endsWith('/plan'))return r.fulfill({status:503,json:{detail:'No saved plan'}});
+    if(path.endsWith('/quotes'))return r.fulfill({json:{}});
+    if(path.endsWith('/quote-stream')||path.endsWith('/chart-stream'))return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"status","status":"MARKET_CLOSED"}\n\n'});
+    return r.fulfill({json:[]});
+  });
+  await page.goto('/');await page.getByTestId('market-pulse-RELIANCE').click();const modal=page.getByRole('dialog');
+  await expect(modal.getByTestId('chart-ready')).toBeVisible();const tools=modal.getByTestId('chart-drawing-workspace');
+  await expect(tools.getByRole('combobox',{name:'Drawing tool'})).toBeEnabled();
+  const plot=modal.getByTestId('chart-ready').locator('canvas').filter({visible:true});
+  const clickPrice=async()=>{const boxes=await plot.evaluateAll(cs=>cs.map(c=>{const r=c.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};}));const b=boxes.sort((a,b)=>b.width*b.height-a.width*a.height)[0];await page.mouse.click(b.x+b.width*.7,b.y+b.height*.4);};
+  await tools.getByRole('combobox',{name:'Drawing tool'}).selectOption('hline');await clickPrice();
+  await expect(tools.getByRole('button',{name:'Objects (1)'})).toBeVisible();expect(cloudReads).toBe(0);expect(cloudWrites).toBe(0);
+  await tools.getByRole('button',{name:'Edit drawing'}).click();
+  await tools.getByLabel('Anchor 1 price').fill('115');await tools.getByRole('button',{name:'Save edit'}).click();
+  const key=scopeKey({instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'});
+  const stored=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'[]'),key);
+  expect((await stored())[0].anchors[0].price).toBe(115);
+  const savedAnchor=(await stored())[0].anchors[0];expect(bars.some(b=>b.time===savedAnchor.time)).toBeTruthy();
+  await tools.getByRole('button',{name:'Lock drawing',exact:true}).click();await expect(tools.getByRole('button',{name:'Delete drawing'})).toBeDisabled();
+  await tools.getByRole('button',{name:'Hide drawing'}).click();expect((await stored())[0].hidden).toBe(true);
+  await tools.getByRole('button',{name:'Undo',exact:true}).click();expect((await stored())[0].hidden).toBe(false);
+  await tools.getByRole('button',{name:'Save cloud'}).click();await expect(tools.getByRole('status')).toContainText('Cloud saved revision 1');
+  expect(cloudReads).toBe(1);expect(cloudWrites).toBe(1);
+  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();
+  await expect(page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Objects (1)'})).toBeVisible();
+  expect(cloudReads).toBe(1);expect(cloudWrites).toBe(1);
+  await page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Objects (1)'}).click();
+  await page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Horizontal level 1 · Locked'}).click();
+  await page.getByRole('button',{name:'Unlock drawing'}).click();await page.getByRole('button',{name:'Delete drawing'}).click();
+  expect(await stored()).toEqual([]);expect(cloudWrites).toBe(1);
+});

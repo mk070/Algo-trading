@@ -45,7 +45,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,lega
   useEffect(()=>()=>cloudAbort.current?.abort(),[]);
   const clickRef=useRef<(p:MouseEventParams<Time>)=>void>(()=>{});
   clickRef.current=p=>{
-    if(!chart||!series||!p.point||(p.paneIndex!==undefined&&p.paneIndex!==0))return;
+    if(cloudBusy||!chart||!series||!p.point||(p.paneIndex!==undefined&&p.paneIndex!==0))return;
     const size=chart.paneSize(0);if(p.point.x<0||p.point.y<0||p.point.x>size.width||p.point.y>size.height)return;
     if(tool==='cursor'&&moving===null){choose(hitDrawing(historyRef.current.present,chart,series,p.point));return;}
     const time=normalizeTime(p.time),price=series.coordinateToPrice(p.point.y);

@@ -42,7 +42,7 @@ export function validateDrawings(value:unknown):ChartDrawing[]|null {
 }
 export const scopeKey=(s:DrawingScope)=>'algo_chart_drawings_v1:'+JSON.stringify([s.instrument,s.basis,s.scope]);
 export function createDrawing(type:DrawingType,anchors:DrawingAnchor[],text?:string):ChartDrawing {
-  return {id:globalThis.crypto?.randomUUID?.()??'d_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2),type,anchors,style:{...DEFAULT_DRAWING_STYLE},text:type==='text'?(text?.trim()||'Note'):undefined,locked:false,hidden:false};
+  return {id:globalThis.crypto?.randomUUID?.()??'d_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2),type,anchors,style:{...DEFAULT_DRAWING_STYLE},text:type==='text'?(text?.trim()||'Note'):null,locked:false,hidden:false};
 }
 export type DrawingHistory={past:ChartDrawing[][];present:ChartDrawing[];future:ChartDrawing[][]};
 export const emptyHistory=(present:ChartDrawing[]=[]):DrawingHistory=>({past:[],present,future:[]});
@@ -62,6 +62,3 @@ export function drawingReducer(h:DrawingHistory,a:DrawingAction):DrawingHistory 
   if(!validateDrawings(next)||JSON.stringify(next)===JSON.stringify(h.present))return h;
   return {past:[...h.past.slice(-39),h.present],present:next,future:[]};
 }
-
-
-

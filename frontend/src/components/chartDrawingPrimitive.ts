@@ -23,7 +23,9 @@ export function drawingShape(d:ChartDrawing,m:Mapper):Shape|null{
     const dx=q.x-p.x,dy=q.y-p.y;
     if(dx===0&&dy===0)return {...base,lines:[{a:p,b:q}]};
     // Extend from first anchor through second to the edge in its actual direction.
-    const edge=dx===0?{x:p.x,y:dy>0?m.height:0}: {x:dx>0?m.width:0,y:p.y+dy*((dx>0?m.width:0)-p.x)/dx};
+    const edgeX=dx>0?m.width:0, edgeY=dy>0?m.height:0;
+    const t=dx===0?(edgeY-p.y)/dy:(edgeX-p.x)/dx;if(t<0)return null;
+    const edge=dx===0?{x:p.x,y:edgeY}: {x:edgeX,y:p.y+dy*t};
     return {...base,lines:[{a:p,b:edge}]};
   }
   const left=Math.min(x,x2),right=Math.max(x,x2),top=Math.min(y,y2),bottom=Math.max(y,y2);

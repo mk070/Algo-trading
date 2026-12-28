@@ -236,6 +236,8 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
   const info = tradeData ? tradeData.trade_info || {} : tradeContext;
   const hasBars = !!tradeData?.bars?.length;
   const actualSymbol = tradeData?.symbol || symbol;
+  const exactContract=tradeData?.trade_info?.contract;
+  const verifiedDrawingInstrument=fno&&typeof exactContract==='object'&&exactContract!==null&&'instrument_key' in exactContract&&typeof exactContract.instrument_key==='string'?exactContract.instrument_key:null;
   const heading = isTrade ? 'TRADE VIEW' : 'MARKET CHART';
   const fields = info ? [
     { label: 'Signal', value: signedDate(info.signal_date), tone: 'text-violet-300' },
@@ -292,7 +294,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
             : !hasBars ? <div role="status" className="text-slate-300 text-center p-8"><p>No verified candles for this recorded trade.</p><p className="text-xs text-slate-400 mt-2">{history?.note || tradeData.message || 'The recorded details remain available; no proxy chart or fabricated bars are shown.'}</p></div>
             : <CandleChart key={path} symbol={actualSymbol} market={market}
                 initialTimeframe={tradeData.timeframe || (fno ? '15m' : '1D')} bars={tradeData.bars}
-                auditMode recordedExchangeLabel={fno ? 'NSE' : undefined} history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
+                auditMode recordedExchangeLabel={fno ? 'NSE' : undefined} verifiedDrawingInstrument={verifiedDrawingInstrument} history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
                 fullHeight={isFullScreen} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
           ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen} liveEnabled={liveVisible}/>}
         </div>
