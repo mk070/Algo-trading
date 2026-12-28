@@ -84,7 +84,7 @@ function SetupCard({setup:s,name,onActivity,sessionDate}:{setup:Setup;name:strin
       <Field label="Planned paper qty" value={whole(plannedQty(s))}/><Field label="Est. stop risk" value={money(stopRisk(s))}/>
     </div>
     <p className="text-[11px] text-slate-400">Planned levels only. Stop-distance risk excludes fees and price gaps; not a fill or guaranteed loss limit.</p>
-    {s.status==='PENDING'&&<p className="text-xs text-indigo-200">Waiting for recorded next-session evaluation. No paper buy yet.</p>}
+    {s.status==='PENDING'&&<p className="text-xs text-indigo-200">Watch only. Next completed-session evaluation will record the outcome. No paper buy yet.</p>}
     {s.fill&&<div className="border-t border-slate-800 pt-2 text-xs space-y-1"><p className="font-semibold text-emerald-200">Recorded paper entry · {day(s.fill.entry_date)}</p><p className="text-slate-200 tabular-nums">{money(s.fill.entry_price)} · {whole(s.fill.qty)} units</p><p className="text-slate-400">Daily simulated fill; exact exchange execution time not recorded.</p></div>}
     {s.exit&&<div className="border-t border-slate-800 pt-2 text-xs space-y-1"><p className="font-semibold text-slate-100">Recorded paper exit · {day(s.exit.exit_date)}</p><p className="text-slate-200 tabular-nums">Exit {money(s.exit.exit_price)} · Net paper P&amp;L {money(s.exit.net_pnl)}</p>{s.exit.reason&&<p className="text-slate-400 break-words">{s.exit.reason}</p>}</div>}
     {s.outcome?.reason&&<p className="text-xs text-slate-300 break-words">{s.outcome.reason}</p>}
@@ -100,13 +100,14 @@ export function SwingPaperWatchlist({refreshKey,names,onActivity,onAvailable}:{r
   useEffect(()=>{
     const controller=new AbortController();
     setLoading(true);setError(false);setData(null);onAvailable(false);
-    void fetchJson<unknown>(API_BASE+'/lab/paper-watchlist',{signal:controller.signal}).then(value=>{
+    // Defer until the next task so React StrictMode's discarded mount cannot issue a duplicate DB read.
+    const timer=window.setTimeout(()=>{void fetchJson<unknown>(API_BASE+'/lab/paper-watchlist',{signal:controller.signal}).then(value=>{
       if(controller.signal.aborted)return;
       if(!isWatchlist(value)||!value.storage_available)throw new Error('Watchlist evidence unavailable');
       setData(value);onAvailable(true);
     }).catch(()=>{if(!controller.signal.aborted){setError(true);onAvailable(false);}})
-      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
-    return()=>controller.abort();
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});},0);
+    return()=>{window.clearTimeout(timer);controller.abort();};
   },[refreshKey,onAvailable]);
   const rows=data?.setups||[];
   const visible=rows.filter(s=>filter==='all'||statuses[s.status].group===filter);
