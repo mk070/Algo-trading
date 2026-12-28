@@ -1,3 +1,4 @@
+import { exchangeLabel } from '../utils/exchangeLabel';
 import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useEffect, useRef, useState } from 'react';
 import { LineChart, Newspaper, Search, Star } from 'lucide-react';
@@ -107,7 +108,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={`Search ${currentMarket === 'IN' ? 'NSE / Nifty' : 'US / S&P'} symbols or company names...`}
+            placeholder={`Search ${currentMarket === 'IN' ? 'India' : 'US'} symbols or company names...`}
             className="flex-1 bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none"
           />
           <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
@@ -159,7 +160,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm text-slate-100 font-mono">{res.symbol}</span>
                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
-                      {res.sector}
+                      {exchangeLabel(res.symbol, res.market)} · {res.sector}
                     </span>
                   </div>
                   <span className="text-xs text-slate-400 line-clamp-1">{res.name}</span>{currentMarket === "IN" && <VisibleStockQuote symbol={res.symbol} market={currentMarket} priority={0}/>}

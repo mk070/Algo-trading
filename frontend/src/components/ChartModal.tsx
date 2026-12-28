@@ -1,3 +1,4 @@
+import { exchangeLabel } from '../utils/exchangeLabel';
 import type { StrategyOverlay } from '../api/client';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
@@ -208,7 +209,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-bold text-white text-sm font-mono break-all">{actualSymbol}</h3>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300">{fno ? 'NSE F&O • recorded contract' : market === 'IN' ? 'NSE' : 'US'}</span>
+                <span data-testid="chart-modal-exchange" className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300">{fno ? 'NSE F&O • recorded contract' : exchangeLabel(actualSymbol, market)}</span>
                 {isTrade && <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-900/50 text-indigo-300">{heading}</span>}
               </div>
             </div>
@@ -242,7 +243,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
             : !hasBars ? <div role="status" className="text-slate-300 text-center p-8"><p>No verified candles for this recorded trade.</p><p className="text-xs text-slate-400 mt-2">{history?.note || tradeData.message || 'The recorded details remain available; no proxy chart or fabricated bars are shown.'}</p></div>
             : <CandleChart key={path} symbol={actualSymbol} market={market}
                 initialTimeframe={tradeData.timeframe || (fno ? '15m' : '1D')} bars={tradeData.bars}
-                auditMode history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
+                auditMode recordedExchangeLabel={fno ? 'NSE' : undefined} history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
                 fullHeight={isFullScreen} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
           ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen} liveEnabled={liveVisible}/>}
         </div>

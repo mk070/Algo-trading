@@ -1,4 +1,5 @@
 import { expect,test } from '@playwright/test';
+import { exchangeLabel } from '../src/utils/exchangeLabel';
 import { parseChartStreamEvent } from '../src/api/chartStreamProtocol';
 import { verifiedChartQuote,verifiedStreamCandles,mergeStreamCandles } from '../src/components/liveCandleSamples';
 const ms=(s:string)=>Date.parse(s);
@@ -7,6 +8,12 @@ const stamp='2026-12-28T04:35:02Z';
 const rawQuote=(symbol:string,price:number,t=stamp,ohlc:unknown[]=[])=>({type:'quote',symbol,market:'IN',provider:'upstox',price,exchange_ts:t,received_ts:t,provider_ts:t,freshness:'FRESH',realtime:true,market_session_open:true,ohlc});
 const bar=(time:string|number,open=100,high=103,low=98,close=101,volume=1000)=>({time,open,high,low,close,volume});
 
+test('exchange labels follow explicit exchange, canonical index, and verified stock identities without changing routing',()=>{
+  for (const symbol of ['SENSEX','^BSESN','BSESN','BSE:SENSEX','BSE:TATAMOTORS','TATAMOTORS.BO']) expect(exchangeLabel(symbol,'IN')).toBe('BSE');
+  for (const symbol of ['TCS','RELIANCE','HDFCBANK','NSE:TATAMOTORS','TATAMOTORS.NS','NIFTY50','BANKNIFTY']) expect(exchangeLabel(symbol,'IN')).toBe('NSE');
+  for (const symbol of ['UNVERIFIED','NSE:SENSEX','BSE:NIFTY','BSE:TCS.NS']) expect(exchangeLabel(symbol,'IN')).toBe('India');
+  expect(exchangeLabel('UNKNOWN','US')).toBe('US');
+});
 test('normalized stream rejects wrong identity and provider OHLC, validates exact completed 1m and active daily',()=>{
   const prev=ms('2026-12-28T04:34:00Z')/1000;
   const raw=rawQuote('^BSESN',110,stamp,[{...bar(prev,100,106,97,104,1300),interval:'I1',completed:true},{...bar(prev+60),interval:'I1',completed:true},{...bar(prev+5),interval:'I1',completed:true},{...bar(1e15),interval:'I1',completed:true}]);
@@ -69,6 +76,7 @@ test('selected native chart uses one owner-authenticated broker stream, suppress
     const t=await page.evaluate(()=>new Date(Date.now()-500).toISOString());await emit(rawQuote(symbol,value,t,ohlc));
   };
   await page.goto('/');await page.getByTestId('market-pulse-SENSEX').click();const modal=page.getByRole('dialog');await expect(modal.getByTestId('chart-ready')).toBeVisible();
+  await expect(modal.getByTestId('chart-modal-exchange')).toHaveText('BSE');await expect(modal.getByTestId('chart-header-exchange')).toHaveText('BSE');
   await expect.poll(async()=>(await opened()).length).toBe(1);expect((await opened())[0]).toMatchObject({symbol:'SENSEX',authorization:'Bearer offline-owner-token',url:'/api/market/chart-stream?symbol=SENSEX&market=IN'});
   await modal.getByRole('button',{name:'1m',exact:true}).click();await expect(modal.getByTestId('chart-active-candle')).toHaveAttribute('data-candle-time',String(ms('2026-12-28T04:34:00Z')/1000));expect((await opened()).length).toBe(1);
   await price('^BSESN',105);await expect(modal.getByTestId('chart-live-price')).toHaveText('105.00');await expect(modal.getByTestId('chart-active-candle')).toContainText('C: 105.00');await expect(modal.getByTestId('chart-live-sampling')).toContainText('authenticated broker stream');
@@ -102,6 +110,7 @@ test('selected native chart uses one owner-authenticated broker stream, suppress
   await modal.getByRole('button',{name:'Close (Esc)'}).click();await expect.poll(stopped).toBeGreaterThanOrEqual(3);
   for(const symbol of ['RELIANCE','TCS','HDFCBANK']){
     await page.getByTestId(`market-pulse-${symbol}`).click();await expect(modal.getByTestId('chart-ready')).toBeVisible();
+    await expect(modal.getByTestId('chart-modal-exchange')).toHaveText('NSE');await expect(modal.getByTestId('chart-header-exchange')).toHaveText('NSE');
     await expect.poll(async()=>(await opened()).at(-1)?.symbol).toBe(symbol);
     await price(symbol,120);await expect(modal.getByTestId('chart-live-price')).toHaveText('120.00');
     await expect(modal.getByTestId('chart-active-candle')).toContainText('C: 120.00');

@@ -1,3 +1,4 @@
+import { exchangeLabel } from '../utils/exchangeLabel';
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import {
   createChart,
@@ -46,6 +47,8 @@ import type { ChartStreamEvent, ChartStreamStatus } from '../api/chartStream';
 export interface CandleChartProps {
   symbol: string;
   market?: 'IN' | 'US';
+  /** Recorded contract exchange, for display only. */
+  recordedExchangeLabel?: string;
   initialTimeframe?: string;
   bars?: CandleBar[];
   trigger?: number;
@@ -125,6 +128,7 @@ interface RenderedDrawing extends ChartDrawing {
 export const CandleChart: React.FC<CandleChartProps> = ({
   symbol,
   market = 'IN',
+  recordedExchangeLabel,
   initialTimeframe = '1D',
   bars: initialBars,
   trigger: propTrigger,
@@ -1049,8 +1053,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-slate-800">
             <span className="font-extrabold text-white text-base tracking-tight">{symbol}</span>
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
-              {market === 'IN' ? 'NSE' : 'NASDAQ'}
+            <span data-testid="chart-header-exchange" className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
+              {recordedExchangeLabel ?? exchangeLabel(symbol, market)}
             </span>
           </div>
 
