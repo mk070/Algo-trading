@@ -2,7 +2,7 @@ import { formatExchangeTick,formatExchangeTime } from "./chartTime";
 import { exchangeLabel } from '../utils/exchangeLabel';
 import { ChartDrawingWorkspace } from './ChartDrawingWorkspace';
 import { drawingScope } from './chartDrawingScope';
-import { normalizeTime, scopeKey } from './chartDrawingModel';
+import { scopeKey } from './chartDrawingModel';
 import React, { useEffect, useRef, useState, useMemo, useCallback, useId } from 'react';
 import {
   createChart,
@@ -943,9 +943,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   };
 
   const drawingIdentity=!loading&&!error&&chartBars.length?drawingScope(symbol,market,timeframe,history,auditMode,verifiedDrawingInstrument):null;
-  const lastRealBar=chartBars[chartBars.length-1];
-  const lastRealTime=normalizeTime(lastRealBar?.time as Time | undefined);
-  const legacyAnchor=lastRealBar&&lastRealTime!==null&&marketPrice(lastRealBar.close)?{time:lastRealTime,price:lastRealBar.close}:null;
 
   return (
     <div className={`chart-viewport-root bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden font-sans w-full ${fullHeight ? 'chart-viewport-immersive' : ''}`}>
@@ -1035,6 +1032,12 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button type="button" aria-label="Fit chart to loaded candles" title="Fit chart to loaded candles (reset zoom)" onClick={()=>selectRange(null)} disabled={!chartBars.length} className="chart-fit-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 disabled:opacity-40"><ScanLine className="w-3.5 h-3.5"/>Fit</button>
           {fullHeight && <button type="button" aria-expanded={showFullscreenTools} aria-controls={secondaryToolsId} onClick={()=>setShowFullscreenTools(v=>!v)} className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Tools &amp; data {showFullscreenTools ? '−' : '+'}</button>}
         </div>
+      </div>
+      <div className="border-b border-slate-800 px-2 sm:px-5 py-1.5">
+        {drawingIdentity ? <ChartDrawingWorkspace key={scopeKey(drawingIdentity.local)} scope={drawingIdentity.local}
+          cloudScope={drawingIdentity.cloud} chart={drawingBinding?.chart??null}
+          series={drawingBinding?.series??null}/> :
+          <p className="text-xs text-slate-500">Drawings available when the chart has verified candles and source identity.</p>}
       </div>
       {fullHeight && feedStatus!=='LIVE' && !auditMode && <div className="chart-compact-warning text-[10px] text-amber-300 px-2 py-0.5">{marketOpen===false ? "Market closed — last available candles." : "Historical / delayed quotes — verify on your broker."}</div>}
       <div id={secondaryToolsId} data-expanded={showFullscreenTools} className="chart-secondary-tools">
@@ -1247,12 +1250,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
 
         {!auditMode && <button onClick={exportPineScript} title="Export current strategy lines to Pine Script (visual only)" className="rounded border border-slate-800 bg-slate-900 px-2 py-1.5 text-[10px] text-slate-400 hover:text-white">Export Pine · Visual only</button>}
       </div>}
-      <div className="border-b border-slate-800 px-3 sm:px-5 py-2">
-        {drawingIdentity ? <ChartDrawingWorkspace key={scopeKey(drawingIdentity.local)} scope={drawingIdentity.local}
-          cloudScope={drawingIdentity.cloud} symbol={symbol} chart={drawingBinding?.chart??null}
-          series={drawingBinding?.series??null} legacyAnchor={legacyAnchor}/> :
-          <p className="text-xs text-slate-500">Drawings available when the chart has verified candles and source identity.</p>}
-      </div>
+
 
       {/* 3. Strategy Header Banner: VCP / Pullback Setup, Trigger, SL, Target & Trend Template */}
       {strategyData && (

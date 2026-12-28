@@ -1,225 +1,341 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { IChartApi, ISeriesApi, MouseEventParams, Time } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
+import { Cloud, MousePointer2, Redo2, Trash2, Undo2 } from 'lucide-react';
 import { API_BASE, apiFetch } from '../api/client';
-import { anchorCount, createDrawing, DRAWING_LABEL, DRAWING_TYPES, drawingReducer, emptyHistory, MAX_DRAWINGS, MAX_DOCUMENT_BYTES, MAX_TEXT, normalizeTime, parseDrawingExport, sameDrawings, validateScopedDrawings, positionTool, positionAnchorName, validVisualPosition, visualPositionRatio, validAnchor, validateDrawings, type ChartDrawing, type DrawingAction, type DrawingAnchor, type DrawingScope, type DrawingTool } from './chartDrawingModel';
-import { drawingPrimitive, hitDrawing } from './chartDrawingPrimitive';
-import { loadLocalDrawings, readLegacyDrawings, saveLocalDrawings } from './chartDrawingScope';
+import { anchorCount, createDrawing, DRAWING_LABEL, drawingReducer, emptyHistory, MAX_DRAWINGS, normalizeTime, sameDrawings, validateScopedDrawings, positionTool, validVisualPosition, visualPositionRatio, validAnchor, type ChartDrawing, type DrawingAction, type DrawingAnchor, type DrawingScope, type DrawingTool, type DrawingType } from './chartDrawingModel';
+import { drawingPrimitive, hitDrawingPart } from './chartDrawingPrimitive';
+import { loadLocalDrawings, saveLocalDrawings } from './chartDrawingScope';
 
-const button='rounded border border-slate-700 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed';
-const input='min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200';
+const TOOLS=['hline','vline','trendline','rect','long_position','short_position','fib'] as const;
+const toolName:Record<typeof TOOLS[number],string>={
+  hline:'Horizontal line',vline:'Vertical line',trendline:'Trend line',rect:'Rectangle',
+  long_position:'Long position',short_position:'Short position',fib:'Fibonacci',
+};
+const iconButton='inline-flex shrink-0 items-center justify-center rounded-md w-8 h-9 sm:w-9 text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:opacity-35 disabled:cursor-not-allowed';
+type Point={x:number;y:number};
+type Gesture={id:number;start:Point;anchor:DrawingAnchor|null;tool:DrawingTool;original:ChartDrawing|null;handle:number|null;moved:boolean;candidate:ChartDrawing|null};
 type CloudDocument={schema_version:1;scope:DrawingScope;revision:number;drawings:ChartDrawing[]};
-const sameDoc=sameDrawings;
 const cloudUrl=(s:DrawingScope)=>API_BASE+'/market/chart-drawings?'+new URLSearchParams({instrument:s.instrument,basis:s.basis,scope:s.scope});
 function validCloud(d:unknown,scope:DrawingScope):d is CloudDocument {
   if(!d||typeof d!=='object')return false;
   const v=d as CloudDocument;return v.schema_version===1&&Number.isSafeInteger(v.revision)&&v.revision>=0&&v.scope?.instrument===scope.instrument&&v.scope.basis===scope.basis&&v.scope.scope===scope.scope&&validateScopedDrawings(v.drawings,scope)!==null;
 }
-export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,legacyAnchor}:{
-  scope:DrawingScope;cloudScope:DrawingScope|null;symbol:string;chart:IChartApi|null;series:ISeriesApi<'Candlestick'>|null;legacyAnchor:DrawingAnchor|null;
+function ToolIcon({tool}:{tool:typeof TOOLS[number]}){
+  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {tool==='hline'&&<><path d="M3 12h18"/><circle cx="12" cy="12" r="2" fill="#0f172a"/></>}
+    {tool==='vline'&&<><path d="M12 3v18"/><circle cx="12" cy="12" r="2" fill="#0f172a"/></>}
+    {tool==='trendline'&&<><path d="m5 19 14-14"/><circle cx="5" cy="19" r="2" fill="#0f172a"/><circle cx="19" cy="5" r="2" fill="#0f172a"/></>}
+    {tool==='rect'&&<><rect x="4" y="5" width="16" height="14" rx="1"/><circle cx="4" cy="5" r="1.8" fill="#0f172a"/><circle cx="20" cy="19" r="1.8" fill="#0f172a"/></>}
+    {tool==='fib'&&<><path d="M4 4h16M4 9h16M4 13h16M4 20h16"/><path d="m4 20 16-16" strokeDasharray="2 3" opacity=".7"/></>}
+    {positionTool(tool)&&<><path d="M4 12h16"/><rect x="4" y="4" width="16" height="8" fill={tool==='long_position'?'#10b981':'#f43f5e'} fillOpacity=".25" stroke={tool==='long_position'?'#34d399':'#fb7185'}/><rect x="4" y="12" width="16" height="8" fill={tool==='long_position'?'#f43f5e':'#10b981'} fillOpacity=".25" stroke={tool==='long_position'?'#fb7185':'#34d399'}/><path d={tool==='long_position'?'m10 10 2-3 2 3':'m10 14 2 3 2-3'}/></>}
+  </svg>;
+}
+const roundPrice=(p:number)=>Math.round(p*10000)/10000;
+const distance=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
+function anchorAt(chart:IChartApi,series:ISeriesApi<'Candlestick'>,point:Point,scope:DrawingScope):DrawingAnchor|null {
+  const logical=chart.timeScale().coordinateToLogical(point.x);
+  if(logical===null)return null;
+  const row=series.dataByIndex(Math.round(logical));
+  const time=normalizeTime(row?.time),price=series.coordinateToPrice(point.y);
+  if(!row||!('open' in row)||time===null||((typeof time==='string')!==(scope.scope==='1D'||scope.scope==='1W'))||price===null)return null;
+  const anchor={time,price:roundPrice(price)};
+  return validAnchor(anchor)?anchor:null;
+}
+function previewDrawing(type:DrawingType,anchors:DrawingAnchor[]):ChartDrawing|null {
+  if(anchors.length!==anchorCount(type)||!anchors.every(validAnchor)||!validVisualPosition(type,anchors))return null;
+  if(anchors.length===2){
+    const [a,b]=anchors;
+    if(a.time===b.time&&a.price===b.price)return null;
+    if((type==='rect'||type==='fib')&&(a.time===b.time||a.price===b.price))return null;
+  }
+  // A transient preview never acquires a persistent id or touches local storage.
+  return {id:'preview-drawing',type,anchors,style:{color:'#38bdf8',width:2,dash:'solid'},text:null,locked:false,hidden:false};
+}
+/** Actual entry point is chosen by the user; the initial visual risk/reward uses
+ * the visible price scale, and may be resized freely by its three handles. */
+function initialPosition(type:DrawingType,entry:DrawingAnchor,start:Point,end:Point,chart:IChartApi,series:ISeriesApi<'Candlestick'>,scope:DrawingScope):ChartDrawing|null {
+  const {width,height}=chart.paneSize(0), sign=type==='long_position'?1:-1;
+  const endIsDrag=distance(start,end)>5;
+  // Select a later real candle, never invent a time beyond the loaded series.
+  const originalX=chart.timeScale().timeToCoordinate(entry.time as Time)??start.x;
+  const targetX=endIsDrag&&end.x>originalX+4?end.x:Math.min(width-2,originalX+Math.max(36,width*.15));
+  const targetAnchor=anchorAt(chart,series,{x:targetX,y:start.y},scope);
+  const startIndex=chart.timeScale().coordinateToLogical(originalX);
+  const nextRow=startIndex===null?null:series.dataByIndex(Math.round(startIndex)+1);
+  const nextTime=normalizeTime(nextRow?.time);
+  const targetTime=targetAnchor&&targetAnchor.time>entry.time?targetAnchor.time:nextTime;
+  if(targetTime===null||typeof targetTime!==typeof entry.time||targetTime<=entry.time)return null;
+  const rangePrice=series.coordinateToPrice(Math.max(0,start.y-height*.18));
+  const draggedPrice=series.coordinateToPrice(end.y);
+  const defaultRisk=Math.max(entry.price*.0005,(rangePrice===null?entry.price*.01:Math.abs(rangePrice-entry.price))*.5);
+  const targetDelta=endIsDrag&&draggedPrice!==null&&(draggedPrice-entry.price)*sign>0?Math.abs(draggedPrice-entry.price):defaultRisk*2;
+  const riskDelta=endIsDrag&&draggedPrice!==null&&(draggedPrice-entry.price)*sign<0?Math.abs(draggedPrice-entry.price):targetDelta*.5;
+  const stop={time:entry.time,price:roundPrice(entry.price-sign*riskDelta)},target={time:targetTime,price:roundPrice(entry.price+sign*targetDelta)};
+  // When dragging toward the risk side, the target is two risk units on the reward side.
+  if(endIsDrag&&draggedPrice!==null&&(draggedPrice-entry.price)*sign<0)target.price=roundPrice(entry.price+sign*riskDelta*2);
+  return previewDrawing(type,[entry,stop,target]);
+}
+function moveDrawing(d:ChartDrawing,idx:number|null,start:Point,end:Point,chart:IChartApi,series:ISeriesApi<'Candlestick'>,scope:DrawingScope):ChartDrawing|null {
+  if(d.locked)return null;
+  const current=anchorAt(chart,series,end,scope),price=series.coordinateToPrice(end.y);
+  let anchors=d.anchors.map(a=>({...a}));
+  if(idx!==null){
+    // A rectangle has four visual corners; opposite axes belong to opposite anchors.
+    if(d.type==='rect'&&idx>=2){if(!current)return null;const ti=idx===2?0:1,pi=1-ti;anchors[ti].time=current.time;anchors[pi].price=current.price;}
+    else if(!anchors[idx])return null;
+    else if(d.type==='hline'){if(price===null)return null;anchors[idx].price=roundPrice(price);}
+    else if(d.type==='vline'){if(!current)return null;anchors[idx].time=current.time;}
+    else if(positionTool(d.type)&&idx===1){if(price===null)return null;anchors[idx].price=roundPrice(price);}
+    else {if(!current)return null;anchors[idx]=current;}
+  }else{
+    const dx=end.x-start.x,dy=end.y-start.y;
+    // Map every original anchor through the same current chart transform;
+    // no pixel geometry is persisted. Pan, zoom and resize cannot change time/price.
+    for(let i=0;i<anchors.length;i++){
+      const original=d.anchors[i],x=chart.timeScale().timeToCoordinate(original.time as Time),y=series.priceToCoordinate(original.price);
+      if(d.type==='hline'){
+        if(y===null)return null;const v=series.coordinateToPrice(y+dy);if(v===null)return null;anchors[i].price=roundPrice(v);continue;
+      }
+      if(d.type==='vline'){
+        if(x===null)return null;const a=anchorAt(chart,series,{x:x+dx,y:y??end.y},scope);if(!a)return null;anchors[i].time=a.time;continue;
+      }
+      if(x===null||y===null)return null;
+      const a=anchorAt(chart,series,{x:x+dx,y:y+dy},scope);if(!a)return null;
+      anchors[i]=a;
+    }
+  }
+  if(!anchors.every(validAnchor)||!validVisualPosition(d.type,anchors))return null;
+  return {...d,anchors};
+}
+
+export function ChartDrawingWorkspace({scope,cloudScope,chart,series}:{
+  scope:DrawingScope;cloudScope:DrawingScope|null;chart:IChartApi|null;series:ISeriesApi<'Candlestick'>|null;
 }){
-  // Parent keys this component by scopeKey: a switch cannot save old drawings under new identity.
+  // Parent keys this component by scopeKey; a change never saves old marks under
+  // a different instrument/timeframe/source. Legacy types still validate/load.
   const [history,setHistory]=useState(()=>emptyHistory(loadLocalDrawings(scope)));
-  const historyRef=useRef(history);const [tool,setTool]=useState<DrawingTool>('cursor');
-  const [pending,setPending]=useState<DrawingAnchor[]>([]);
-  const [selected,setSelected]=useState<string|null>(null);
-  const [moving,setMoving]=useState<number|null>(null);
-  const [notice,setNotice]=useState('Saved on this device only.');
-  const [showObjects,setShowObjects]=useState(false);
-  const [showEditor,setShowEditor]=useState(false);
-  const [draft,setDraft]=useState<ChartDrawing|null>(null);
+  const historyRef=useRef(history);
+  const [tool,setToolState]=useState<DrawingTool>('cursor'),toolRef=useRef<DrawingTool>('cursor');
+  const [selected,setSelectedState]=useState<string|null>(null),selectedRef=useRef<string|null>(null);
+  const pending=useRef<DrawingAnchor[]>([]);
+  const ghost=useRef<ChartDrawing|null>(null),gesture=useRef<Gesture|null>(null);
+  const [notice,setNotice]=useState('Drawings saved on this device.');
+  const [cloudOpen,setCloudOpen]=useState(false),[cloudBusy,setCloudBusy]=useState(false),cloudBusyRef=useRef(false);
   const [cloudRevision,setCloudRevision]=useState<number|null>(null);
-  const [cloudBusy,setCloudBusy]=useState(false);
-  const cloudAbort=useRef<AbortController|null>(null);
-  const [legacyOffer,setLegacyOffer]=useState(false);
-  const importFileRef=useRef<HTMLInputElement>(null);
-  const mountedRef=useRef(true);
+  const cloudAbort=useRef<AbortController|null>(null),toolbar=useRef<HTMLElement|null>(null);
   const primitiveRef=useRef<ReturnType<typeof drawingPrimitive>|null>(null);
+  const configureInteraction=useRef<((lock:boolean)=>void)|null>(null);
+  const releaseGesture=useRef<(()=>void)|null>(null);
   const selectedDrawing=history.present.find(d=>d.id===selected)??null;
+  const redraw=()=>primitiveRef.current?.setState(historyRef.current.present,selectedRef.current,pending.current,ghost.current);
+  const choose=(id:string|null)=>{selectedRef.current=id;setSelectedState(id);redraw();};
   const apply=(action:DrawingAction)=>{
     const next=drawingReducer(historyRef.current,action);
     if(next===historyRef.current||!validateScopedDrawings(next.present,scope))return false;
-    historyRef.current=next;setHistory(next);
-    setNotice(saveLocalDrawings(scope,next.present)?'Saved on this device. Cloud unchanged.':'Device storage unavailable. Keep this chart open or use optional Cloud save.');
+    historyRef.current=next;setHistory(next);redraw();
+    setNotice(saveLocalDrawings(scope,next.present)?'Saved on this device.':'Device storage unavailable. Cloud sync is optional.');
     return true;
   };
-  const resetTool=()=>{setTool('cursor');setPending([]);setMoving(null);};
-  const choose=(id:string|null)=>{setSelected(id);setShowEditor(false);setDraft(null);};
-  useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;cloudAbort.current?.abort();};},[]);
-  const placingRef=useRef(false);placingRef.current=tool!=='cursor'||moving!==null;
-  const clickRef=useRef<(p:{x:number;y:number},time:Time|undefined,hasCandle:boolean)=>void>(()=>{});
-  clickRef.current=(point,rawTime,hasCandle)=>{
-    if(cloudBusy||!chart||!series)return;
-    const size=chart.paneSize(0);if(point.x<0||point.y<0||point.x>size.width||point.y>size.height)return;
-    if(tool==='cursor'&&moving===null){choose(hitDrawing(historyRef.current.present,chart,series,point));return;}
-    const time=normalizeTime(rawTime),price=series.coordinateToPrice(point.y);
-    if(time===null||((typeof time==='string')!==(scope.scope==='1D'||scope.scope==='1W'))||price==null||!hasCandle){setNotice('Choose a real candle within the plot.');return;}
-    const anchor={time,price:Math.round(price*10000)/10000};if(!validAnchor(anchor))return;
-    if(moving!==null&&selectedDrawing&&!selectedDrawing.locked){const anchors=selectedDrawing.anchors.map((a,i)=>i===moving?anchor:a);
-      if(!validVisualPosition(selectedDrawing.type,anchors)){setNotice('Invalid visual position: target time must follow entry and stop/target prices must be on correct sides.');return;}apply({type:'update',drawing:{...selectedDrawing,anchors}});resetTool();return;}
-    if(tool==='cursor')return;
-    const anchors=[...pending,anchor];
-    if(positionTool(tool)&&anchors.length===2&&(tool==='long_position'?anchor.price>=anchors[0].price:anchor.price<=anchors[0].price)){
-      setNotice('Stop price must be '+(tool==='long_position'?'below':'above')+' entry. Choose again.');return;
-    }
-    if(anchors.length<anchorCount(tool)){
-      setPending(anchors);setNotice(positionTool(tool)?'Select '+positionAnchorName(anchors.length).toLowerCase()+' candle and price.':'First anchor marked. Select the second candle and price.');return;
-    }
-    if(!validVisualPosition(tool,anchors)){setNotice('Invalid target: choose a candle after entry and a target on the correct price side.');return;}
-    if(historyRef.current.present.length>=MAX_DRAWINGS){setNotice('100 drawing limit reached. Delete a drawing before adding another.');resetTool();return;}
-    const drawing=createDrawing(tool,anchors);
-    if(apply({type:'add',drawing})){setSelected(drawing.id);if(tool==='text'){setDraft(drawing);setShowEditor(true);}else setShowEditor(false);}
-    else setNotice('Drawing cannot be saved: invalid or document size limit.');
-    resetTool();
+  const clearGesture=()=>{releaseGesture.current?.();gesture.current=null;ghost.current=null;pending.current=[];redraw();};
+  const setTool=(next:DrawingTool)=>{clearGesture();toolRef.current=next;setToolState(next);configureInteraction.current?.(next!=='cursor');};
+  const arm=(next:DrawingTool)=>{choose(null);setTool(next);setNotice(next==='cursor'?'Cursor: pan chart freely, select a drawing to drag or resize.':(anchorCount(next)===1?'Click or drag on the chart to place.':positionTool(next)?'Click entry or drag right to set initial risk/reward.':'Drag from start to end, or click two anchors.'));};
+  const resetTool=()=>setTool('cursor');
+  const undo=()=>{resetTool();choose(null);apply({type:'undo'});};
+  const redo=()=>{resetTool();choose(null);apply({type:'redo'});};
+  const deleteSelected=()=>{const id=selectedRef.current;if(!id)return;const drawing=historyRef.current.present.find(d=>d.id===id);if(drawing?.locked){setNotice('This saved drawing is locked.');return;}resetTool();if(apply({type:'delete',id}))choose(null);};
+  const commitNew=(d:ChartDrawing)=>{
+    if(historyRef.current.present.length>=MAX_DRAWINGS){setNotice('100 drawing limit reached. Delete a drawing first.');return;}
+    const drawing=createDrawing(d.type,d.anchors,d.text??undefined);
+    if(apply({type:'add',drawing})){resetTool();choose(drawing.id);}
+    else setNotice('Drawing could not be saved. Check the chart and document size.');
   };
+  const actionRef=useRef({apply,choose,resetTool,commitNew,undo,redo,deleteSelected});
+  actionRef.current={apply,choose,resetTool,commitNew,undo,redo,deleteSelected};
+  useEffect(()=>()=>cloudAbort.current?.abort(),[]);
   useEffect(()=>{
     if(!chart||!series)return;
-    // A concurrent history/timeframe update can retire this binding before
-    // the child passive effect runs. Validate the live pane before attaching;
-    // the parent publishes a new binding once the replacement chart is ready.
     let pane:HTMLElement|null;
     try{pane=series.getPane().getHTMLElement();}catch{return;}
     if(!pane||!pane.isConnected)return;
+    const bounds=()=>{const rect=pane!.getBoundingClientRect(),left=chart.priceScale('left',0).width(),size=chart.paneSize(0);return{rect,left,size};};
+    const toPoint=(e:PointerEvent,clamp=false):Point|null=>{
+      const {rect,left,size}=bounds();let x=e.clientX-rect.left-left,y=e.clientY-rect.top;
+      if(clamp){x=Math.max(0,Math.min(size.width-1,x));y=Math.max(0,Math.min(size.height-1,y));}
+      return x>=0&&y>=0&&x<size.width&&y<size.height?{x,y}:null;
+    };
+    const oldScroll=structuredClone(chart.options().handleScroll),oldScale=structuredClone(chart.options().handleScale),oldTouch=pane.style.touchAction,oldCursor=pane.style.cursor,oldOutline=pane.style.outline,oldIndex=pane.getAttribute('tabindex');let interactionLocked=false;
+    // Lightweight Charts pane element may be a table row: touch-action does
+    // not apply to table rows. Set it on the actual plot canvas/host as well.
+    const plotCanvases=[...pane.querySelectorAll('canvas')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight);
+    const largest=plotCanvases[0], touchNodes=largest?Array.from(new Set([largest,largest.parentElement,...plotCanvases.filter(c=>c.clientWidth===largest.clientWidth&&c.clientHeight===largest.clientHeight)])).filter((el):el is HTMLElement=>el instanceof HTMLElement):[];
+    const touchStyles=touchNodes.map(el=>({el,previous:el.style.touchAction}));
+    for(const {el} of touchStyles)el.style.touchAction='none';
+    pane.tabIndex=0;
+    pane.style.outline='none';
+    const lock=(on:boolean)=>{
+      if(interactionLocked!==on){interactionLocked=on;try{chart.applyOptions({handleScroll:on?false:structuredClone(oldScroll),handleScale:on?false:structuredClone(oldScale)});}catch{}}
+      pane!.style.cursor=on?'crosshair':oldCursor;
+      // Native chart consumes touch pan in cursor mode; disabling browser
+      // page-level touch gestures over the plot allows direct handle drags.
+      pane!.style.touchAction='none';
+    };
+    configureInteraction.current=lock;
+    lock(toolRef.current!=='cursor');
     const p=drawingPrimitive(chart,series);series.attachPrimitive(p.primitive);primitiveRef.current=p;
-    // Native chart subscribeClick suppresses the second click in its double-
-    // click window, even when anchors are far apart. For placement only, use
-    // passive pointer-up on the public pane element; never prevent chart pan,
-    // zoom, pinch or crosshair behavior. Cursor selection remains native.
-    let pointer:{id:number;x:number;y:number;moved:boolean}|null=null,lastHandled=-Infinity;
+    const update=()=>p.setState(historyRef.current.present,selectedRef.current,pending.current,ghost.current);
+    const consume=(e:PointerEvent)=>{if(e.cancelable)e.preventDefault();e.stopImmediatePropagation();};
+    const finishCapture=()=>{
+      const g=gesture.current;
+      if(g){try{if(pane!.hasPointerCapture(g.id))pane!.releasePointerCapture(g.id);}catch{}}
+      gesture.current=null;lock(toolRef.current!=='cursor');
+    };
+    releaseGesture.current=finishCapture;
+    const candidate=(g:Gesture,point:Point)=>{
+      if(g.original)return moveDrawing(g.original,g.handle,g.start,point,chart,series,scope);
+      if(g.tool==='cursor')return null;
+      const a=anchorAt(chart,series,point,scope);
+      if(anchorCount(g.tool)===1)return a?previewDrawing(g.tool,[a]):null;
+      if(positionTool(g.tool))return g.anchor?initialPosition(g.tool,g.anchor,g.start,point,chart,series,scope):null;
+      const first=pending.current[0]??g.anchor;
+      return first&&a?previewDrawing(g.tool,[first,a]):null;
+    };
     const down=(e:PointerEvent)=>{
-      if(!placingRef.current){pointer=null;return;}
-      if(pointer||!e.isPrimary||e.button!==0){if(pointer)pointer.moved=true;return;}
-      pointer={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
-    };
-    const move=(e:PointerEvent)=>{if(pointer&&e.pointerId===pointer.id&&Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)>7)pointer.moved=true;};
-    const cancel=()=>{pointer=null;};
-    const up=(e:PointerEvent)=>{
-      if(!pointer||e.pointerId!==pointer.id)return;
-      const start=pointer;pointer=null;
-      if(!pane?.isConnected||!placingRef.current||start.moved||Math.hypot(e.clientX-start.x,e.clientY-start.y)>7)return;
-      const rect=pane.getBoundingClientRect(),x=e.clientX-rect.left-chart.priceScale('left',0).width(),y=e.clientY-rect.top;
-      const size=chart.paneSize(0);if(x<0||y<0||x>=size.width||y>=size.height)return;
-      const time=chart.timeScale().coordinateToTime(x),logical=chart.timeScale().coordinateToLogical(x);
-      const data=logical===null?null:series.dataByIndex(Math.round(logical));
-      lastHandled=performance.now();
-      clickRef.current({x,y},time??undefined,!!data&&'open' in data&&normalizeTime(data.time)===normalizeTime(time));
-    };
-    pane?.addEventListener('pointerdown',down,{passive:true});pane?.addEventListener('pointermove',move,{passive:true});
-    pane?.addEventListener('pointerup',up,{passive:true});pane?.addEventListener('pointercancel',cancel,{passive:true});
-    const handle=(param:MouseEventParams<Time>)=>{
-      if(!param.point||(param.paneIndex!==undefined&&param.paneIndex!==0)||performance.now()-lastHandled<250)return;
-      if(pane&&placingRef.current)return; // native placement handled by the passive pane tap
-      clickRef.current(param.point,param.time,param.seriesData.has(series));
-    };chart.subscribeClick(handle);
-    p.setState(historyRef.current.present,selected,pending);
-    return()=>{primitiveRef.current=null;
-      pane?.removeEventListener('pointerdown',down);pane?.removeEventListener('pointermove',move);pane?.removeEventListener('pointerup',up);pane?.removeEventListener('pointercancel',cancel);
-      try{chart.unsubscribeClick(handle);series.detachPrimitive(p.primitive);}catch{/* chart already removed */}};
-  },[chart,series]);
-  useEffect(()=>{primitiveRef.current?.setState(history.present,selected,pending);},[history,selected,pending]);
-  const editSelected=()=>{if(selectedDrawing&&!selectedDrawing.locked){setDraft({...selectedDrawing,anchors:selectedDrawing.anchors.map(a=>({...a})),style:{...selectedDrawing.style}});setShowEditor(true);}};
-  const loadCloud=async()=>{
-    if(!cloudScope||cloudBusy)return;
-    setCloudBusy(true);const controller=new AbortController();cloudAbort.current=controller;
-    try{
-      const res=await apiFetch(cloudUrl(cloudScope),{signal:controller.signal});if(!res.ok)throw Error('Cloud load unavailable ('+res.status+').');
-      const doc=await res.json();if(!validCloud(doc,cloudScope))throw Error('Cloud drawing scope or schema mismatch.');
-      if(!sameDoc(historyRef.current.present,doc.drawings)&&historyRef.current.present.length&&!window.confirm('Replace this device’s drawings with the saved cloud document? Your current local set will remain available by Undo.'))return;
-      setCloudRevision(doc.revision);apply({type:'replace',drawings:doc.drawings});choose(null);resetTool();
-      setNotice('Cloud document loaded at revision '+doc.revision+'. Local copy updated.');
-    }catch(e){if(!controller.signal.aborted)setNotice((e as Error).message);}finally{if(!controller.signal.aborted)setCloudBusy(false);}
-  };
-  const saveCloud=async()=>{
-    if(!cloudScope||cloudBusy)return;
-    setCloudBusy(true);const controller=new AbortController();cloudAbort.current=controller;
-    try{
-      let revision=cloudRevision;
-      if(revision===null){
-        const get=await apiFetch(cloudUrl(cloudScope),{signal:controller.signal});if(!get.ok)throw Error('Cloud revision unavailable ('+get.status+').');
-        const doc=await get.json();if(!validCloud(doc,cloudScope))throw Error('Cloud drawing scope or schema mismatch.');
-        if(doc.revision>0&&!sameDoc(doc.drawings,historyRef.current.present)){setNotice('A cloud document already exists. Load it explicitly before replacing; this device copy is unchanged.');return;}
-        if(sameDoc(doc.drawings,historyRef.current.present)&&doc.revision>0){setCloudRevision(doc.revision);setNotice('Already saved in cloud at revision '+doc.revision+'.');return;}
-        revision=doc.revision;
+      if(cloudBusyRef.current||!pane!.isConnected)return;
+      const point=toPoint(e);
+      if(!point)return;
+      if(gesture.current){consume(e);return;}
+      if(!e.isPrimary||e.button!==0)return;
+      const active=toolRef.current;
+      let original:ChartDrawing|null=null,handle:number|null=null;
+      if(active==='cursor'){
+        const hit=hitDrawingPart(historyRef.current.present,chart,series,point,selectedRef.current,e.pointerType==='touch');
+        // Blank plot: native chart pan/zoom has priority. A previous selection
+        // clears, but we never eat the native gesture.
+        if(!hit){actionRef.current.choose(null);pane!.focus({preventScroll:true});return;}
+        original=historyRef.current.present.find(d=>d.id===hit.id)??null;
+        handle=hit.handle;actionRef.current.choose(hit.id);
+        if(original?.locked){setNotice('Saved drawing is locked.');return;}
       }
-      const drawings=historyRef.current.present;
-      const res=await apiFetch(cloudUrl(cloudScope),{method:'PUT',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({schema_version:1,base_revision:revision,drawings})});
-      if(res.status===409){setCloudRevision(null);throw Error('Cloud changed in another session. Load to reconcile; this local copy remains intact.');}
-      if(!res.ok)throw Error('Cloud save unavailable ('+res.status+'). '+(res.status===422&&drawings.some(d=>positionTool(d.type))?'The backend may not support visual position marks yet. ':'')+'Device drawings remain intact; JSON export works offline.');
-      const doc=await res.json();if(!validCloud(doc,cloudScope))throw Error('Cloud response scope or schema mismatch.');
-      setCloudRevision(doc.revision);setNotice((doc.revision===0?'No cloud drawing document was needed.':'Cloud saved revision '+doc.revision+'.')+(!sameDoc(drawings,historyRef.current.present)?' Newer edits remain only on this device.':''));
-    }catch(e){if(!controller.signal.aborted)setNotice((e as Error).message);}finally{if(!controller.signal.aborted)setCloudBusy(false);}
-  };
-  const importLegacy=()=>{
-    const drawings=readLegacyDrawings(symbol,legacyAnchor);
-    if(!drawings.length){setNotice('No valid legacy drawings found for this symbol on this device.');setLegacyOffer(false);return;}
-    if(!apply({type:'replace',drawings:[...historyRef.current.present,...drawings]})){setNotice('Legacy import exceeds document limits. Existing data unchanged.');return;}
-    setLegacyOffer(false);setNotice('Legacy drawings copied into the selected source and timeframe. Original local legacy data retained.');
-  };
-  const exportLocal=()=>{
-    const doc={schema_version:1,scope,drawings:historyRef.current.present};
-    const data=JSON.stringify(doc);
-    const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));
-    try{const a=document.createElement('a');a.href=url;a.download='chart-drawings.json';a.click();}
-    finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
-  };
-  const importLocal=async(file:File|undefined)=>{
-    if(!file)return;
+      const anchor=anchorAt(chart,series,point,scope);
+      if(active!=='cursor'&&!anchor){consume(e);setNotice('Place the drawing within the loaded candles.');return;}
+      consume(e);lock(true);pane!.focus({preventScroll:true});
+      const g:Gesture={id:e.pointerId,start:point,anchor,tool:active,original,handle,moved:false,candidate:null};
+      gesture.current=g;try{pane!.setPointerCapture(e.pointerId);}catch{}
+      if(!original){g.candidate=candidate(g,point);ghost.current=g.candidate;update();}
+    };
+    const move=(e:PointerEvent)=>{
+      if(!pane!.isConnected)return;
+      const g=gesture.current;
+      if(g){
+        consume(e);if(g.id!==e.pointerId)return;
+        const point=toPoint(e,true);if(!point)return;
+        if(distance(g.start,point)>=4)g.moved=true;
+        if(g.original&&!g.moved)return;
+        const next=candidate(g,point);
+        if(next){g.candidate=next;ghost.current=next;}
+        update();return;
+      }
+      const point=toPoint(e);
+      if(toolRef.current==='cursor'){
+        if(point){
+          const hit=hitDrawingPart(historyRef.current.present,chart,series,point,selectedRef.current,e.pointerType==='touch');
+          pane!.style.cursor=hit?'grab':oldCursor;
+        }
+        return;
+      }
+      const a=point?anchorAt(chart,series,point,scope):null,t=toolRef.current;
+      ghost.current=a&&point?(anchorCount(t)===1?previewDrawing(t,[a]):pending.current.length?previewDrawing(t,[pending.current[0],a]):null):null;
+      update();
+    };
+    const up=(e:PointerEvent)=>{
+      const g=gesture.current;if(!g||g.id!==e.pointerId)return;
+      consume(e);const point=toPoint(e,true);
+      if(point&&distance(g.start,point)>=4)g.moved=true;
+      const last=g.moved&&point?candidate(g,point):g.candidate;
+      finishCapture();ghost.current=null;
+      if(g.original){
+        if(g.moved&&(last??g.candidate)){actionRef.current.apply({type:'update',drawing:(last??g.candidate)!});}
+        update();return;
+      }
+      if(g.tool==='cursor'){update();return;}
+      if(anchorCount(g.tool)===2&&!positionTool(g.tool)&&!pending.current.length&&!g.moved){
+        if(g.anchor){pending.current=[g.anchor];setNotice('First anchor placed. Click the second anchor, or Escape to cancel.');}
+        update();return;
+      }
+      const next=last??g.candidate;
+      if(next){actionRef.current.commitNew(next);}
+      else setNotice(positionTool(g.tool)?'Choose an entry with a later loaded candle and valid risk/reward.':'Choose a valid second anchor inside the loaded candles.');
+      update();
+    };
+    const cancel=(e:PointerEvent)=>{if(gesture.current?.id!==e.pointerId)return;consume(e);finishCapture();ghost.current=null;update();};
+    const lost=(e:PointerEvent)=>{if(gesture.current?.id===e.pointerId){finishCapture();ghost.current=null;update();}};
+    const leave=()=>{if(!gesture.current){ghost.current=null;update();}};
+    const key=(e:KeyboardEvent)=>{
+      const active=document.activeElement;
+      if(!active||!(pane!.contains(active)||toolbar.current?.contains(active)))return;
+      if(active instanceof HTMLInputElement||active instanceof HTMLTextAreaElement||active instanceof HTMLSelectElement||active instanceof HTMLElement&&active.isContentEditable)return;
+      if(e.key==='Escape'&&(toolRef.current!=='cursor'||gesture.current||selectedRef.current)){e.preventDefault();e.stopImmediatePropagation();actionRef.current.resetTool();actionRef.current.choose(null);setNotice('Drawing interaction cancelled.');return;}
+      if((e.ctrlKey||e.metaKey)&&!e.altKey&&(e.key.toLowerCase()==='z'||e.key.toLowerCase()==='y')){e.preventDefault();e.stopImmediatePropagation();if(e.shiftKey||e.key.toLowerCase()==='y')actionRef.current.redo();else actionRef.current.undo();return;}
+      if(!e.ctrlKey&&!e.metaKey&&(e.key==='Delete'||e.key==='Backspace')&&selectedRef.current){e.preventDefault();e.stopImmediatePropagation();actionRef.current.deleteSelected();}
+    };
+    // Capture before the native chart listener can start its mouse/touch pan.
+    // Only drawing gestures are consumed; clicks/pans/zooms on blank cursor
+    // plot stay native. Pointer capture lets a drag finish beyond the canvas.
+    pane.addEventListener('pointerdown',down,true);pane.addEventListener('pointermove',move,true);
+    pane.addEventListener('pointerup',up,true);pane.addEventListener('pointercancel',cancel,true);
+    pane.addEventListener('lostpointercapture',lost,true);pane.addEventListener('pointerleave',leave,true);window.addEventListener('keydown',key,true);
+    update();
+    return()=>{finishCapture();configureInteraction.current=null;releaseGesture.current=null;primitiveRef.current=null;
+      if(oldIndex===null)pane!.removeAttribute('tabindex');else pane!.setAttribute('tabindex',oldIndex);
+      pane!.style.touchAction=oldTouch;pane!.style.cursor=oldCursor;pane!.style.outline=oldOutline;for(const {el,previous} of touchStyles)el.style.touchAction=previous;
+      if(interactionLocked){try{chart.applyOptions({handleScroll:oldScroll,handleScale:oldScale});}catch{}}
+      pane!.removeEventListener('pointerdown',down,true);pane!.removeEventListener('pointermove',move,true);pane!.removeEventListener('pointerup',up,true);pane!.removeEventListener('pointercancel',cancel,true);pane!.removeEventListener('lostpointercapture',lost,true);pane!.removeEventListener('pointerleave',leave,true);window.removeEventListener('keydown',key,true);
+      try{series.detachPrimitive(p.primitive);}catch{/* chart already removed */}
+    };
+  },[chart,series]);
+  const sync=async(direction:'upload'|'download')=>{
+    if(!cloudScope||cloudBusyRef.current)return;
+    // Sync is explicitly requested. No cloud reads or writes on chart opening,
+    // pointer movement, or local save. CAS and a conflict prompt preserve both copies.
+    resetTool();cloudBusyRef.current=true;setCloudBusy(true);
+    const controller=new AbortController();cloudAbort.current=controller;
     try{
-      if(file.size>MAX_DOCUMENT_BYTES+1024)throw Error('Drawing JSON file too large.');
-      const drawings=parseDrawingExport(JSON.parse(await file.text()),scope);
-      if(!mountedRef.current)return;
-      if(drawings===null)throw Error('Invalid drawing JSON or wrong chart scope. Nothing changed.');
-      if(sameDoc(drawings,historyRef.current.present)){setNotice('This drawing file already matches the device copy.');return;}
-      if(historyRef.current.present.length&&!window.confirm('Replace the current device drawings with this exact-scope JSON file? You can Undo.'))return;
-      if(!apply({type:'replace',drawings}))throw Error('Drawing file could not be applied.');
-      choose(null);resetTool();setNotice('Drawing JSON imported on this device. Cloud unchanged.');
-    }catch(e){if(mountedRef.current)setNotice((e as Error).message);}
+      const res=await apiFetch(cloudUrl(cloudScope),{signal:controller.signal});
+      if(!res.ok)throw Error('Cloud sync unavailable ('+res.status+'). Local drawings unchanged.');
+      const doc=await res.json();if(!validCloud(doc,cloudScope))throw Error('Cloud drawing scope or schema mismatch.');
+      const local=historyRef.current.present;
+      if(direction==='download'){
+        if(!sameDrawings(local,doc.drawings)&&local.length&&!window.confirm('Replace the drawings on this device with the saved cloud copy? Undo can restore this device copy.'))return;
+        apply({type:'replace',drawings:doc.drawings});choose(null);setCloudRevision(doc.revision);setNotice('Cloud copy downloaded (revision '+doc.revision+').');return;
+      }
+      if(sameDrawings(local,doc.drawings)){setCloudRevision(doc.revision);setNotice('Already in sync (revision '+doc.revision+').');return;}
+      if(doc.revision!==cloudRevision&&doc.revision>0&&!window.confirm('The cloud has a different drawing copy. Uploading will replace that copy with the drawings on this device. Continue?')){setNotice('Cloud copy preserved. Your device copy is unchanged.');return;}
+      const put=await apiFetch(cloudUrl(cloudScope),{method:'PUT',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({schema_version:1,base_revision:doc.revision,drawings:local})});
+      if(put.status===409){setCloudRevision(null);throw Error('Cloud changed during sync. Both copies preserved. Retry deliberately.');}
+      if(!put.ok)throw Error('Cloud upload unavailable ('+put.status+'). Local drawings unchanged.');
+      const saved=await put.json();if(!validCloud(saved,cloudScope))throw Error('Cloud drawing response mismatch.');
+      setCloudRevision(saved.revision);setNotice('Cloud copy uploaded (revision '+saved.revision+').');
+    }catch(e){if(!controller.signal.aborted)setNotice((e as Error).message);}
+    finally{cloudBusyRef.current=false;if(!controller.signal.aborted){setCloudBusy(false);setCloudOpen(false);}}
   };
   const blocked=!chart||!series||cloudBusy;
-  return <section aria-label="Chart drawings" data-testid="chart-drawing-workspace" className="min-w-0 max-w-full space-y-2">
-    <div className="flex flex-wrap items-center gap-1">
-      <label className="text-xs font-semibold text-slate-400">Draw <select aria-label="Drawing tool" className={input+' ml-1'} value={tool} disabled={blocked} onChange={e=>{setTool(e.target.value as DrawingTool);setPending([]);setMoving(null);choose(null);}}>
-        <option value="cursor">Cursor / select</option>{DRAWING_TYPES.map(t=><option key={t} value={t}>{DRAWING_LABEL[t]}</option>)}
-      </select></label>
-      <button className={button} disabled={!history.past.length||cloudBusy} onClick={()=>{apply({type:'undo'});choose(null);resetTool();}}>Undo</button>
-      <button className={button} disabled={!history.future.length||cloudBusy} onClick={()=>{apply({type:'redo'});choose(null);resetTool();}}>Redo</button>
-      <button className={button} aria-expanded={showObjects} onClick={()=>setShowObjects(v=>!v)}>Objects ({history.present.length})</button>
-      {(tool!=='cursor'||moving!==null)&&<button className={button} onClick={resetTool}>Cancel tool</button>}
-      <button className={button} onClick={exportLocal} disabled={cloudBusy}>Export JSON</button>
-      <button className={button} onClick={()=>importFileRef.current?.click()} disabled={cloudBusy}>Import JSON</button>
-      <input ref={importFileRef} aria-label="Import drawing JSON file" type="file" accept="application/json,.json" className="hidden" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';void importLocal(file);}}/>
-      {cloudScope&&<><button className={button} disabled={cloudBusy} onClick={saveCloud}>Save cloud</button><button className={button} disabled={cloudBusy} onClick={loadCloud}>Load cloud</button></>}
-      <button className={button} onClick={()=>setLegacyOffer(v=>!v)} aria-expanded={legacyOffer} disabled={!legacyAnchor||cloudBusy}>Import old marks</button>
+  return <section ref={toolbar} aria-label="Chart drawings" data-testid="chart-drawing-workspace" className="min-w-0 max-w-full">
+    <div className="flex items-center gap-0.5 flex-wrap" role="toolbar" aria-label="Drawing tools">
+      <button type="button" title="Cursor / select and pan" aria-label="Cursor / select and pan" aria-pressed={tool==='cursor'} disabled={blocked} className={iconButton+(tool==='cursor'?' bg-cyan-950 text-cyan-300 ring-1 ring-cyan-600':'')} onClick={()=>arm('cursor')}><MousePointer2 size={18}/></button>
+      {TOOLS.map(t=><button type="button" key={t} title={toolName[t]} aria-label={toolName[t]} aria-pressed={tool===t} disabled={blocked} className={iconButton+(tool===t?' bg-cyan-950 text-cyan-300 ring-1 ring-cyan-600':'')} onClick={()=>arm(tool===t?'cursor':t)}><ToolIcon tool={t}/></button>)}
+      <span aria-hidden="true" className="h-5 border-l border-slate-700 mx-1"/>
+      <button type="button" title="Undo (Ctrl+Z)" aria-label="Undo" className={iconButton} disabled={!history.past.length||cloudBusy} onClick={undo}><Undo2 size={18}/></button>
+      <button type="button" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" aria-label="Redo" className={iconButton} disabled={!history.future.length||cloudBusy} onClick={redo}><Redo2 size={18}/></button>
+      <button type="button" title="Delete selected drawing (Delete)" aria-label="Delete drawing" className={iconButton+' text-rose-300'} disabled={!selectedDrawing||selectedDrawing.locked||cloudBusy} onClick={deleteSelected}><Trash2 size={17}/></button>
+      {cloudScope&&<button type="button" title="Cloud Sync: manually upload or download drawings" aria-label="Cloud Sync" aria-expanded={cloudOpen} disabled={cloudBusy} className={iconButton+' gap-1 !w-auto px-1.5'} onClick={()=>setCloudOpen(v=>!v)}><Cloud size={17}/><span className="text-[10px]">Sync</span></button>}
     </div>
-    {tool!=='cursor'&&<p className="text-xs text-cyan-300">{positionTool(tool)?'Select '+positionAnchorName(pending.length).toLowerCase()+' candle and price'+(pending.length===2?' (target candle after entry).':'.'):pending.length?'Select the second candle and price.':'Select a candle and its price level'+(anchorCount(tool)===2?' (first of two anchors).':'.')}</p>}
-    {(positionTool(tool)||selectedDrawing&&positionTool(selectedDrawing.type))&&<p className="text-[11px] text-amber-300">Visual planning only · No order, signal, paper position or guaranteed P&amp;L.</p>}
-    {moving!==null&&<p className="text-xs text-cyan-300">Select new position for {selectedDrawing&&positionTool(selectedDrawing.type)?positionAnchorName(moving).toLowerCase():'anchor '+(moving+1)}.</p>}
-    {showObjects&&<div className="max-h-36 overflow-auto rounded border border-slate-800 p-1.5">
-      {!history.present.length&&<p className="text-xs text-slate-500">No drawings in this exact chart scope.</p>}
-      {history.present.map((d,i)=><button className={button+' w-full mb-1 text-left '+(selected===d.id?'bg-indigo-950':'')} key={d.id} onClick={()=>choose(d.id)} aria-pressed={selected===d.id}>
-        <span style={{color:d.style.color}}>● </span>{DRAWING_LABEL[d.type]} {i+1}{d.hidden?' · Hidden':''}{d.locked?' · Locked':''}{d.text?' · '+d.text.slice(0,32):''}</button>)}
+    {cloudOpen&&<div className="mt-1 flex flex-wrap gap-1 items-center text-xs text-slate-400">
+      <button type="button" className="px-2 py-1.5 rounded border border-slate-700 text-slate-200 hover:bg-slate-800" onClick={()=>void sync('upload')} disabled={cloudBusy}>Upload this device</button>
+      <button type="button" className="px-2 py-1.5 rounded border border-slate-700 text-slate-200 hover:bg-slate-800" onClick={()=>void sync('download')} disabled={cloudBusy}>Download to this device</button>
+      <span>Explicit sync only. Local edits save automatically.</span>
     </div>}
-    {selectedDrawing&&<div className="flex flex-wrap items-center gap-1 rounded border border-slate-800 p-1.5">
-      <span className="text-xs text-slate-400">{DRAWING_LABEL[selectedDrawing.type]}</span>
-      {positionTool(selectedDrawing.type)&&<span className="text-xs text-slate-200" data-testid="drawing-risk-reward">R:R {visualPositionRatio(selectedDrawing)?.toFixed(2)} · Entry {selectedDrawing.anchors[0].price.toFixed(2)} · Stop {selectedDrawing.anchors[1].price.toFixed(2)} · Target {selectedDrawing.anchors[2].price.toFixed(2)}</span>}
-      <button className={button} onClick={editSelected} disabled={selectedDrawing.locked||cloudBusy}>Edit drawing</button>
-      {selectedDrawing.anchors.map((_,i)=><button key={i} className={button} disabled={selectedDrawing.locked||blocked} onClick={()=>{setTool('cursor');setPending([]);setMoving(i);setShowEditor(false);}}>{positionTool(selectedDrawing.type)?'Move '+positionAnchorName(i).toLowerCase():'Move anchor '+(i+1)}</button>)}
-      <button className={button} disabled={cloudBusy} onClick={()=>apply({type:'update',drawing:{...selectedDrawing,hidden:!selectedDrawing.hidden}})}>{selectedDrawing.hidden?'Show drawing':'Hide drawing'}</button>
-      <button className={button} disabled={cloudBusy} onClick={()=>apply({type:'update',drawing:{...selectedDrawing,locked:!selectedDrawing.locked}})}>{selectedDrawing.locked?'Unlock drawing':'Lock drawing'}</button>
-      <button className={button+' text-rose-300'} disabled={selectedDrawing.locked||cloudBusy} onClick={()=>{apply({type:'delete',id:selectedDrawing.id});choose(null);resetTool();}}>Delete drawing</button>
-      <button className={button} onClick={()=>{choose(null);resetTool();}}>Deselect</button>
-    </div>}
-    {showEditor&&draft&&selectedDrawing&&!selectedDrawing.locked&&<form className="flex flex-wrap items-end gap-2 rounded border border-slate-800 p-2" onSubmit={e=>{
-      e.preventDefault();if(!validateDrawings([draft])){setNotice('Enter valid anchor prices, stop/target ordering and style.');return;}apply({type:'update',drawing:draft});setShowEditor(false);
-    }}>
-      <label className="text-xs">Color <input aria-label="Drawing color" type="color" value={draft.style.color} onChange={e=>setDraft({...draft,style:{...draft.style,color:e.target.value}})}/></label>
-      <label className="text-xs">Width <select aria-label="Drawing line width" className={input} value={draft.style.width} onChange={e=>setDraft({...draft,style:{...draft.style,width:Number(e.target.value)}})}>{[1,2,3,4].map(v=><option key={v}>{v}</option>)}</select></label>
-      <label className="text-xs">Line <select aria-label="Drawing line style" className={input} value={draft.style.dash} onChange={e=>setDraft({...draft,style:{...draft.style,dash:e.target.value as typeof draft.style.dash}})}>{['solid','dashed','dotted'].map(v=><option key={v}>{v}</option>)}</select></label>
-      {draft.anchors.map((a,i)=><label key={i} className="text-xs">{positionTool(draft.type)?positionAnchorName(i):'Price '+(i+1)}<input aria-label={positionTool(draft.type)?positionAnchorName(i)+' price':'Anchor '+(i+1)+' price'} className={input+' w-24'} type="number" step="any" min="0.0001" required value={a.price||''} onChange={e=>setDraft({...draft,anchors:draft.anchors.map((v,j)=>j===i?{...v,price:Number(e.target.value)}:v)})}/></label>)}
-      {draft.type==='text'&&<label className="text-xs">Note <input aria-label="Drawing text" className={input+' max-w-full'} value={draft.text??''} maxLength={MAX_TEXT} required onChange={e=>setDraft({...draft,text:e.target.value})}/></label>}
-      <button type="submit" className={button} disabled={cloudBusy}>Save edit</button><button type="button" className={button} onClick={()=>setShowEditor(false)}>Cancel edit</button>
-    </form>}
-    {legacyOffer&&<div className="rounded border border-amber-800 p-2 text-xs text-amber-200">Old marks were saved by symbol only, without exchange, source or timeframe. Import only if you know they belong to this exact chart. Horizontal levels attach to the latest real candle.
-      <button className={button+' ml-1'} onClick={importLegacy}>Confirm import here</button><button className={button+' ml-1'} onClick={()=>setLegacyOffer(false)}>Cancel import</button></div>}
-    <p className="text-[10px] text-slate-400" role="status">{notice} {!cloudScope&&'Cloud sync unavailable for this unverified instrument/source identity.'}</p>
+    {selectedDrawing&&positionTool(selectedDrawing.type)&&<span className="text-[10px] text-slate-300" data-testid="drawing-risk-reward">R:R {visualPositionRatio(selectedDrawing)?.toFixed(2)} | Entry {selectedDrawing.anchors[0].price.toFixed(2)} | Stop {selectedDrawing.anchors[1].price.toFixed(2)} | Target {selectedDrawing.anchors[2].price.toFixed(2)} | Visual planning only</span>}
+    {(positionTool(tool)&&!selectedDrawing)&&<span className="text-[10px] text-amber-300">Visual planning only. No order or trade is placed.</span>}
+    <p className="text-[10px] text-slate-400 truncate" role="status" title={notice}>{selectedDrawing&&!positionTool(selectedDrawing.type)?DRAWING_LABEL[selectedDrawing.type]+(selectedDrawing.locked?' (locked)':' selected - drag body or handles. '):''}{notice}</p>
   </section>;
 }

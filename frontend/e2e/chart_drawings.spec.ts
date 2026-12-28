@@ -50,66 +50,6 @@ test('native shape projections use current chart coordinates, ray extends in dir
   expect(drawingShape(d,{...m,x:()=>null})).toBeNull();
   const fib=drawingShape({...d,type:'fib'},m)!;expect(fib.lines.length).toBe(9);expect(fib.labels?.[0].text).toBe('0.0% 100.00');
 });
-test('native drawing controls create/edit/lock/hide/undo/delete and persist locally; cloud is explicit only',async({page})=>{
-  await page.setViewportSize({width:1280,height:900});
-  await page.addInitScript(()=>sessionStorage.setItem('algo_trading_api_token','fixture-owner'));
-  await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
-  let cloudReads=0,cloudWrites=0;let cloud:any={schema_version:1,scope:{instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'},revision:0,drawings:[]};
-  const bars=Array.from({length:24},(_,i)=>({time:'2026-12-'+String(i+1).padStart(2,'0'),open:100+i,high:104+i,low:98+i,close:102+i,volume:1000}));
-  await page.route(url=>url.pathname.startsWith('/api/'),async r=>{
-    const url=new URL(r.request().url()),path=url.pathname;
-    if(path==='/api/market/chart-drawings'){
-      expect(r.request().headers().authorization).toBe('Bearer fixture-owner');
-      expect(url.searchParams.get('instrument')).toBe('IN:NSE:RELIANCE');
-      if(r.request().method()==='PUT'){cloudWrites++;const body=r.request().postDataJSON();if(body.base_revision!==cloud.revision)return r.fulfill({status:409,json:{detail:{message:'Drawing revision conflict',current_revision:cloud.revision}}});cloud={...cloud,revision:cloud.revision+1,drawings:body.drawings};return r.fulfill({json:cloud});}
-      cloudReads++;return r.fulfill({json:{...cloud,drawings:cloud.drawings.map((d:any)=>({anchors:d.anchors.map((a:any)=>({price:a.price,time:a.time})),hidden:d.hidden,id:d.id,locked:d.locked,style:{color:d.style.color,dash:d.style.dash,width:d.style.width},text:d.text,type:d.type}))}});
-    }
-    if(path.startsWith('/api/bars/'))return r.fulfill({json:{symbol:path.split('/').pop(),market:'IN',timeframe:'1d',provider:'upstox',feed_status:'DELAYED',market_open:false,bars,history:{...source,has_more:false}}});
-    if(path.endsWith('/plan'))return r.fulfill({status:503,json:{detail:'No saved plan'}});
-    if(path.endsWith('/quotes'))return r.fulfill({json:{}});
-    if(path.endsWith('/quote-stream')||path.endsWith('/chart-stream'))return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"status","status":"MARKET_CLOSED"}\n\n'});
-    return r.fulfill({json:[]});
-  });
-  await page.goto('/');await page.getByTestId('market-pulse-RELIANCE').click();const modal=page.getByRole('dialog');
-  await expect(modal.getByTestId('chart-ready')).toBeVisible();const tools=modal.getByTestId('chart-drawing-workspace');
-  await expect(tools.getByRole('combobox',{name:'Drawing tool'})).toBeEnabled();
-  const plot=modal.getByTestId('chart-ready').locator('canvas').filter({visible:true});
-  const clickPrice=async()=>{const boxes=await plot.evaluateAll(cs=>cs.map(c=>{const r=c.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};}));const b=boxes.sort((a,b)=>b.width*b.height-a.width*a.height)[0];await page.mouse.click(b.x+b.width*.7,b.y+b.height*.4);};
-  await tools.getByRole('combobox',{name:'Drawing tool'}).selectOption('hline');await clickPrice();
-  await expect(tools.getByRole('button',{name:'Objects (1)'})).toBeVisible();expect(cloudReads).toBe(0);expect(cloudWrites).toBe(0);
-  await tools.getByRole('button',{name:'Edit drawing'}).click();
-  await tools.getByLabel('Anchor 1 price').fill('115');await tools.getByRole('button',{name:'Save edit'}).click();
-  const key=scopeKey({instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'});
-  const stored=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'[]'),key);
-  expect((await stored())[0].anchors[0].price).toBe(115);
-  const savedAnchor=(await stored())[0].anchors[0];expect(bars.some(b=>b.time===savedAnchor.time)).toBeTruthy();
-  await tools.getByRole('button',{name:'Lock drawing',exact:true}).click();await expect(tools.getByRole('button',{name:'Delete drawing'})).toBeDisabled();
-  await tools.getByRole('button',{name:'Hide drawing'}).click();expect((await stored())[0].hidden).toBe(true);
-  await tools.getByRole('button',{name:'Undo',exact:true}).click();expect((await stored())[0].hidden).toBe(false);
-  await tools.getByRole('button',{name:'Save cloud'}).click();await expect(tools.getByRole('status')).toContainText('Cloud saved revision 1');
-  expect(cloudReads).toBe(1);expect(cloudWrites).toBe(1);
-  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();
-  await expect(page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Objects (1)'})).toBeVisible();
-  expect(cloudReads).toBe(1);expect(cloudWrites).toBe(1);
-  // Explicit save after reload reads the sorted backend document but does not
-  // generate a redundant PUT. Opening the page itself made no cloud request.
-  await tools.getByRole('button',{name:'Save cloud'}).click();
-  await expect(tools.getByRole('status')).toContainText('Already saved in cloud at revision 1');
-  expect(cloudReads).toBe(2);expect(cloudWrites).toBe(1);
-  const original=(await stored())[0];
-  await tools.getByLabel('Import drawing JSON file').setInputFiles({name:'wrong.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema_version:1,scope:{...cloud.scope,instrument:'IN:BSE:RELIANCE'},drawings:[original]}))});
-  await expect(tools.getByRole('status')).toContainText('wrong chart scope');expect(await stored()).toEqual([original]);
-  await page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Objects (1)'}).click();
-  await page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Horizontal level 1 · Locked'}).click();
-  await page.getByRole('button',{name:'Unlock drawing'}).click();await page.getByRole('button',{name:'Delete drawing'}).click();
-  expect(await stored()).toEqual([]);expect(cloudWrites).toBe(1);
-  cloud.revision=2;await tools.getByRole('button',{name:'Save cloud'}).click();
-  await expect(tools.getByRole('status')).toContainText('Cloud changed in another session');
-  expect(await stored()).toEqual([]);expect(cloud.drawings).toEqual([original]);expect(cloudWrites).toBe(2);
-  await tools.getByLabel('Import drawing JSON file').setInputFiles({name:'valid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema_version:1,scope:cloud.scope,drawings:[original]}))});
-  await expect(tools.getByRole('status')).toContainText('Drawing JSON imported on this device');
-  expect(await stored()).toEqual([original]);expect(cloudWrites).toBe(2);
-});
 import {visualPositionRatio,validVisualPosition} from '../src/components/chartDrawingModel';
 
 test('long and short visual position validate price order and actual time span; render separate risk and reward regions',()=>{
@@ -125,55 +65,221 @@ test('long and short visual position validate price order and actual time span; 
   expect(drawingShape(short,m)?.zones).toEqual([{x:20,y:90,w:60,h:10,color:'#f43f5e'},{x:20,y:100,w:60,h:20,color:'#10b981'}]);
 });
 
-for(const mobile of [false,true])test('native '+(mobile?'mobile short':'desktop long')+' position marks actual anchors and editable visual RR only',async({page})=>{
-  test.setTimeout(60000);
-  await page.setViewportSize(mobile?{width:390,height:844}:{width:1280,height:900});
+import type { Page } from '@playwright/test';
+const cloudScope={instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'};
+const localKey=scopeKey(cloudScope);
+const fixtureBars=Array.from({length:24},(_,i)=>({time:'2026-12-'+String(i+1).padStart(2,'0'),open:100+i,high:104+i,low:98+i,close:102+i,volume:1000}));
+const drawingTools=['Horizontal line','Vertical line','Trend line','Rectangle','Long position','Short position','Fibonacci'];
+function cloudFixture(){return {reads:0,writes:0,otherWrites:0,document:{schema_version:1,scope:cloudScope,revision:0,drawings:[] as any[]}};}
+async function openChart(page:Page,cloud=cloudFixture()){
   await page.addInitScript(()=>sessionStorage.setItem('algo_trading_api_token','fixture-owner'));
   await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
-  let mutationCount=0,cloudCalls=0;
-  let cloud:any={schema_version:1,scope:{instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'},revision:0,drawings:[]};
-  const bars=Array.from({length:24},(_,i)=>({time:'2026-12-'+String(i+1).padStart(2,'0'),open:100+i,high:104+i,low:98+i,close:102+i,volume:1000}));
   await page.route(url=>url.pathname.startsWith('/api/'),async r=>{
     const url=new URL(r.request().url()),path=url.pathname;
-    if(r.request().method()!=='GET')mutationCount++;
-    if(path.endsWith('/chart-drawings')){
-      cloudCalls++;expect(r.request().headers().authorization).toBe('Bearer fixture-owner');
+    if(path==='/api/market/chart-drawings'){
+      expect(r.request().headers().authorization).toBe('Bearer fixture-owner');
+      expect(url.searchParams.get('instrument')).toBe(cloudScope.instrument);
       if(r.request().method()==='PUT'){
-        const payload=r.request().postDataJSON();expect(payload.base_revision).toBe(0);expect(payload.drawings[0].type).toBe(mobile?'short_position':'long_position');expect(payload.drawings[0].anchors).toHaveLength(3);
-        cloud={...cloud,revision:1,drawings:payload.drawings};return r.fulfill({json:cloud});
+        cloud.writes++;const body=r.request().postDataJSON();
+        if(body.base_revision!==cloud.document.revision)return r.fulfill({status:409,json:{detail:{message:'Drawing revision conflict',current_revision:cloud.document.revision}}});
+        cloud.document={...cloud.document,revision:cloud.document.revision+1,drawings:body.drawings};return r.fulfill({json:cloud.document});
       }
-      return r.fulfill({json:cloud});
+      cloud.reads++;return r.fulfill({json:cloud.document});
     }
-    if(path.startsWith('/api/bars/'))return r.fulfill({json:{symbol:path.split('/').pop(),market:'IN',timeframe:'1d',provider:'upstox',feed_status:'DELAYED',market_open:false,bars,history:{...source,has_more:false}}});
+    if(r.request().method()!=='GET')cloud.otherWrites++;
+    if(path.startsWith('/api/bars/'))return r.fulfill({json:{symbol:path.split('/').pop(),market:'IN',timeframe:'1d',provider:'upstox',feed_status:'DELAYED',market_open:false,bars:fixtureBars,history:{...source,has_more:false}}});
     if(path.endsWith('/plan'))return r.fulfill({status:503,json:{detail:'No saved plan'}});
     if(path.endsWith('/quotes'))return r.fulfill({json:{}});
-    if(path.endsWith('/quote-stream')||path.endsWith('/chart-stream'))return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"status","status":"MARKET_CLOSED"}\n\n'});
+    if(path.endsWith('/quote-stream')||path.endsWith('/chart-stream')||path.endsWith('/stream'))return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"status","status":"MARKET_CLOSED"}\n\n'});
     return r.fulfill({json:[]});
   });
   await page.goto('/');await page.getByTestId('market-pulse-RELIANCE').click();const modal=page.getByRole('dialog');
   await expect(modal.getByTestId('chart-ready')).toBeVisible();
-  if(mobile){await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});await modal.getByRole('button',{name:'Maximize chart'}).click();await modal.getByRole('button',{name:'Tools & data +'}).click();}
-  const tools=modal.getByTestId('chart-drawing-workspace');
-  const plot=modal.getByTestId('chart-ready').locator('canvas').filter({visible:true});
-  const click=async(x:number,y:number)=>{const boxes=await plot.evaluateAll(cs=>cs.map(c=>{const r=c.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};}));const b=boxes.sort((a,b)=>b.width*b.height-a.width*a.height)[0];await page.mouse.click(b.x+b.width*x,b.y+b.height*y);};
-  await tools.getByRole('combobox',{name:'Drawing tool'}).selectOption(mobile?'short_position':'long_position');
-  await click(.35,.4);await expect(tools.getByRole('status')).toContainText('Select stop candle and price.');
-  await click(.52,mobile ? .25 : .58);await expect(tools.getByText('Select target candle and price (target candle after entry).')).toBeVisible();
-  await click(.72,mobile ? .65 : .2);await expect(tools.getByTestId('drawing-risk-reward')).toContainText('R:R');
-  await expect(tools.getByText('Visual planning only', {exact:false})).toBeVisible();
-  const key=scopeKey({instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'});
-  const stored=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'[]'),key);
-  expect((await stored())[0].anchors).toHaveLength(3);
-  expect((await stored())[0].anchors.every((a:any)=>bars.some(b=>b.time===a.time))).toBeTruthy();
-  await tools.getByRole('button',{name:'Edit drawing'}).click();
-  await tools.getByLabel('Entry price').fill('100');await tools.getByLabel('Stop price').fill(mobile?'110':'90');await tools.getByLabel('Target price').fill(mobile?'80':'120');
-  await tools.getByRole('button',{name:'Save edit'}).click();await expect(tools.getByTestId('drawing-risk-reward')).toContainText('R:R 2.00');
-  await tools.getByRole('button',{name:'Lock drawing',exact:true}).click();await expect(tools.getByRole('button',{name:'Delete drawing'})).toBeDisabled();
-  expect(mutationCount).toBe(0);expect(cloudCalls).toBe(0);
-  await tools.getByRole('button',{name:'Save cloud'}).click();await expect(tools.getByRole('status')).toContainText('Cloud saved revision 1');
-  expect(mutationCount).toBe(1);expect(cloudCalls).toBe(2);
-  await tools.getByRole('button',{name:'Undo',exact:true}).click();await expect(tools.getByRole('button',{name:'Objects (1)'})).toBeVisible();expect((await stored())[0].locked).toBe(false);
-  page.once('dialog',d=>d.accept());await tools.getByRole('button',{name:'Load cloud'}).click();await expect(tools.getByRole('status')).toContainText('Cloud document loaded at revision 1');
-  expect((await stored())[0].locked).toBe(true);expect(mutationCount).toBe(1);expect(cloudCalls).toBe(3);
-  if(mobile){const expanded=modal.getByRole('button',{name:/Tools & data/});await expect(expanded).toHaveAttribute('aria-expanded','true');await expanded.click();await expect(expanded).toHaveAttribute('aria-expanded','false');await expect(modal.getByTestId('chart-ready')).toBeVisible();}
+  return {modal,tools:modal.getByTestId('chart-drawing-workspace'),cloud};
+}
+const stored=(page:Page)=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'[]'),localKey);
+async function plotBox(page:Page){
+  const canvases=page.getByRole('dialog').getByTestId('chart-ready').locator('canvas').filter({visible:true});
+  const b=await canvases.evaluateAll(cs=>cs.map(c=>{const r=c.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};}).sort((a,b)=>b.width*b.height-a.width*a.height)[0]);
+  if(!b)throw Error('Plot canvas missing');
+  return b;
+}
+async function plotPoint(page:Page,x:number,y:number){
+  const b=await plotBox(page);
+  return {x:b.x+b.width*x,y:b.y+b.height*y};
+}
+async function drag(page:Page,a:{x:number;y:number},b:{x:number;y:number},beforeRelease?:()=>Promise<void>){
+  await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:8});
+  if(beforeRelease)await beforeRelease();
+  await page.mouse.up();
+}
+async function candleColumns(page:Page){
+  return page.getByRole('dialog').getByTestId('chart-ready').locator('canvas').filter({visible:true}).evaluateAll(cs=>{
+    const plots=cs.filter(c=>{const r=c.getBoundingClientRect();return r.width>150&&r.height>100;}) as HTMLCanvasElement[];
+    let highest:number[]=[];
+    for(const canvas of plots){
+      const ctx=canvas.getContext('2d');if(!ctx)continue;
+      const {width:w,height:h}=canvas,pixels=ctx.getImageData(0,0,w,h).data;
+      const columns=[];
+      for(let x=0;x<w;x++){
+        let count=0;for(let y=0;y<h;y++){const i=(y*w+x)*4;if(pixels[i]===16&&pixels[i+1]===185&&pixels[i+2]===129&&pixels[i+3]===255)count++;}
+        if(count>3)columns.push(x);
+      }
+      if(columns.length>highest.length)highest=columns;
+    }
+    return highest;
+  });
+}
+async function handleAt(page:Page,near:{x:number;y:number}){
+  // Selected handles are actually drawn into the native canvas. Find the
+  // bright ring around the nearest expected placement, not a mock DOM handle.
+  return page.getByRole('dialog').getByTestId('chart-ready').locator('canvas').filter({visible:true}).evaluateAll((canvases,near)=>{
+    let best:{x:number;y:number}|null=null,bestScore=Infinity;
+    for(const el of canvases){
+      const c=el as HTMLCanvasElement,r=c.getBoundingClientRect();
+      if(r.width<100||r.height<100||near.x<r.left||near.x>r.right||near.y<r.top||near.y>r.bottom)continue;
+      const ctx=c.getContext('2d');if(!ctx)continue;
+      const sx=c.width/r.width,sy=c.height/r.height,x0=Math.max(0,Math.round((near.x-r.left-22)*sx)),y0=Math.max(0,Math.round((near.y-r.top-15)*sy)),w=Math.min(c.width-x0,Math.round(44*sx)),h=Math.min(c.height-y0,Math.round(30*sy));
+      if(w<=0||h<=0)continue;
+      const data=ctx.getImageData(x0,y0,w,h).data;
+      // A ring has bright pixels on opposite sides, with a very dark center.
+      const at=(x:number,y:number)=>{const i=(y*w+x)*4;return [data[i],data[i+1],data[i+2],data[i+3]];};
+      const bright=(v:number[])=>v[0]>170&&v[1]>180&&v[2]>190&&v[3]>200;
+      for(let y=Math.ceil(7*sy);y<h-Math.ceil(7*sy);y++)for(let x=Math.ceil(7*sx);x<w-Math.ceil(7*sx);x++){
+        const center=at(x,y);if(center[0]>70||center[1]>90||center[2]>120||center[3]<200)continue;
+        const ring=[at(x-Math.round(6*sx),y),at(x+Math.round(6*sx),y),at(x,y-Math.round(6*sy)),at(x,y+Math.round(6*sy))];
+        if(ring.filter(bright).length<3)continue;
+        const pub={x:r.left+(x0+x)/sx,y:r.top+(y0+y)/sy};
+        const score=Math.hypot(pub.x-near.x,pub.y-near.y);
+        if(score<bestScore){best=pub;bestScore=score;}
+      }
+    }
+    return best??near;
+  },near);
+}
+test('seven direct tools only: arm without dropping, captured placement, each tool draws/deletes locally',async({page})=>{
+  test.setTimeout(90000);
+  await page.setViewportSize({width:1280,height:900});
+  const {tools,cloud}=await openChart(page);
+  const bar=tools.getByRole('toolbar',{name:'Drawing tools'});
+  for(const tool of drawingTools)await expect(bar.getByRole('button',{name:tool,exact:true})).toBeVisible();
+  await expect(bar.getByRole('button',{name:'Cursor / select and pan'})).toBeVisible();
+  await expect(tools.getByRole('combobox')).toHaveCount(0);
+  await expect(tools.getByRole('button',{name:/Import|Export|Save cloud|Load cloud|Objects|Edit drawing/})).toHaveCount(0);
+  for(const [i,name] of drawingTools.entries()){
+    await bar.getByRole('button',{name,exact:true}).click();
+    await expect(bar.getByRole('button',{name,exact:true})).toHaveAttribute('aria-pressed','true');
+    expect(await stored(page)).toEqual([]);
+    const a=await plotPoint(page,.30,.42),b=await plotPoint(page,.68,name==='Short position'?.64:.24);
+    if(i===0||i===1)await page.mouse.click(a.x,a.y);
+    else await drag(page,a,b,async()=>expect(await stored(page)).toEqual([]));
+    await expect.poll(async()=> (await stored(page)).length).toBe(1);
+    const d=(await stored(page))[0];
+    expect(d.type).toBe(['hline','vline','trendline','rect','long_position','short_position','fib'][i]);
+    expect(d.anchors).toHaveLength(i<2?1:i===4||i===5?3:2);
+    expect(d.anchors.every((a:any)=>fixtureBars.some(b=>b.time===a.time))).toBeTruthy();
+    if(i===4||i===5){expect(validVisualPosition(d.type,d.anchors)).toBeTruthy();await expect(tools.getByTestId('drawing-risk-reward')).toContainText('Visual planning only');}
+    if(i===3||i===4||i===5){
+      const corner=await handleAt(page,b);
+      await drag(page,corner,{x:corner.x+15,y:corner.y+(i===5?20:-20)});
+      await expect.poll(async()=> (await stored(page))[0].anchors.at(-1)?.price).not.toBe(d.anchors.at(-1)?.price);
+      const adjusted=(await stored(page))[0];expect(adjusted.anchors[0]).toEqual(d.anchors[0]);expect(validVisualPosition(adjusted.type,adjusted.anchors)).toBeTruthy();
+    }
+    if(i===0){
+      await page.keyboard.press('Delete');await expect.poll(()=>stored(page)).toEqual([]);
+      await page.keyboard.press('Control+z');await expect.poll(()=>stored(page)).toEqual([d]);
+      await page.keyboard.press('Control+y');await expect.poll(()=>stored(page)).toEqual([]);
+    }else{await bar.getByRole('button',{name:'Delete drawing'}).click();await expect.poll(()=>stored(page)).toEqual([]);}
+  }
+  await bar.getByRole('button',{name:'Trend line'}).click();
+  await page.keyboard.press('Escape');
+  await expect(bar.getByRole('button',{name:'Cursor / select and pan'})).toHaveAttribute('aria-pressed','true');
+  expect(await stored(page)).toEqual([]);expect(cloud.reads).toBe(0);expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
+});
+test('trendline time/price anchors remain stable; pointer drag moves handle/body, drawing blocks pan and cursor restores it',async({page})=>{
+  test.setTimeout(90000);await page.setViewportSize({width:1280,height:900});
+  const {tools,modal}=await openChart(page);
+  const a=await plotPoint(page,.32,.32),b=await plotPoint(page,.65,.32);
+  const columns=await candleColumns(page);expect(columns.length).toBeGreaterThan(20);
+  await tools.getByRole('button',{name:'Trend line'}).click();
+  // Drawing via the actual browser pointer gesture. No stored mark or changed
+  // underlying candle x-position before release.
+  await drag(page,a,b,async()=>{
+    expect(await stored(page)).toEqual([]);
+    const during=await candleColumns(page);expect(during).toEqual(columns);
+  });
+  await expect.poll(async()=> (await stored(page)).length).toBe(1);
+  const original=(await stored(page))[0];
+  const handle=await handleAt(page,b);await drag(page,handle,{x:handle.x+20,y:handle.y+52});
+  await expect.poll(async()=> (await stored(page))[0].anchors[1].price).not.toBe(original.anchors[1].price);
+  const resized=(await stored(page))[0];expect(resized.anchors[0]).toEqual(original.anchors[0]);
+  // Undo once reverses exactly one whole gesture, not each intermediate frame.
+  await page.keyboard.press('Control+z');await expect.poll(()=>stored(page)).toEqual([original]);
+  await page.keyboard.press('Control+Shift+z');await expect.poll(()=>stored(page)).toEqual([resized]);
+  await page.keyboard.press('Control+z');await expect.poll(()=>stored(page)).toEqual([original]);
+  const mid={x:(a.x+b.x)/2,y:a.y};await drag(page,mid,{x:mid.x+28,y:mid.y+45});
+  const moved=(await stored(page))[0];expect(moved.anchors[0]).not.toEqual(original.anchors[0]);expect(moved.anchors[1]).not.toEqual(original.anchors[1]);
+  expect(moved.anchors[0].price).toBeLessThan(original.anchors[0].price);expect(moved.anchors[1].price).toBeLessThan(original.anchors[1].price);
+  await tools.getByRole('button',{name:'Cursor / select and pan'}).click();
+  const blank=await plotPoint(page,.76,.76),beforePan=await candleColumns(page);
+  await drag(page,blank,{x:blank.x-80,y:blank.y});
+  await expect.poll(()=>candleColumns(page)).not.toEqual(beforePan);
+  expect(await stored(page)).toEqual([moved]);
+  await page.mouse.move(blank.x,blank.y);await page.mouse.wheel(0,-180);await page.waitForTimeout(250);
+  expect(await stored(page)).toEqual([moved]);
+  await page.setViewportSize({width:1050,height:840});await expect(modal.getByTestId('chart-ready')).toBeVisible();
+  expect(await stored(page)).toEqual([moved]);
+  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();
+  await expect(page.getByTestId('chart-drawing-workspace')).toBeVisible();expect(await stored(page)).toEqual([moved]);
+});
+test('touch drag on mobile fullscreen, two-context explicit cloud sync, no redundant writes or silent conflict overwrite',async({browser})=>{
+  test.setTimeout(90000);
+  const cloud=cloudFixture();
+  const desktop=await browser.newContext({viewport:{width:1280,height:900}}),mobile=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  try{
+    const a=await desktop.newPage(),b=await mobile.newPage();
+    const {tools:ta}=await openChart(a,cloud);await ta.getByRole('button',{name:'Rectangle'}).click();
+    await drag(a,await plotPoint(a,.25,.25),await plotPoint(a,.55,.5));await expect.poll(async()=> (await stored(a)).length).toBe(1);
+    const original=(await stored(a))[0];expect(cloud.writes).toBe(0);
+    await ta.getByRole('button',{name:'Cloud Sync'}).click();await ta.getByRole('button',{name:'Upload this device'}).click();
+    await expect(ta.getByRole('status')).toContainText('Cloud copy uploaded');expect(cloud.writes).toBe(1);
+    const {modal,tools:tb}=await openChart(b,cloud);
+    await expect(tb.getByRole('button',{name:'Trend line'})).toBeVisible();expect(await stored(b)).toEqual([]);
+    await tb.getByRole('button',{name:'Cloud Sync'}).click();await tb.getByRole('button',{name:'Download to this device'}).click();
+    await expect.poll(()=>stored(b)).toEqual([original]);expect(cloud.writes).toBe(1);
+    // Drawing tools remain directly visible in fullscreen without Tools & data.
+    await b.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});
+    await modal.getByRole('button',{name:'Maximize chart'}).click();await expect(tb.getByRole('button',{name:'Trend line'})).toBeVisible();
+    await tb.getByRole('button',{name:'Trend line'}).click();const p=await plotPoint(b,.3,.65),q=await plotPoint(b,.66,.45);
+    // Real touch events through Chromium debugging input, not synthetic DOM
+    // pointer dispatch or a desktop mouse pretending to be mobile.
+    const cdp=await mobile.newCDPSession(b);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:p.x,y:p.y}]});
+    for(let i=1;i<=6;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:p.x+(q.x-p.x)*i/6,y:p.y+(q.y-p.y)*i/6}]});
+    expect((await stored(b)).length).toBe(1);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(async()=> (await stored(b)).length).toBe(2);expect((await stored(b))[1].type).toBe('trendline');
+    const before=(await stored(b))[1],h=await handleAt(b,q);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:h.x,y:h.y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:h.x,y:h.y-25}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(async()=> (await stored(b))[1].anchors[1].price).not.toBe(before.anchors[1].price);
+    expect((await stored(b))[1].anchors[0]).toEqual(before.anchors[0]);
+    await tb.getByRole('button',{name:'Cloud Sync'}).click();await tb.getByRole('button',{name:'Upload this device'}).click();
+    await expect(tb.getByRole('status')).toContainText('Cloud copy uploaded');expect(cloud.writes).toBe(2);
+    await tb.getByRole('button',{name:'Cloud Sync'}).click();await tb.getByRole('button',{name:'Upload this device'}).click();
+    await expect(tb.getByRole('status')).toContainText('Already in sync');expect(cloud.writes).toBe(2);
+    // Desktop's stale copy differs; declining explicit overwrite preserves both.
+    a.once('dialog',d=>d.dismiss());await ta.getByRole('button',{name:'Cloud Sync'}).click();await ta.getByRole('button',{name:'Upload this device'}).click();
+    await expect(ta.getByRole('status')).toContainText('Cloud copy preserved');expect(await stored(a)).toEqual([original]);expect(cloud.document.drawings).toHaveLength(2);expect(cloud.writes).toBe(2);
+    expect(cloud.otherWrites).toBe(0);
+  }finally{await desktop.close();await mobile.close();}
+});
+test('saved legacy types stay intact even though their creation controls are hidden',async({page})=>{
+  const legacy=createDrawing('ray',[pointLiteral(),{time:'2026-12-22',price:105}]);
+  function pointLiteral(){return {time:'2026-12-12',price:100};}
+  await page.addInitScript(({key,record})=>localStorage.setItem(key,JSON.stringify([record])),{key:localKey,record:legacy});
+  const {tools}=await openChart(page);
+  await expect(tools.getByRole('button',{name:'Ray',exact:true})).toHaveCount(0);
+  expect(await stored(page)).toEqual([legacy]);
 });

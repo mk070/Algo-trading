@@ -1,13 +1,16 @@
 # Private chart drawings: local-first design (single owner)
 
-Default: save/retrieve drawings locally, export/import validated versioned JSON.
+Default: save/retrieve drawings locally only on completed edits. Existing stored
+marks remain compatible, including older hidden creation types. The chart
+toolbar surfaces only seven tools, direct editing controls and one Cloud Sync
+control; no JSON import/export or old-mark import controls clutter the chart.
 Do not call cloud routes on chart open, quote update, rendering, drag, interval
-timer, close, or reconnect. Cloud Load and Cloud Save are explicit controls.
-A Save requires the loaded cloud revision (0 if uncreated); a stale changed
-document receives 409 and must be reloaded/merged by the owner, never blindly
-retried. Identical saves are read-only; cleared docs retain an empty tombstone
-and its revision. Scope transitions must not overwrite a different scope.
-
+timer, close, or reconnect. Cloud Sync exposes explicit Upload this device and
+Download to this device. Upload first reads the current revision; different
+remote data requires explicit owner reconciliation, and a CAS race returns
+409 rather than silently overwriting. Identical sync is read-only; cleared docs
+retain an empty tombstone and revision. Scope transitions never overwrite
+a different scope. No background cloud writes.
 GET and PUT /api/market/chart-drawings use the existing private owner bearer
 header. Query: instrument, basis, scope. Instrument must be exact IN exchange
 symbol or provider-specific equity ISIN/FO key; never unqualified symbols or
@@ -28,8 +31,7 @@ PostgreSQL transaction-scoped advisory try-lock serializes revision and document
 cap checks even through transaction pooling; SQLite BEGIN IMMEDIATE locks
 writers. GET addresses one exact row, PUT counts prefix only on actual creation,
 no background reads or writes. Lock busy returns 503 for manual retry.
-No data deletion or expiration: tombstones count toward cap. Export before
-clearing local data; if cap reached existing docs remain writable; future
+No data deletion or expiration: tombstones count toward cap. Preserve any required copy before clearing local data; if cap reached existing docs remain writable; future
 explicit maintenance policy needed before tombstone reclamation.
 
 Read-only usage snapshot: swing-trading project December 2026 period transfer
