@@ -192,7 +192,7 @@ class FakeSocket:
         self.messages = queue.Queue()
         self.closed = threading.Event()
 
-    def send(self, method, keys):
+    def send(self, method, keys, mode="full"):
         self.commands.append((method, set(keys)))
         if method == "sub":
             self.messages.put(info("BSE_INDEX", "NSE_EQ"))

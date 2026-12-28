@@ -28,8 +28,11 @@ from app.settings import settings
 
 IST = ZoneInfo("Asia/Kolkata")
 UTC = dt.timezone.utc
-MAX_KEYS = 6
-MAX_SUBSCRIBERS = 12
+MAX_KEYS = 6  # full-chart unique keys
+MAX_LTPC_KEYS = 40  # quote-only visible unique keys
+MAX_FULL_REFERENCES = 12
+MAX_SUBSCRIBERS = 96  # per-key references, not provider connections
+LTPC_MIN_INTERVAL_SEC = 0.75
 MAX_FRAME = 1_048_576
 MAX_AGE_MS = 20_000
 # Provider and host clocks need not match precisely. Preserve both original
@@ -141,7 +144,7 @@ class InstrumentResolver:
         self.cache = OrderedDict()
         self.retry_at = 0.
 
-    def resolve(self, symbol: str, market: str) -> str:
+    def resolve(self, symbol: str, market: str, *, lookup=True) -> str:
         if market != "IN":
             raise StreamUnavailable("UPSTOX_INDIAN_MARKET_ONLY")
         exchange, clean, fixed = _split_symbol(symbol)
@@ -164,6 +167,8 @@ class InstrumentResolver:
                 key = self.known(clean)
                 if isinstance(key, str) and key.startswith("NSE_EQ|") and _ISIN.fullmatch(key.split("|", 1)[1]):
                     return self._remember(cache_key, key)
+            if not lookup:
+                raise StreamUnavailable("INSTRUMENT_NOT_CACHED")
             # Don't let rapid symbol changes poll or download entire masters.
             if now < self.retry_at:
                 raise StreamUnavailable("INSTRUMENT_RESOLUTION_COOLDOWN")
@@ -233,10 +238,10 @@ class UpstoxSocket:
         except Exception:
             raise StreamUnavailable("UPSTOX_WEBSOCKET_UNAVAILABLE") from None
 
-    def send(self, method, keys):
+    def send(self, method, keys, mode="full"):
         if keys:
             command = {"guid": uuid.uuid4().hex, "method": method,
-                       "data": {"mode": "full", "instrumentKeys": sorted(keys)}}
+                       "data": {"mode": mode, "instrumentKeys": sorted(keys)}}
             self.socket.send(json.dumps(command).encode(), opcode=websocket.ABNF.OPCODE_BINARY)
 
     def receive(self):
@@ -310,7 +315,7 @@ class FrameNormalizer:
         for key in keys:
             self.last.pop(key, None)
 
-    def decode(self, raw, desired: set[str], now: dt.datetime) -> list[dict]:
+    def decode(self, raw, desired: set[str] | dict[str, str], now: dt.datetime) -> list[dict]:
         if not isinstance(raw, bytes) or len(raw) > MAX_FRAME or not continuous_open(now):
             return []
         try:
@@ -329,22 +334,30 @@ class FrameNormalizer:
             return []
         if resp.type not in (0, 1):
             return []
+        # The legacy set input means full-only (fixture/backward compatibility).
+        modes = desired if isinstance(desired, dict) else {key: "full" for key in desired}
         events = []
-        for key in desired & set(resp.feeds):
+        for key in set(modes) & set(resp.feeds):
             segment = key.split("|", 1)[0]
             if self.segments.get(segment) != NORMAL_OPEN or segment in self.cas:
                 continue
             f = resp.feeds[key]
-            if not f.HasField("fullFeed"):
+            ff = None
+            if f.HasField("fullFeed"):
+                expected = "indexFF" if segment.endswith("_INDEX") else "marketFF"
+                wrong = "marketFF" if expected == "indexFF" else "indexFF"
+                if f.HasField("ltpc") or not f.fullFeed.HasField(expected) or f.fullFeed.HasField(wrong):
+                    continue
+                ff = getattr(f.fullFeed, expected)
+                if not ff.HasField("ltpc") or (expected == "marketFF" and ff.iep):
+                    continue
+                ltpc = ff.ltpc
+            elif modes[key] == "ltpc" and f.HasField("ltpc"):
+                ltpc = f.ltpc
+            else:
+                # During an LTPC -> full upgrade, a queued LTPC frame must not
+                # masquerade as the requested full-chart feed.
                 continue
-            expected = "indexFF" if segment.endswith("_INDEX") else "marketFF"
-            wrong = "marketFF" if expected == "indexFF" else "indexFF"
-            if not f.fullFeed.HasField(expected) or f.fullFeed.HasField(wrong):
-                continue
-            ff = getattr(f.fullFeed, expected)
-            if not ff.HasField("ltpc") or (expected == "marketFF" and ff.iep):
-                continue
-            ltpc = ff.ltpc
             ltt, price = ltpc.ltt, ltpc.ltp
             if not ltt or ltpc.iep or not _number(price) or price <= 0:
                 continue
@@ -368,7 +381,8 @@ class FrameNormalizer:
                            "price": price, "exchange_ts": stamp.isoformat(),
                            "received_ts": now.isoformat(), "provider_ts": provider_at.isoformat(),
                            "freshness": "FRESH", "realtime": True, "market_session_open": True,
-                           "ohlc": _normalize_ohlc(ff, p_ms, now)})
+                           "ohlc": _normalize_ohlc(ff, p_ms, now) if ff is not None else [],
+                           "feed_mode": "full" if ff is not None else "ltpc"})
         return events
 
 
@@ -383,11 +397,13 @@ class Subscriber:
     market: str
     key: str
     loop: asyncio.AbstractEventLoop
+    mode: str = "full"
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=1))
     lock: threading.Lock = field(default_factory=threading.Lock)
     pending: Optional[dict] = None
     scheduled: bool = False
     closed: bool = False
+    last_sent: float = 0.
 
     def publish(self, event: dict):
         # One pending call_soon callback and one latest queue item per viewer.
@@ -396,6 +412,10 @@ class Subscriber:
             if self.closed:
                 return
             self.pending = {**event, "symbol": self.symbol, "market": self.market}
+            if self.mode == "ltpc":
+                # The same full upstream key may be visible in a quote row;
+                # never send unnecessary chart OHLC to list consumers.
+                self.pending.pop("ohlc", None)
             if self.scheduled:
                 return
             self.scheduled = True
@@ -406,9 +426,17 @@ class Subscriber:
 
     def _flush(self):
         with self.lock:
-            data, self.pending, self.scheduled = self.pending, None, False
-            if self.closed or data is None:
+            if self.closed or self.pending is None:
+                self.pending, self.scheduled = None, False
                 return
+            # Visible quote rows use latest-value coalescing (not drop-tail);
+            # a quiet final trade still reaches the viewer within the bound.
+            elapsed = time.monotonic() - self.last_sent
+            if self.mode == "ltpc" and self.pending.get("type") == "quote" and elapsed < LTPC_MIN_INTERVAL_SEC:
+                self.loop.call_later(LTPC_MIN_INTERVAL_SEC - elapsed, self._flush)
+                return
+            data, self.pending, self.scheduled = self.pending, None, False
+            self.last_sent = time.monotonic()
         if self.queue.full():
             self.queue.get_nowait()
         self.queue.put_nowait(data)
@@ -423,21 +451,30 @@ class ChartStreamHub:
     """One upstream connection per process, demand-driven/ref-counted."""
 
     def __init__(self, *, token=analytics_token, factory=UpstoxSocket, now=_now,
-                 max_keys=MAX_KEYS, max_subscribers=MAX_SUBSCRIBERS):
+                 max_keys=MAX_KEYS, max_subscribers=MAX_SUBSCRIBERS,
+                 max_ltpc_keys=MAX_LTPC_KEYS, max_full_refs=MAX_FULL_REFERENCES):
         self.token, self.factory, self.now = token, factory, now
         self.max_keys, self.max_subscribers = max_keys, max_subscribers
+        self.max_ltpc_keys, self.max_full_refs = max_ltpc_keys, max_full_refs
         self.cv = threading.Condition()
         self.subscribers: set[Subscriber] = set()
         self.thread = None
         self.stopping = False
 
-    def subscribe(self, symbol, market, key, loop) -> Subscriber:
-        sub = Subscriber(symbol, market, key, loop)
+    def subscribe(self, symbol, market, key, loop, *, mode="full") -> Subscriber:
+        if mode not in ("full", "ltpc"):
+            raise StreamUnavailable("UNSUPPORTED_STREAM_MODE")
+        sub = Subscriber(symbol, market, key, loop, mode=mode)
         with self.cv:
             if self.stopping:
                 raise StreamUnavailable("STREAM_SHUTTING_DOWN")
             self.subscribers = {s for s in self.subscribers if not s.closed}
-            if len(self.subscribers) >= self.max_subscribers or len({s.key for s in self.subscribers} | {key}) > self.max_keys:
+            refs = self.subscribers | {sub}
+            modes = self._modes(refs)
+            if (len(refs) > self.max_subscribers or
+                    sum(s.mode == "full" for s in refs) > self.max_full_refs or
+                    sum(m == "full" for m in modes.values()) > self.max_keys or
+                    len({s.key for s in refs if s.mode == "ltpc"}) > self.max_ltpc_keys):
                 raise StreamUnavailable("VISIBLE_CHART_STREAM_CAP")
             self.subscribers.add(sub)
             if self.thread is None or not self.thread.is_alive():
@@ -471,10 +508,19 @@ class ChartStreamHub:
         if worker and worker is not threading.current_thread():
             worker.join(timeout=6.)
 
+    @staticmethod
+    def _modes(refs):
+        modes = {}
+        for sub in refs:
+            if not sub.closed:
+                if sub.mode == "full" or sub.key not in modes:
+                    modes[sub.key] = sub.mode
+        return modes
+
     def _desired(self):
         with self.cv:
             self.subscribers = {s for s in self.subscribers if not s.closed}
-            return {s.key for s in self.subscribers}
+            return self._modes(self.subscribers)
 
     def _broadcast(self, event, key=None):
         with self.cv:
@@ -492,7 +538,7 @@ class ChartStreamHub:
 
     def _run(self):
         sock = None
-        active = set()
+        active = {}
         normalizer = FrameNormalizer()
         retry_at, backoff = 0., 5.
         last_valid = {}
@@ -503,7 +549,7 @@ class ChartStreamHub:
             if sock is not None:
                 sock.close()
                 sock = None
-            active = set()
+            active = {}
             normalizer = FrameNormalizer()
             last_valid.clear()
             last_ltt_ms.clear()
@@ -535,7 +581,8 @@ class ChartStreamHub:
                     if not desired:
                         close()
                         continue
-                    removed, added = active - desired, desired - active
+                    removed, added = set(active) - set(desired), set(desired) - set(active)
+                    changed = {key for key in set(active) & set(desired) if active[key] != desired[key]}
                     if removed:
                         sock.send("unsub", removed)
                         normalizer.clear(removed)
@@ -543,16 +590,23 @@ class ChartStreamHub:
                             last_valid.pop(key, None)
                             last_ltt_ms.pop(key, None)
                             last_status.pop(key, None)
-                    if added:
-                        sock.send("sub", added)
-                        for key in added:
-                            last_valid[key] = time.monotonic()
+                    for mode in ("ltpc", "full"):
+                        new_keys = {key for key in added if desired[key] == mode}
+                        mode_changes = {key for key in changed if desired[key] == mode}
+                        if new_keys:
+                            sock.send("sub", new_keys, mode)
+                            for key in new_keys:
+                                last_valid[key] = time.monotonic()
+                        if mode_changes:
+                            sock.send("change_mode", mode_changes, mode)
                     active = desired
                     raw = sock.receive()
                     received_ns = time.monotonic_ns()
                     received_at = self.now()
                     if raw is not None:
-                        for event in normalizer.decode(raw, active & self._desired(), received_at):
+                        wanted_now = self._desired()
+                        wanted = {k: wanted_now[k] for k in set(active) & set(wanted_now)}
+                        for event in normalizer.decode(raw, wanted, received_at):
                             key = event["instrument_key"]
                             last_valid[key] = time.monotonic()
                             last_ltt_ms[key] = normalizer.last[key][0]

@@ -5,6 +5,7 @@ import asyncio
 import datetime as dt
 import hmac
 import json
+import threading
 import time
 from typing import Optional
 
@@ -13,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.providers.chart_stream import (
-    MAX_AGE_MS, MAX_CLOCK_SKEW_MS, SUBSCRIBER_LIFETIME_SEC, StreamUnavailable, continuous_open, hub, resolver,
+    MAX_AGE_MS, MAX_CLOCK_SKEW_MS, MAX_LTPC_KEYS, SUBSCRIBER_LIFETIME_SEC, StreamUnavailable, continuous_open, hub, resolver,
     status_event,
 )
 from app.settings import settings
@@ -106,6 +107,115 @@ async def chart_stream(request: Request, symbol: str = Query(..., min_length=1, 
         finally:
             if subscriber is not None:
                 hub.unsubscribe(subscriber)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "private, no-store, no-cache",
+                                      "X-Accel-Buffering": "no", "Connection": "keep-alive"})
+
+
+# One mobile and one desktop visible quote-list connection per process; each
+# represents a batch of keys in the *same* chart-stream hub, not a socket.
+_batch_viewers = threading.BoundedSemaphore(2)
+
+
+@router.get("/quote-stream")
+async def visible_quote_stream(request: Request, symbols: str = Query(..., min_length=1, max_length=2000),
+                               market: str = Query("IN", max_length=8)):
+    """Read-only LTPC for a bounded visible list. No scan/universe/DB reads."""
+    mkt = market.strip().upper()
+    requested = [s.strip().upper() for s in symbols.split(",")]
+
+    async def events():
+        subs = []
+        waiting = {}
+        limit_acquired = False
+        lookups = []
+        try:
+            if mkt != "IN":
+                yield _sse(status_event("", mkt, "UNAVAILABLE", "UPSTOX_INDIAN_MARKET_ONLY"))
+                return
+            if (not requested or len(requested) > MAX_LTPC_KEYS or
+                    any(not s or len(s) > 80 for s in requested)):
+                yield _sse(status_event("", mkt, "UNAVAILABLE", "VISIBLE_QUOTE_SYMBOL_CAP"))
+                return
+            if not continuous_open(dt.datetime.now(dt.timezone.utc)):
+                yield _sse(status_event("", mkt, "MARKET_CLOSED", "CONTINUOUS_SESSION_CLOSED"))
+                return
+            limit_acquired = _batch_viewers.acquire(blocking=False)
+            if not limit_acquired:
+                yield _sse(status_event("", mkt, "UNAVAILABLE", "VISIBLE_QUOTE_VIEWER_CAP"))
+                return
+
+            loop = asyncio.get_running_loop()
+            def attach(symbol, key):
+                sub = hub.subscribe(symbol, mkt, key, loop, mode="ltpc")
+                subs.append(sub)
+                waiting[asyncio.create_task(sub.queue.get())] = ("quote", sub)
+
+            # Resolve the existing, in-memory identities first. The normal
+            # REST path already loads the NSE master; no broad market lookup.
+            # At most one unresolved symbol may receive one bounded provider
+            # search in this stream. Keep resolved-key forwarding independent.
+            for clean in dict.fromkeys(requested):
+                if await request.is_disconnected():
+                    return
+                try:
+                    key = await asyncio.to_thread(resolver.resolve, clean, mkt, lookup=False)
+                    attach(clean, key)
+                except StreamUnavailable as exc:
+                    if exc.reason == "INSTRUMENT_NOT_CACHED" and not lookups:
+                        lookups.append(clean)
+                    else:
+                        yield _sse(status_event(clean, mkt, "UNAVAILABLE", exc.reason))
+                except Exception:
+                    yield _sse(status_event(clean, mkt, "UNAVAILABLE", "STREAM_CONFIGURATION_UNAVAILABLE"))
+            for clean in lookups:
+                waiting[asyncio.create_task(asyncio.to_thread(resolver.resolve, clean, mkt))] = ("lookup", clean)
+            deadline = time.monotonic() + SUBSCRIBER_LIFETIME_SEC
+            while waiting and time.monotonic() < deadline:
+                if await request.is_disconnected():
+                    return
+                if not continuous_open(dt.datetime.now(dt.timezone.utc)):
+                    yield _sse(status_event("", mkt, "MARKET_CLOSED", "CONTINUOUS_SESSION_CLOSED"))
+                    return
+                done, _ = await asyncio.wait(waiting, timeout=8., return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    yield ": heartbeat\n\n"
+                    continue
+                for task in done:
+                    kind, item = waiting.pop(task)
+                    if kind == "lookup":
+                        try:
+                            attach(item, task.result())
+                        except StreamUnavailable as exc:
+                            yield _sse(status_event(item, mkt, "UNAVAILABLE", exc.reason))
+                        except Exception:
+                            yield _sse(status_event(item, mkt, "UNAVAILABLE", "EXACT_INSTRUMENT_UNAVAILABLE"))
+                    else:
+                        data = task.result()
+                        # The queue coalesces to current value; reject expired
+                        # quote at actual forwarding time even on slow clients.
+                        yield _sse(_forward_event(data))
+                        if data.get("type") == "status" and data.get("status") == "MARKET_CLOSED":
+                            hub.unsubscribe(item)
+                            subs.remove(item)
+                        else:
+                            waiting[asyncio.create_task(item.queue.get())] = ("quote", item)
+            # If every key was rejected, their individual status events already
+            # explained the fallback. Otherwise a bounded visible lease ended.
+            if waiting:
+                yield _sse(status_event("", mkt, "DISCONNECTED", "VISIBLE_QUOTE_STREAM_LEASE_EXPIRED"))
+        finally:
+            # Release all hub references before awaiting task cancellation.
+            # A repeated ASGI cancellation must not leak an upstream ref/lease.
+            for sub in subs:
+                hub.unsubscribe(sub)
+            if limit_acquired:
+                _batch_viewers.release()
+            for task in waiting:
+                task.cancel()
+            if waiting:
+                await asyncio.gather(*waiting, return_exceptions=True)
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "private, no-store, no-cache",

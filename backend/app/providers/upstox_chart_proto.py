@@ -57,6 +57,7 @@ full = message("FullFeed")
 field(full, "marketFF", 1, F.TYPE_MESSAGE, "MarketFullFeed")
 field(full, "indexFF", 2, F.TYPE_MESSAGE, "IndexFullFeed")
 feed = message("Feed")
+field(feed, "ltpc", 1, F.TYPE_MESSAGE, "LTPC")
 field(feed, "fullFeed", 2, F.TYPE_MESSAGE, "FullFeed")
 # Enum values have varint wire type; use int32 to fail closed on unknown states.
 info = message("MarketInfo")
