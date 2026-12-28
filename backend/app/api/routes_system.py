@@ -772,8 +772,9 @@ def search_symbols(
     q: str = Query(..., min_length=1),
     market: str = Query("IN", pattern="^(IN|US)$"),
     db: Session = Depends(get_db),
+    include_quotes: bool = True,
 ):
-    """Fast keyboard symbol search scoped to the active market with cached quotes."""
+    """Search instrument metadata; only legacy callers need cached quote rows."""
     query_str = q.strip().upper()
     market = market.upper()
 
@@ -815,8 +816,8 @@ def search_symbols(
                 })
                 seen.add(di.symbol)
 
-    # Attach latest quote price if available in LatestQuote table
-    if matches:
+    # Live visible-quote consumers can skip the redundant LatestQuote read.
+    if matches and include_quotes:
         match_syms = [m["symbol"] for m in matches]
         lq_rows = (
             db.query(LatestQuote)

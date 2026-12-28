@@ -141,8 +141,19 @@ def job_live_monitor_us(db):
     live_monitor.tick_market(market="US", db=db)
 
 
+def _kite_sync_ready() -> bool:
+    """Avoid opening a JobRun transaction for an already-known no-op.
+
+    A configured reader may restore its persisted session through the existing
+    negative-cache mechanism; never assume that an absent in-memory token means
+    no valid persisted session. Missing API key cannot authorize a read.
+    """
+    return bool(is_market_open("IN") and provider_manager.kite.api_key
+                and provider_manager.kite.is_authenticated())
+
+
 def job_kite_sync(db):
-    if is_market_open("IN") and provider_manager.kite.is_authenticated():
+    if _kite_sync_ready():
         logger.info("Syncing Kite Personal holdings and positions...")
         provider_manager.kite.holdings()
         provider_manager.kite.positions()
@@ -519,7 +530,7 @@ def start_scheduler():
             replace_existing=True,
         )
         scheduler.add_job(
-            log_job_execution("kite_sync", job_kite_sync),
+            log_job_execution("kite_sync", job_kite_sync, feature_enabled=_kite_sync_ready),
             IntervalTrigger(minutes=5),
             id="kite_sync",
             replace_existing=True,

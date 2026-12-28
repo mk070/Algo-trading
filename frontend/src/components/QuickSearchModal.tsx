@@ -58,7 +58,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        const matches = await apiClient.searchSymbols(query.trim(), currentMarket);
+        const matches = await apiClient.searchSymbols(query.trim(), currentMarket, currentMarket !== "IN");
         setResults(matches);
         setSelectedIndex(0);
       } catch (err) {

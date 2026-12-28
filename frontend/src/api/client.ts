@@ -484,8 +484,8 @@ export const apiClient = {
     return fetchJson(`${API_BASE}/market/pulse?market=${market}`);
   },
 
-  async searchSymbols(query: string, market: string = 'IN') {
-    return fetchJson(`${API_BASE}/search?q=${encodeURIComponent(query)}&market=${market}`);
+  async searchSymbols(query: string, market: string = 'IN', includeQuotes = true) {
+    return fetchJson(`${API_BASE}/search?q=${encodeURIComponent(query)}&market=${market}${includeQuotes ? '' : '&include_quotes=false'}`);
   },
 
   async getCustomAlerts(market?: string, activeOnly?: boolean) {
