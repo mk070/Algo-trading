@@ -118,6 +118,7 @@ test('lock workspace removes token and stops protected loaders until owner unloc
   await page.goto('/strategy-lab'); await expect(page.getByText(strategy.name)).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
   const count=registryReads;
+  await page.getByRole('button',{name:'More workspace actions'}).click();
   await page.getByRole('button',{name:'Lock workspace'}).click();
   await expect(page.getByRole('heading',{name:'Private workspace access'})).toBeVisible();
   expect(await page.evaluate(()=>sessionStorage.getItem('algo_trading_api_token'))).toBeNull();
