@@ -56,3 +56,42 @@ bulk scraping/redistribution permission:
 https://betanseapi.nseindia.com/static/companies-listing/xbrl-information
 https://betanseapi.nseindia.com/static/market-data/nse-data-policy
 No paid plan, broker orders, migration or production writes.
+
+## Implemented manual pilot (2026-12-28 evening)
+
+`backend/app/engine/fundamentals_pilot.py` is an opt-in, private local CLI, not an
+API route or scheduler. It uses the read-only Analytics token, no order-capable
+token fallback, exact qualified local NSE equity ISINs from a specified frozen
+discovery session, 5–10 unique symbols, and at most 3 GETs per symbol (30 max):
+key ratios, consolidated quarterly income, consolidated annual income.
+The shared discovery lease and existing rolling request ledger reserve every
+request before it starts; one request per two seconds or slower and immediate
+halt on auth, rate limit, unexpected HTTP or payload. The private-only report
+must be created beside the existing ignored discovery cache with a new
+`fundamentals_pilot_*.json` name. An existing report is not overwritten or
+rerun. No raw values, API payloads, credentials, market data history, Neon
+writes, new database dependency, or strategy/paper rules are introduced.
+Annual figures and provider change fields are never used as quarterly YoY.
+
+The first evening availability pilot succeeded on five frozen Dec 24
+qualified symbols with 15/15 HTTP 200 responses. The shared ledger confirmed
+15 completed reservations, >2 seconds minimum spacing and release of the
+lease. The original 737 qualified discovery results were unchanged. All
+five supplied some company ratios and sector benchmark availability; the
+benchmark definition and valuation observation date were not certified.
+All five offered exact annual year-ago pairs, but none offered the latest
+quarter's exact year-ago pair. No verified filing dates were available.
+Therefore this is source availability evidence only: no snapshot is eligible
+for Value Radar rule evaluation; its production database remains unchanged.
+The private per-symbol report is ignored and not part of this commit.
+
+To run another explicitly approved pilot after market close, supply the
+existing cache path, frozen target, 5–10 exact qualified symbols,
+a new ignored report filename, and the local owner's existing environment
+file to `python -m app.engine.fundamentals_pilot --source <cache> --target
+<YYYY-MM-DD> --symbols <symbols> --report <fresh-private-report.json>
+--env-file <local-env> --private-use`. Do not run automatically or from
+production. Stop on missing evidence; source-certified issuer filings,
+comparable peer median methodology and dates must be established before
+a real valuation snapshot is ingested. The provider terms permit private
+analysis only, not SaaS data display to other users.
