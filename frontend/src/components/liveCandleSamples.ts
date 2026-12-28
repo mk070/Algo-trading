@@ -38,7 +38,7 @@ function localSession(ms:number,market:ChartMarket) {
 }
 
 /** Require both server market-open flag and genuine local session/timestamp. */
-export interface VerifiedChartQuote { price:number; timestampMs:number; provider:string; sessionDate:string; }
+export interface VerifiedChartQuote { price:number; timestampMs:number; provider:string; sessionDate:string; providerTimestampMs?:number; receivedTimestampMs?:number; }
 export function verifiedChartQuote(raw: unknown, symbol:string, market:ChartMarket, nowMs=Date.now()):VerifiedChartQuote|null {
   if (!raw || typeof raw!=='object') return null;
   const q=raw as Record<string,unknown>;
@@ -48,10 +48,16 @@ export function verifiedChartQuote(raw: unknown, symbol:string, market:ChartMark
       typeof q.provider!=='string'||!SOURCES[market].has(q.provider)||
       (q.source!=null&&q.source!==q.provider)||typeof q.exchange_ts!=='string'||!/(?:Z|[+-]\d\d:\d\d)$/i.test(q.exchange_ts)) return null;
   const timestampMs=Date.parse(q.exchange_ts);
-  if (!Number.isFinite(timestampMs)||timestampMs>nowMs||nowMs-timestampMs>MAX_FRESH_SAMPLE_MS) return null;
+  const isoMs=(value:unknown)=>typeof value==='string'&&/(?:Z|[+-]\d\d:\d\d)$/i.test(value)?Date.parse(value):NaN;
+  const providerTimestampMs=isoMs(q.provider_ts), receivedTimestampMs=isoMs(q.received_ts);
+  const streamed=q.provider_ts!=null;
+  // The normalized WS relay validates provider/LTT/server receipt; tolerate at
+  // most two seconds of measured client clock skew only on that coherent frame.
+  if(streamed&&(!Number.isFinite(providerTimestampMs)||!Number.isFinite(receivedTimestampMs)||providerTimestampMs<timestampMs||providerTimestampMs-timestampMs>MAX_FRESH_SAMPLE_MS||receivedTimestampMs-providerTimestampMs < -2000||receivedTimestampMs-providerTimestampMs>MAX_FRESH_SAMPLE_MS||nowMs-receivedTimestampMs < -2000||nowMs-receivedTimestampMs>MAX_FRESH_SAMPLE_MS))return null;
+  if (!Number.isFinite(timestampMs)||timestampMs>nowMs+(streamed?2000:0)||nowMs-timestampMs>MAX_FRESH_SAMPLE_MS) return null;
   const trade=localSession(timestampMs,market),now=localSession(nowMs,market);
   if (!trade.open||!now.open||trade.date!==now.date) return null;
-  return {price:q.price,timestampMs,provider:q.provider,sessionDate:trade.date};
+  return {price:q.price,timestampMs,provider:q.provider,sessionDate:trade.date,providerTimestampMs:Number.isFinite(providerTimestampMs)?providerTimestampMs:undefined,receivedTimestampMs:Number.isFinite(receivedTimestampMs)?receivedTimestampMs:undefined};
 }
 
 export function findChartQuote(quotes: Record<string,unknown>,symbol:string,market:ChartMarket,nowMs=Date.now()):VerifiedChartQuote|null {
@@ -125,4 +131,45 @@ export function displayCandleSamples(base:CandleBar[],samples:CandleSample[]):Di
     return {time:s.time,open:b?.open??s.open,high:Math.max(b?.high??s.high,s.high),low:Math.min(b?.low??s.low,s.low),close:s.close,volume:Number.NaN,sampled:true};
   });
   return mergeCandles(base,provisional) as DisplayCandle[];
+}
+
+
+/** Exact provider OHLC only. Active or completed flags are checked against the exchange-aligned bucket. */
+export interface StreamProviderCandle {bar:CandleBar;completed:boolean;providerTimestampMs:number;sessionDate:string;}
+export function verifiedStreamCandles(raw:unknown,quote:VerifiedChartQuote,timeframe:string,market:ChartMarket,history:BarsHistory|null|undefined):StreamProviderCandle[]{
+  if(market!=='IN'||quote.provider!=='upstox'||!compatibleSampleHistory(history,quote)||!Number.isFinite(quote.providerTimestampMs)||!Array.isArray(raw))return [];
+  const tf=timeframe.toLowerCase(),expected=tf==='1m'?'I1':tf==='30m'?'I30':tf==='1d'?'1d':null;
+  if(!expected)return [];
+  const frame=quote.providerTimestampMs!;
+  const current=sampleBucket(frame,timeframe,market);
+  if(current==null)return [];
+  const result:StreamProviderCandle[]=[];
+  for(const c of raw){
+    if(!c||c.interval!==expected||typeof c.time!=='number'||!Number.isInteger(c.time)||typeof c.completed!=='boolean'||![c.open,c.high,c.low,c.close].every(marketPrice)||c.high<Math.max(c.open,c.low,c.close)||c.low>Math.min(c.open,c.high,c.close))continue;
+    const start=c.time*1000;
+    if(!Number.isFinite(start)||start>frame||start<frame-86_400_000)continue;
+    const session=localSession(start,market);
+    if(session.date!==quote.sessionDate)continue;
+    let time:string|number;
+    if(tf==='1d'){
+      // Day candle is dated by its actual provider timestamp's exchange date,
+      // not necessarily at market open. It is not complete within a live session.
+      if(c.completed||session.date!==current)continue;
+      time=session.date;
+    }else{
+      const interval=INTERVALS[tf]*60;
+      if(sampleBucket(start,timeframe,market)!==c.time)continue;
+      if(c.completed?(c.time+interval>Math.floor(frame/1000)||timeValue(c.time)>=timeValue(current)):(c.time!==current))continue;
+      time=c.time;
+    }
+    const volume=typeof c.volume==='number'&&Number.isFinite(c.volume)&&c.volume>=0?c.volume:Number.NaN;
+    result.push({bar:{time,open:c.open,high:c.high,low:c.low,close:c.close,volume},completed:c.completed,providerTimestampMs:frame,sessionDate:quote.sessionDate});
+  }
+  return result;
+}
+
+export function mergeStreamCandles(previous:StreamProviderCandle[],incoming:StreamProviderCandle[],sessionDate:string):StreamProviderCandle[]{
+  const byTime=new Map(previous.filter(c=>c.sessionDate===sessionDate).map(c=>[timeKey(c.bar.time),c]));
+  for(const c of incoming){const old=byTime.get(timeKey(c.bar.time));if(old&&(old.providerTimestampMs>c.providerTimestampMs||(old.completed&&!c.completed)))continue;byTime.set(timeKey(c.bar.time),c);}
+  return [...byTime.values()].sort((a,b)=>timeValue(a.bar.time)-timeValue(b.bar.time)).slice(-600);
 }

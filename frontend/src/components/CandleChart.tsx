@@ -39,7 +39,9 @@ import { apiClient, CandleBar, StrategyOverlay, BarsResponse, BarsHistory } from
 import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, longPositionPrimitive, validPlannedSetup, setupAnchorIndex, plannedSetupPrimitive } from './chartTradeOverlay';
 import { tradingViewChartUrl } from '../utils/tradingView';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
-import { applyCandleSample, CHART_QUOTE_POLL_MS, displayCandleSamples, findChartQuote, MAX_FRESH_SAMPLE_MS, reconcileCandleSamples, type CandleSample, type DisplayCandle, type VerifiedChartQuote } from './liveCandleSamples';
+import { applyCandleSample, CHART_QUOTE_POLL_MS, displayCandleSamples, findChartQuote, MAX_FRESH_SAMPLE_MS, reconcileCandleSamples, type CandleSample, type DisplayCandle, type VerifiedChartQuote, type StreamProviderCandle, verifiedChartQuote, verifiedStreamCandles, mergeStreamCandles, sampleBucket } from './liveCandleSamples';
+import { useChartMarketStream } from './useChartMarketStream';
+import type { ChartStreamEvent, ChartStreamStatus } from '../api/chartStream';
 
 export interface CandleChartProps {
   symbol: string;
@@ -54,6 +56,8 @@ export interface CandleChartProps {
   fullHeight?: boolean;
   /** Audit mode is a frozen, exact dataset. An empty dataset must not fall back to a stock quote. */
   auditMode?: boolean;
+  /** Hidden/covered chart modal does not own a live subscription. */
+  liveEnabled?: boolean;
   history?: BarsHistory | null;
   provider?: string | null;
   historyLoader?: (before: string, signal: AbortSignal) => Promise<{ bars: CandleBar[]; history?: BarsHistory | null }>;
@@ -130,6 +134,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   onClose,
   fullHeight = false,
   auditMode = false,
+  liveEnabled = true,
   history: initialHistory,
   provider: propProvider,
   historyLoader,
@@ -153,8 +158,18 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const [samples, setSamples] = useState<CandleSample[]>([]);
   const samplesRef = useRef<CandleSample[]>([]);
   const latestVerifiedRef = useRef<VerifiedChartQuote | null>(null);
-  const [sampleStatus,setSampleStatus] = useState<'WAITING'|'SAMPLED'|'QUOTE_ONLY'|'PAUSED'>('WAITING');
-  const displayBars = useMemo(() => displayCandleSamples(chartBars,samples),[chartBars,samples]);
+  const [sampleStatus,setSampleStatus] = useState<'WAITING'|'SAMPLED'|'QUOTE_ONLY'|'PAUSED'|'PROVIDER'>('WAITING');
+  const [streamBars,setStreamBars]=useState<StreamProviderCandle[]>([]);
+  const streamBarsRef=useRef<StreamProviderCandle[]>([]);
+  const replaceStreamBars=(next:StreamProviderCandle[])=>{if(next!==streamBarsRef.current){streamBarsRef.current=next;setStreamBars(next);}};
+  const [quoteTransport,setQuoteTransport]=useState<'REST'|'STREAM'>('REST');
+  const [streamStatus,setStreamStatus]=useState<ChartStreamStatus>('CONNECTING');
+  const streamFreshRef=useRef(0),streamConnectingRef=useRef(0);
+  const fallbackRefreshRef=useRef<(()=>void)|null>(null);
+  const [latency,setLatency]=useState<{ltt:number;frame?:number;received?:number;browser:number;paint?:number}|null>(null);
+  const paintFrameRef=useRef<number|null>(null),latencySequenceRef=useRef(0);
+  const visibleProviderBars=useMemo(()=>streamBars.length?mergeCandles(chartBars,streamBars.map(c=>c.bar)):chartBars,[chartBars,streamBars]);
+  const displayBars = useMemo(() => displayCandleSamples(visibleProviderBars,samples),[visibleProviderBars,samples]);
   const displayBarsRef = useRef<DisplayCandle[]>(displayBars);
   displayBarsRef.current = displayBars;
   const displayByTimeRef = useRef(new Map<string,DisplayCandle>());
@@ -235,16 +250,31 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const [priceFlash, setPriceFlash] = useState<'UP' | 'DOWN' | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Shared atomic sampler: REST snapshots and a future normalized market stream
-  // use this same verified-quote entry point, never strategy or paper state.
-  const acceptChartQuote = useCallback((quote:VerifiedChartQuote) => {
-    if(scopeRef.current!==scope||staticDataset)return;
+  // One atomic verified-quote entry point for broker stream and REST fallback.
+  // Exact provider stream OHLC can reconcile candles; LTP is always sampled.
+  const acceptChartQuote = useCallback((quote:VerifiedChartQuote,transport:'REST'|'STREAM'='REST',rawOhlc?:unknown) => {
+    if(scopeRef.current!==scope||staticDataset||!liveEnabled)return false;
     const last=latestVerifiedRef.current;
-    if(last&&quote.timestampMs<=last.timestampMs)return;
+    if(last&&quote.timestampMs<last.timestampMs)return false;
+    const newer=!last||quote.timestampMs>last.timestampMs;
+    const existing=streamBarsRef.current;
+    const incoming=transport==='STREAM'?verifiedStreamCandles(rawOhlc,quote,timeframe,market,historyRef.current):[];
+    const verifiedBars=incoming.length?mergeStreamCandles(existing,incoming,quote.sessionDate):existing;
+    if(verifiedBars!==existing)replaceStreamBars(verifiedBars);
+    const base=verifiedBars.length?mergeCandles(chartBarsRef.current,verifiedBars.map(c=>c.bar)):chartBarsRef.current;
+    const completed=new Set(verifiedBars.filter(c=>c.completed).map(c=>timeKey(c.bar.time)));
+    const previousSamples=samplesRef.current;
+    const pruned=completed.size?previousSamples.filter(c=>!completed.has(timeKey(c.time))):previousSamples;
+    let next:CandleSample[]|null=pruned;
+    const bucket=sampleBucket(quote.timestampMs,timeframe,market);
+    if(newer&&bucket!=null&&!completed.has(timeKey(bucket)))next=applyCandleSample(pruned,quote,timeframe,market,historyRef.current,base);
+    if(next!==null)replaceSamples(next);else if(pruned!==previousSamples)replaceSamples(pruned);
+    if(next?.length)setSampleStatus('SAMPLED');
+    else if(incoming.length)setSampleStatus('PROVIDER');
+    else if(newer)setSampleStatus('QUOTE_ONLY');
+    setQuoteTransport(transport);
+    if(!newer){return true;} // duplicate LTT may still carry an actual completed OHLC bar
     latestVerifiedRef.current=quote;
-    const next=applyCandleSample(samplesRef.current,quote,timeframe,market,historyRef.current,chartBarsRef.current);
-    if(next!==null){replaceSamples(next);setSampleStatus('SAMPLED');}
-    else {setSampleStatus('QUOTE_ONLY');}
     if(prevPriceRef.current!==null&&prevPriceRef.current!==quote.price){
       setPriceFlash(quote.price>prevPriceRef.current?'UP':'DOWN');
       if(flashTimerRef.current)clearTimeout(flashTimerRef.current);
@@ -253,8 +283,39 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     prevPriceRef.current=quote.price;
     setCurrentPrice(quote.price);setLastQuoteTime(new Date(quote.timestampMs).toISOString());
     setProviderName(quote.provider);setFeedStatus('LIVE');setMarketOpen(true);
-  },[scope,staticDataset,timeframe,market]);
+    // Browser-only timing: wall clocks may differ; next animation frame is
+    // an approximate render opportunity, not proof of server/frame latency.
+    const browser=Date.now(),start=performance.now(),seq=++latencySequenceRef.current;
+    const timing={ltt:quote.timestampMs,frame:quote.providerTimestampMs,received:quote.receivedTimestampMs,browser};
+    setLatency(timing);
+    if(paintFrameRef.current!=null)cancelAnimationFrame(paintFrameRef.current);
+    paintFrameRef.current=requestAnimationFrame(()=>{paintFrameRef.current=requestAnimationFrame(()=>{
+      if(scopeRef.current===scope&&latencySequenceRef.current===seq)setLatency({...timing,paint:Math.max(0,performance.now()-start)});
+    });});
+    return true;
+  },[scope,staticDataset,timeframe,market,liveEnabled]);
 
+  const handleStreamQuote=(event:ChartStreamEvent)=>{
+    if(scopeRef.current!==scope)return false;
+    const quote=verifiedChartQuote(event,symbol,market);
+    if(!quote)return false;
+    const accepted=acceptChartQuote(quote,'STREAM',event.ohlc);
+    if(accepted){streamFreshRef.current=Date.now();streamConnectingRef.current=0;setStreamStatus('LIVE');}
+    return accepted;
+  };
+  const handleStreamStatus=(status:ChartStreamStatus)=>{
+    if(scopeRef.current!==scope)return;
+    setStreamStatus(status);
+    if(status==='CONNECTING'){streamConnectingRef.current=Date.now();return;}
+    if(status==='LIVE')return;
+    streamFreshRef.current=0;streamConnectingRef.current=0;
+    if(status==='MARKET_CLOSED'){
+      replaceSamples([]);replaceStreamBars([]);latestVerifiedRef.current=null;
+      setMarketOpen(false);setFeedStatus('DELAYED');setSampleStatus('WAITING');return;
+    }
+    if(latestVerifiedRef.current&&quoteTransport==='STREAM'){setSampleStatus('PAUSED');setFeedStatus('STALE');}
+    if(isTabVisible())fallbackRefreshRef.current?.();
+  };
 
   const updateHistory = (value: BarsHistory | null) => {
     historyRef.current = value;
@@ -279,7 +340,18 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         const incomingHistory=data.history||null;
         // Authoritative completed bars replace the corresponding provisional
         // sample. Current-bucket samples keep the latest observed LTP close.
-        replaceSamples(reconcileCandleSamples(samplesRef.current,page,timeframe,market,incomingHistory,data.market_open===true));
+        // Stream-completed OHLC replaces stale partial candles until the
+        // provider REST history has caught up. Never retain it across closure.
+        const byTime=new Map(page.map(b=>[timeKey(b.time),b]));
+        const pageLast=page[page.length-1];
+        const retainedStream=data.market_open===true&&incomingHistory?.source==='upstox'&&incomingHistory?.price_basis==='provider_reported_ohlc'?streamBarsRef.current.filter(c=>{
+          const b=byTime.get(timeKey(c.bar.time));
+          return !c.completed||!b||!(timeValue(pageLast.time)>timeValue(c.bar.time)||(b.open===c.bar.open&&b.high===c.bar.high&&b.low===c.bar.low&&b.close===c.bar.close));
+        }):[];
+        replaceStreamBars(retainedStream);
+        const mergedPage=retainedStream.length?mergeCandles(page,retainedStream.map(c=>c.bar)):page;
+        const completed=new Set(retainedStream.filter(c=>c.completed).map(c=>timeKey(c.bar.time)));
+        replaceSamples(reconcileCandleSamples(samplesRef.current.filter(c=>!completed.has(timeKey(c.time))),mergedPage,timeframe,market,incomingHistory,data.market_open===true));
         setChartBars(old => isPolling ? mergeCandles(old, page) : page);
         if (!isPolling || !previous) updateHistory(incomingHistory);
         setMarketOpen(typeof data.market_open==='boolean'?data.market_open:null);
@@ -367,7 +439,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     isInitialLoadRef.current = true;
     userPanRangeRef.current = null;
     setHoveredBar(null);
-    latestVerifiedRef.current=null;replaceSamples([]);setSampleStatus('WAITING');prevPriceRef.current=null;
+    latestVerifiedRef.current=null;replaceSamples([]);replaceStreamBars([]);setSampleStatus('WAITING');prevPriceRef.current=null;
+    streamFreshRef.current=0;streamConnectingRef.current=0;setQuoteTransport('REST');setStreamStatus('CONNECTING');setLatency(null);latencySequenceRef.current++;
+    if(paintFrameRef.current!=null){cancelAnimationFrame(paintFrameRef.current);paintFrameRef.current=null;}
     if(flashTimerRef.current){clearTimeout(flashTimerRef.current);flashTimerRef.current=null;}
     setPriceFlash(null);
     setCurrentPrice(null);
@@ -390,7 +464,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   }, [fetchBarsData, initialBars, initialHistory, propProvider, propStrategyOverlay, staticDataset, auditMode]);
 
   useEffect(() => {
-    if (staticDataset) return;
+    if (staticDataset||!liveEnabled) return;
     const controller = new AbortController();
     let running = false;
     const timer = setInterval(async () => {
@@ -401,38 +475,50 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       }
     }, 60000);
     return () => { controller.abort(); clearInterval(timer); };
-  }, [fetchBarsData, market, staticDataset]);
+  }, [fetchBarsData, market, staticDataset,liveEnabled]);
 
   // Selected-chart REST sampling; this is not a tick stream. Keep existing
   // 10-second cadence, one in-flight request, abort on scope/unmount.
   useEffect(() => {
-    if (!symbol || staticDataset) return;
+    if (!symbol || staticDataset||!liveEnabled) return;
     const controller=new AbortController();
     let mounted=true,inFlight=false,lastStarted=Date.now();
     const streamTick=async()=>{
       if(!mounted||!isTabVisible())return;
       if(!isMarketOpenClient(market)){
         if(samplesRef.current.length)replaceSamples([]);
+        if(streamBarsRef.current.length)replaceStreamBars([]);
         if(latestVerifiedRef.current){latestVerifiedRef.current=null;setSampleStatus('WAITING');setMarketOpen(false);setFeedStatus('DELAYED');}
         return;
       }
       const last=latestVerifiedRef.current;
       if(last&&Date.now()-last.timestampMs>MAX_FRESH_SAMPLE_MS){setFeedStatus('STALE');setSampleStatus('PAUSED');}
+      // A valid broker stream suppresses REST, not just the connection's
+      // heartbeat. Bound the initial connection grace and recover on failure.
+      if(streamFreshRef.current&&Date.now()-streamFreshRef.current<=MAX_FRESH_SAMPLE_MS&&last&&Date.now()-last.timestampMs<=MAX_FRESH_SAMPLE_MS)return;
+      if(streamConnectingRef.current&&Date.now()-streamConnectingRef.current<CHART_QUOTE_POLL_MS)return;
+      if(streamConnectingRef.current){streamConnectingRef.current=0;setStreamStatus('STALE');}
       if(inFlight||Date.now()-lastStarted<CHART_QUOTE_POLL_MS)return;
       inFlight=true;lastStarted=Date.now();
       try{
         const quotes=await apiClient.getQuotes([symbol],market,controller.signal);
         if(!mounted||controller.signal.aborted||scopeRef.current!==scope)return;
+        const newest=latestVerifiedRef.current;
+        if(streamFreshRef.current&&Date.now()-streamFreshRef.current<=MAX_FRESH_SAMPLE_MS&&newest&&Date.now()-newest.timestampMs<=MAX_FRESH_SAMPLE_MS)return;
         const genuine=findChartQuote(quotes,symbol,market);
         if(genuine)acceptChartQuote(genuine);
       } catch { /* no synthetic bar, price or timestamp on failed requests */ }
       finally{inFlight=false;}
     };
+    fallbackRefreshRef.current=()=>{void streamTick();};
     const timer=setInterval(streamTick,CHART_QUOTE_POLL_MS);
     const onVisibility=()=>{if(isTabVisible())void streamTick();};
     document.addEventListener('visibilitychange',onVisibility);
-    return()=>{mounted=false;controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);if(flashTimerRef.current){clearTimeout(flashTimerRef.current);flashTimerRef.current=null;}};
-  },[symbol,market,scope,staticDataset,acceptChartQuote]);
+    return()=>{mounted=false;controller.abort();fallbackRefreshRef.current=null;clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);if(flashTimerRef.current){clearTimeout(flashTimerRef.current);flashTimerRef.current=null;}if(paintFrameRef.current!=null){cancelAnimationFrame(paintFrameRef.current);paintFrameRef.current=null;}};
+  },[symbol,market,scope,staticDataset,liveEnabled,acceptChartQuote]);
+
+  useChartMarketStream(symbol,market,!staticDataset&&liveEnabled,handleStreamQuote,handleStreamStatus,JSON.stringify([symbol,market]));
+  useEffect(()=>{if(!liveEnabled&&!staticDataset){streamFreshRef.current=0;streamConnectingRef.current=0;setSampleStatus('PAUSED');setFeedStatus('STALE');}},[liveEnabled,staticDataset]);
 
   // Trigger, Stop, Target effective values
   const planValid = !auditMode && validPlannedSetup(strategyData);
@@ -803,9 +889,16 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     if(!series||previous===displayBars||!displayBars.length)return;
     const same=(a:DisplayCandle,b:DisplayCandle)=>timeKey(a.time)===timeKey(b.time)&&a.open===b.open&&a.high===b.high&&a.low===b.low&&a.close===b.close&&a.sampled===b.sampled;
     const tail=Math.max(0,previous.length-1);
+    const scale=chartInstanceRef.current?.timeScale();
+    const range=scale?.getVisibleRange();
+    const millis=(value:Time)=>typeof value==='object'?Date.UTC(value.year,value.month-1,value.day):timeValue(value);
+    const pannedBack=Boolean(userInteracted.current&&range&&previous.length&&millis(range.to)<timeValue(previous[tail].time));
     const incremental=previous.length>0&&displayBars.length>=previous.length&&previous.slice(0,tail).every((b,i)=>same(b,displayBars[i]))&&timeKey(previous[tail].time)===timeKey(displayBars[tail].time);
     if(incremental){for(let i=tail;i<displayBars.length;i++)series.update(candleDatum(displayBars[i]));}
     else series.setData(displayBars.map(candleDatum));
+    // Explicitly keep a historical user range when streaming/reconciliation
+    // inserts a bar. Only an already-live view may naturally follow the edge.
+    if(pannedBack&&range&&scale){try{scale.setVisibleRange(range);}catch{ /* range may no longer exist on scope reset */ }}
     renderedBarsRef.current=displayBars;
   },[displayBars]);
 
@@ -1023,7 +1116,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
                   : 'text-slate-400'
               }
             >
-              {auditMode ? 'RECORDED' : marketOpen===false ? 'MARKET CLOSED' : sampleStatus==='SAMPLED'?'LIVE SAMPLED':sampleStatus==='QUOTE_ONLY'?'LIVE QUOTE ONLY':feedStatus==='LIVE'?'LIVE QUOTE / PROVIDER CANDLES':feedStatus}
+              {auditMode ? 'RECORDED' : marketOpen===false ? 'MARKET CLOSED' : sampleStatus==='SAMPLED'?(quoteTransport==='STREAM'?'LIVE BROKER SAMPLED':'LIVE REST SAMPLED'):sampleStatus==='PROVIDER'?'LIVE PROVIDER CANDLES':sampleStatus==='QUOTE_ONLY'?'LIVE QUOTE ONLY':feedStatus==='LIVE'?'LIVE QUOTE / PROVIDER CANDLES':feedStatus}
             </span>
             <span className="text-slate-600">|</span>
             <span className="text-slate-400 text-[10px]">{providerName}</span>
@@ -1054,7 +1147,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       )}
 
       {!staticDataset && marketOpen!==false && <div data-testid="chart-live-sampling" className="border-b border-slate-800 px-4 py-1.5 text-[11px] text-slate-400">
-        {sampleStatus==='SAMPLED'?'Live sampled candles · selected-chart quotes every ~10s; provider candles reconcile every 60s. Amber wicks indicate provisional prices. First observed quote is not an official opening; volume and indicators remain provider snapshots.':sampleStatus==='QUOTE_ONLY'?'Verified current quote; candle source/price basis is incompatible or unavailable. History remains unchanged.':sampleStatus==='PAUSED'?'Live sampling paused: no fresh verified quote. Previous observations retained, not live.':'Showing provider candles. Awaiting a verified current quote (no tick-by-tick claim).'}
+        {sampleStatus==='SAMPLED'?(quoteTransport==='STREAM'?'Live sampled candles · authenticated broker stream; official matching OHLC and 60s provider-history reconciliation.':'Live sampled candles · REST fallback every ~10s; provider-history reconciliation every 60s.')+' Amber wicks indicate provisional prices. First observed quote is not an official opening; volume and indicators remain provider snapshots.':sampleStatus==='PROVIDER'?'Live provider OHLC for this exact interval; no synthesized prices or volume.':sampleStatus==='QUOTE_ONLY'?'Verified current quote; candle source/price basis is incompatible or unavailable. History remains unchanged.':sampleStatus==='PAUSED'?'Live sampling paused: no fresh verified quote. Previous observations retained, not live.':'Showing provider candles. Awaiting a verified current quote (no tick-by-tick claim).'}
+        {market==='IN'&&<span data-testid="chart-stream-status" className="ml-2 text-slate-500">Broker stream: {streamStatus}</span>}
+        {latency&&<span data-testid="chart-quote-latency" title="Provider frame minus last trade; browser arrival minus backend receipt (wall-clock skew possible); next animation frame is an approximate render opportunity, not confirmed pixel paint." className="block mt-0.5 text-slate-500">LTT {new Date(latency.ltt).toLocaleTimeString()} · {latency.frame!=null?`frame − LTT ${latency.frame-latency.ltt} ms · `:''}{latency.received!=null?`arrival − relay ${latency.browser-latency.received} ms (approx.) · `:''}{latency.paint!=null?`render ~${Math.round(latency.paint)} ms`:''}</span>}
       </div>}
 
       {/* History controls: range changes zoom the observed data, never synthesize candles. */}

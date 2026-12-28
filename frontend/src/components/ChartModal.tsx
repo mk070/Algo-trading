@@ -84,6 +84,7 @@ const chartFocusables = (dialog: HTMLElement) => Array.from(dialog.querySelector
 
 export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol, market, trigger, stop, target, tradeContext, setupContext }) => {
   const [isFullScreen, setIsFullScreen] = useState(Boolean(setupContext));
+  const [liveVisible,setLiveVisible]=useState(false);
   const [loaded, setLoaded] = useState<{ path: string; data: TradeChartResponse } | null>(null);
   const [error, setError] = useState<{ path: string; message: string } | null>(null);
   const [retry, setRetry] = useState(0);
@@ -112,6 +113,9 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
     openChartDialogs.add(dialog);
     (closeRef.current || dialog).focus({ preventScroll: true });
     const isTop = () => visibleModal() === dialog;
+    const updateLiveVisibility=()=>setLiveVisible(isTop());
+    window.addEventListener('chart-modal-stack',updateLiveVisibility);
+    window.dispatchEvent(new Event('chart-modal-stack'));
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!isTop()) return;
       if (event.key === 'Escape') {
@@ -139,11 +143,13 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true);
       document.removeEventListener('focusin', handleFocus, true);
+      window.removeEventListener('chart-modal-stack',updateLiveVisibility);
       openChartDialogs.delete(dialog);
       if (openChartDialogs.size === 0) document.documentElement.style.overflow = previousRootOverflow;
       // Defer focus restoration until React removes the dialog. Strict Mode
       // may immediately re-register the same node during its effect replay.
       queueMicrotask(() => {
+        window.dispatchEvent(new Event('chart-modal-stack'));
         if (openChartDialogs.has(dialog)) return;
         const target = triggerFocusRef.current;
         triggerFocusRef.current = null;
@@ -238,7 +244,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
                 initialTimeframe={tradeData.timeframe || (fno ? '15m' : '1D')} bars={tradeData.bars}
                 auditMode history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
                 fullHeight={isFullScreen} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
-          ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen}/>}
+          ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen} liveEnabled={liveVisible}/>}
         </div>
         </div>
       </div>
