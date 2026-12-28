@@ -52,8 +52,8 @@ class Style(StrictModel):
 
 class Drawing(StrictModel):
     id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-    type: Literal["hline", "vline", "trendline", "ray", "rect", "fib", "text", "marker"]
-    anchors: Annotated[list[Anchor], Field(min_length=1, max_length=2)]
+    type: Literal["hline", "vline", "trendline", "ray", "rect", "fib", "text", "marker", "long_position", "short_position"]
+    anchors: Annotated[list[Anchor], Field(min_length=1, max_length=3)]
     style: Style
     text: Annotated[str, Field(max_length=160)] | None = None
     locked: bool = False
@@ -61,8 +61,18 @@ class Drawing(StrictModel):
 
     @model_validator(mode="after")
     def shape(self):
-        if len(self.anchors) != (2 if self.type in {"trendline", "ray", "rect", "fib"} else 1):
+        position = self.type in {"long_position", "short_position"}
+        count = 3 if position else 2 if self.type in {"trendline", "ray", "rect", "fib"} else 1
+        if len(self.anchors) != count:
             raise ValueError("Wrong anchor count")
+        if position:
+            # Visual only: entry, stop, target. Never an executable order.
+            entry, stop, target = self.anchors
+            ordered = stop.price < entry.price < target.price if self.type == "long_position" else target.price < entry.price < stop.price
+            if not ordered:
+                raise ValueError("Invalid visual position price ordering")
+            if type(entry.time) is not type(target.time) or target.time <= entry.time:
+                raise ValueError("Visual position target time must follow entry")
         if self.type == "text" and not (self.text or "").strip():
             raise ValueError("Text label required")
         if self.text and any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in self.text):

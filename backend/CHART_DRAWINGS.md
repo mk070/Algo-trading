@@ -16,7 +16,9 @@ a controlled history price-basis@source pair; source changes isolate drawings.
 Daily/weekly time anchors are calendar dates, intraday anchors UTC epoch seconds.
 PUT sends schema_version=1, base_revision, drawings. Returned scope/revision,
 drawing list and server updated_at describe exactly one document. IDs unique,
-prices finite positive, bounded style, plain text. 100 records, 32KiB encoded
+prices finite positive, bounded style, plain text. Visual long_position and
+short_position drawings store exactly three anchors (entry, stop, target),
+strict price ordering and a later target time; never actual trade actions. 100 records, 32KiB encoded
 document, 33KiB request limit, 256 docs per single owner; no OHLC, provider
 ticks, screenshots, credentials, order/strategy logic or arbitrary settings.
 

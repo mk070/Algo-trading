@@ -163,3 +163,14 @@ def test_option_scope_and_intraday_timestamp(ctx):
     assert put(client,drawings=[draw],params=params).status_code == 200
     assert get(client,params).json()["drawings"][0]["anchors"] == draw["anchors"]
     assert get(client,{**params,"instrument":"IN:NSE_FO|12346"}).json()["revision"] == 0
+
+@pytest.mark.parametrize("kind,prices", [("long_position",[100,90,120]),("short_position",[100,110,80])])
+def test_visual_position_round_trip(ctx,kind,prices):
+    client,factory=ctx
+    draw={**DRAW,"type":kind,"anchors":[{"time":"2026-12-22","price":prices[0]},{"time":"2026-12-22","price":prices[1]},{"time":"2026-12-24","price":prices[2]}]}
+    saved=put(client,drawings=[draw])
+    assert saved.status_code==200 and get(client).json()["drawings"][0]["anchors"]==draw["anchors"]
+    for bad in (list(reversed(draw["anchors"])),draw["anchors"][:2],[*draw["anchors"][:2],{**draw["anchors"][2],"time":"2026-12-21"}]):
+        assert put(client,1,[{**draw,"anchors":bad}]).status_code==422
+    with factory() as db:
+        assert db.query(SettingKV).count()==2
