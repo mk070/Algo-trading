@@ -109,5 +109,3 @@ export function summarizeShadow(day, rows, asOfMs, calendar) {
   const calendarStatus = !verifiedYear ? "UNVERIFIED_YEAR" : slots.length ? "REGULAR_BY_REPOSITORY_CALENDAR" : "NO_ELIGIBLE_BY_REPOSITORY_CALENDAR";
   return { day, asOfUtc: new Date(asOfMs).toISOString(), calendarStatus, counts, detail, evidence: "SHADOW_TIMING_ONLY_NOT_PAPER_EXECUTION" };
 }
-
-
