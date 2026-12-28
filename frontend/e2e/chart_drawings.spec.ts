@@ -110,3 +110,70 @@ test('native drawing controls create/edit/lock/hide/undo/delete and persist loca
   await expect(tools.getByRole('status')).toContainText('Drawing JSON imported on this device');
   expect(await stored()).toEqual([original]);expect(cloudWrites).toBe(2);
 });
+import {visualPositionRatio,validVisualPosition} from '../src/components/chartDrawingModel';
+
+test('long and short visual position validate price order and actual time span; render separate risk and reward regions',()=>{
+  const anchors=[{time:'2026-12-21',price:100},{time:'2026-12-21',price:90},{time:'2026-12-24',price:120}];
+  const long=createDrawing('long_position',anchors);
+  expect(validVisualPosition(long.type,anchors)).toBe(true);expect(visualPositionRatio(long)).toBe(2);
+  expect(validateDrawings([{...long,anchors:[anchors[0],anchors[2],anchors[1]]}])).toBeNull();
+  expect(validateDrawings([{...long,anchors:[anchors[0],anchors[1],{...anchors[2],time:anchors[0].time}]}])).toBeNull();
+  const short=createDrawing('short_position',[anchors[0],{...anchors[1],price:110},{...anchors[2],price:80}]);
+  expect(visualPositionRatio(short)).toBe(2);
+  const m={x:(t:string|number)=>t===anchors[0].time?20:80,y:(p:number)=>200-p,width:100,height:200};
+  expect(drawingShape(long,m)?.zones).toEqual([{x:20,y:100,w:60,h:10,color:'#f43f5e'},{x:20,y:80,w:60,h:20,color:'#10b981'}]);
+  expect(drawingShape(short,m)?.zones).toEqual([{x:20,y:90,w:60,h:10,color:'#f43f5e'},{x:20,y:100,w:60,h:20,color:'#10b981'}]);
+});
+
+for(const mobile of [false,true])test('native '+(mobile?'mobile short':'desktop long')+' position marks actual anchors and editable visual RR only',async({page})=>{
+  test.setTimeout(60000);
+  await page.setViewportSize(mobile?{width:390,height:844}:{width:1280,height:900});
+  await page.addInitScript(()=>sessionStorage.setItem('algo_trading_api_token','fixture-owner'));
+  await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
+  let mutationCount=0,cloudCalls=0;
+  let cloud:any={schema_version:1,scope:{instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'},revision:0,drawings:[]};
+  const bars=Array.from({length:24},(_,i)=>({time:'2026-12-'+String(i+1).padStart(2,'0'),open:100+i,high:104+i,low:98+i,close:102+i,volume:1000}));
+  await page.route(url=>url.pathname.startsWith('/api/'),async r=>{
+    const url=new URL(r.request().url()),path=url.pathname;
+    if(r.request().method()!=='GET')mutationCount++;
+    if(path.endsWith('/chart-drawings')){
+      cloudCalls++;expect(r.request().headers().authorization).toBe('Bearer fixture-owner');
+      if(r.request().method()==='PUT'){
+        const payload=r.request().postDataJSON();expect(payload.base_revision).toBe(0);expect(payload.drawings[0].type).toBe(mobile?'short_position':'long_position');expect(payload.drawings[0].anchors).toHaveLength(3);
+        cloud={...cloud,revision:1,drawings:payload.drawings};return r.fulfill({json:cloud});
+      }
+      return r.fulfill({json:cloud});
+    }
+    if(path.startsWith('/api/bars/'))return r.fulfill({json:{symbol:path.split('/').pop(),market:'IN',timeframe:'1d',provider:'upstox',feed_status:'DELAYED',market_open:false,bars,history:{...source,has_more:false}}});
+    if(path.endsWith('/plan'))return r.fulfill({status:503,json:{detail:'No saved plan'}});
+    if(path.endsWith('/quotes'))return r.fulfill({json:{}});
+    if(path.endsWith('/quote-stream')||path.endsWith('/chart-stream'))return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"status","status":"MARKET_CLOSED"}\n\n'});
+    return r.fulfill({json:[]});
+  });
+  await page.goto('/');await page.getByTestId('market-pulse-RELIANCE').click();const modal=page.getByRole('dialog');
+  await expect(modal.getByTestId('chart-ready')).toBeVisible();
+  if(mobile){await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});await modal.getByRole('button',{name:'Maximize chart'}).click();await modal.getByRole('button',{name:'Tools & data +'}).click();}
+  const tools=modal.getByTestId('chart-drawing-workspace');
+  const plot=modal.getByTestId('chart-ready').locator('canvas').filter({visible:true});
+  const click=async(x:number,y:number)=>{const boxes=await plot.evaluateAll(cs=>cs.map(c=>{const r=c.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};}));const b=boxes.sort((a,b)=>b.width*b.height-a.width*a.height)[0];await page.mouse.click(b.x+b.width*x,b.y+b.height*y);};
+  await tools.getByRole('combobox',{name:'Drawing tool'}).selectOption(mobile?'short_position':'long_position');
+  await click(.35,.4);await expect(tools.getByRole('status')).toContainText('Select stop candle and price.');
+  await click(.52,mobile ? .25 : .58);await expect(tools.getByText('Select target candle and price (target candle after entry).')).toBeVisible();
+  await click(.72,mobile ? .65 : .2);await expect(tools.getByTestId('drawing-risk-reward')).toContainText('R:R');
+  await expect(tools.getByText('Visual planning only', {exact:false})).toBeVisible();
+  const key=scopeKey({instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'});
+  const stored=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)??'[]'),key);
+  expect((await stored())[0].anchors).toHaveLength(3);
+  expect((await stored())[0].anchors.every((a:any)=>bars.some(b=>b.time===a.time))).toBeTruthy();
+  await tools.getByRole('button',{name:'Edit drawing'}).click();
+  await tools.getByLabel('Entry price').fill('100');await tools.getByLabel('Stop price').fill(mobile?'110':'90');await tools.getByLabel('Target price').fill(mobile?'80':'120');
+  await tools.getByRole('button',{name:'Save edit'}).click();await expect(tools.getByTestId('drawing-risk-reward')).toContainText('R:R 2.00');
+  await tools.getByRole('button',{name:'Lock drawing',exact:true}).click();await expect(tools.getByRole('button',{name:'Delete drawing'})).toBeDisabled();
+  expect(mutationCount).toBe(0);expect(cloudCalls).toBe(0);
+  await tools.getByRole('button',{name:'Save cloud'}).click();await expect(tools.getByRole('status')).toContainText('Cloud saved revision 1');
+  expect(mutationCount).toBe(1);expect(cloudCalls).toBe(2);
+  await tools.getByRole('button',{name:'Undo',exact:true}).click();await expect(tools.getByRole('button',{name:'Objects (1)'})).toBeVisible();expect((await stored())[0].locked).toBe(false);
+  page.once('dialog',d=>d.accept());await tools.getByRole('button',{name:'Load cloud'}).click();await expect(tools.getByRole('status')).toContainText('Cloud document loaded at revision 1');
+  expect((await stored())[0].locked).toBe(true);expect(mutationCount).toBe(1);expect(cloudCalls).toBe(3);
+  if(mobile){await modal.getByRole('button',{name:'Tools & data -'}).click();await expect(modal.getByTestId('chart-ready')).toBeVisible();}
+});

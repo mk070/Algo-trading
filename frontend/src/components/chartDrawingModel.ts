@@ -1,6 +1,6 @@
 import type { Time } from 'lightweight-charts';
 
-export const DRAWING_TYPES = ['hline','vline','trendline','ray','rect','fib','text','marker'] as const;
+export const DRAWING_TYPES = ['hline','vline','trendline','ray','rect','fib','text','marker','long_position','short_position'] as const;
 export type DrawingType = typeof DRAWING_TYPES[number];
 export type DrawingTool = 'cursor' | DrawingType;
 export type DrawingTime = string | number;
@@ -10,8 +10,21 @@ export type ChartDrawing = {id:string;type:DrawingType;anchors:DrawingAnchor[];s
 export type DrawingScope = {instrument:string;basis:string;scope:string};
 export const MAX_DRAWINGS=100, MAX_DOCUMENT_BYTES=32768, MAX_TEXT=160;
 export const DEFAULT_DRAWING_STYLE:DrawingStyle={color:'#38bdf8',width:2,dash:'solid'};
-export const DRAWING_LABEL:Record<DrawingType,string>={hline:'Horizontal level',vline:'Vertical level',trendline:'Trendline',ray:'Ray',rect:'Rectangle',fib:'Fibonacci',text:'Text note',marker:'Marker'};
-export const anchorCount=(t:DrawingType)=>['trendline','ray','rect','fib'].includes(t)?2:1;
+export const DRAWING_LABEL:Record<DrawingType,string>={hline:'Horizontal level',vline:'Vertical level',trendline:'Trendline',ray:'Ray',rect:'Rectangle',fib:'Fibonacci',text:'Text note',marker:'Marker',long_position:'Long position (visual)',short_position:'Short position (visual)'};
+export const positionTool=(t:DrawingType|string)=>t==='long_position'||t==='short_position';
+export const anchorCount=(t:DrawingType)=>positionTool(t)?3:['trendline','ray','rect','fib'].includes(t)?2:1;
+export const positionAnchorName=(i:number)=>['Entry','Stop','Target'][i]??'Anchor';
+export function validVisualPosition(type:DrawingType,anchors:DrawingAnchor[]):boolean {
+  if(!positionTool(type))return true;
+  if(anchors.length!==3||!anchors.every(validAnchor))return false;
+  const [entry,stop,target]=anchors;
+  if(typeof entry.time!==typeof target.time||target.time<=entry.time)return false;
+  return type==='long_position'?stop.price<entry.price&&entry.price<target.price:target.price<entry.price&&entry.price<stop.price;
+}
+export function visualPositionRatio(d:ChartDrawing):number|null {
+  if(!positionTool(d.type)||!validVisualPosition(d.type,d.anchors))return null;
+  const [e,s,t]=d.anchors;return Math.abs(t.price-e.price)/Math.abs(e.price-s.price);
+}
 const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
 export function validTime(v:unknown):v is DrawingTime {
   if(typeof v==='number') return Number.isSafeInteger(v)&&v>=315532800&&v<=4102444800;
@@ -32,7 +45,7 @@ export function validAnchor(a:unknown):a is DrawingAnchor {
 export function validDrawing(d:unknown):d is ChartDrawing {
   if(!d||typeof d!=='object'||Object.keys(d).some(k=>!['id','type','anchors','style','text','locked','hidden'].includes(k)))return false;const x=d as ChartDrawing;
   return typeof x.id==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(x.id)&&DRAWING_TYPES.includes(x.type)&&
-    Array.isArray(x.anchors)&&x.anchors.length===anchorCount(x.type)&&x.anchors.every(validAnchor)&&
+    Array.isArray(x.anchors)&&x.anchors.length===anchorCount(x.type)&&x.anchors.every(validAnchor)&&validVisualPosition(x.type,x.anchors)&&
     Boolean(x.style&&!Object.keys(x.style).some(k=>!['color','width','dash'].includes(k))&&/^#[0-9a-fA-F]{6}$/.test(x.style.color)&&Number.isInteger(x.style.width)&&x.style.width>=1&&x.style.width<=4&&['solid','dashed','dotted'].includes(x.style.dash))&&
     typeof x.locked==='boolean'&&typeof x.hidden==='boolean'&&(x.text==null||typeof x.text==='string'&&x.text.length<=MAX_TEXT&&!Array.from(x.text).some(c=>{const n=c.codePointAt(0)!;return n<32||n===127||n>=0xD800&&n<=0xDFFF;}))&&
     (x.type!=='text'||!!x.text?.trim());
