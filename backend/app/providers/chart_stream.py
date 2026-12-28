@@ -1,0 +1,593 @@
+"""Private, read-only *display* market stream. No orders, paper or DB writes."""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import math
+import re
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+import requests
+import websocket
+from google.protobuf.message import DecodeError
+
+from app.engine.calendars import (
+    NSE_TRADING_HOLIDAYS, get_session_hours, is_exchange_holiday,
+)
+from app.providers.upstox_chart_proto import FeedResponse
+from app.providers.upstox_provider import INDEX_INSTRUMENT_MAP
+from app.settings import settings
+
+IST = ZoneInfo("Asia/Kolkata")
+UTC = dt.timezone.utc
+MAX_KEYS = 6
+MAX_SUBSCRIBERS = 12
+MAX_FRAME = 1_048_576
+MAX_AGE_MS = 20_000
+# Provider and host clocks need not match precisely. Preserve both original
+# timestamps, never substitute receipt time. Reject more than 2s future skew.
+MAX_CLOCK_SKEW_MS = 2_000
+NORMAL_OPEN = 2
+SUBSCRIBER_LIFETIME_SEC = 15 * 60
+AUTH_URL = "https://api.upstox.com/v3/feed/market-data-feed/authorize"
+SEARCH_URL = "https://api.upstox.com/v2/instruments/search"
+_SYMBOL = re.compile(r"[A-Z0-9^&. -]{1,50}\Z")
+_ISIN = re.compile(r"IN[A-Z0-9]{9}[0-9]\Z")
+
+
+class StreamUnavailable(Exception):
+    """Only a coarse safe reason; exclude upstream response or auth URL."""
+    def __init__(self, reason: str, retry_after: float = 15):
+        self.reason = reason
+        self.retry_after = retry_after
+        super().__init__(reason)
+
+
+def analytics_token() -> str:
+    # Intentionally no fallback to a trading-scoped access token.
+    token = str(settings.upstox_analytics_token or "").strip().strip('"').strip("'")
+    return "" if not token or token.lower().startswith("your_") or token.lower() == "placeholder" else token
+
+
+def continuous_open(now: dt.datetime) -> bool:
+    local = now.astimezone(IST)
+    day = local.date()
+    if not any(x.year == day.year for x in NSE_TRADING_HOLIDAYS) or is_exchange_holiday("IN", day):
+        return False
+    try:
+        start, end, _ = get_session_hours("IN", day)
+    except ValueError:
+        return False
+    # Deliberately do not extend to CAS/after-close or unreviewed special sessions.
+    return day.weekday() < 5 and start == dt.time(9, 15) and end == dt.time(15, 30) and start <= local.time() < end
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(UTC)
+
+
+def _ms_stamp(ms: int) -> dt.datetime:
+    return dt.datetime.fromtimestamp(ms / 1000, UTC)
+
+
+def _retry_after(response, default=30.) -> float:
+    try:
+        return max(default, min(300., float(response.headers.get("Retry-After", default))))
+    except (ValueError, TypeError):
+        return default
+
+
+def _http_json(url: str, token: str, *, params=None, request_get=requests.get) -> dict:
+    try:
+        response = request_get(url, params=params, headers={"Authorization": "Bearer " + token,
+                               "Accept": "application/json"}, timeout=(4, 8), allow_redirects=False)
+        if response.status_code == 429:
+            raise StreamUnavailable("UPSTOX_RATE_LIMIT", _retry_after(response, 30.))
+        if response.status_code in (401, 403):
+            raise StreamUnavailable("ANALYTICS_AUTH_UNAVAILABLE", 120.)
+        if response.status_code != 200:
+            raise StreamUnavailable("UPSTOX_REQUEST_UNAVAILABLE")
+        body = response.json()
+        if not isinstance(body, dict) or body.get("status") != "success":
+            raise StreamUnavailable("UPSTOX_RESPONSE_UNAVAILABLE")
+        return body
+    except StreamUnavailable:
+        raise
+    except Exception:
+        # HTTP exceptions can include the authorized socket URL; never log or chain.
+        raise StreamUnavailable("UPSTOX_REQUEST_UNAVAILABLE") from None
+
+
+def _split_symbol(symbol: str) -> tuple[str, str, Optional[str]]:
+    s = symbol.strip().upper()
+    exchange = None
+    if s.startswith(("NSE:", "BSE:")):
+        exchange, s = s.split(":", 1)
+    if s.endswith((".NS", ".BO")):
+        suffix = "NSE" if s.endswith(".NS") else "BSE"
+        if exchange and suffix != exchange:
+            raise StreamUnavailable("SYMBOL_EXCHANGE_MISMATCH")
+        exchange, s = suffix, s[:-3]
+    if not _SYMBOL.fullmatch(s) or "|" in s:
+        raise StreamUnavailable("UNSUPPORTED_CHART_SYMBOL")
+    aliases = {**INDEX_INSTRUMENT_MAP, "NIFTY 50": "NSE_INDEX|Nifty 50", "NIFTY BANK": "NSE_INDEX|Nifty Bank"}
+    key = aliases.get(s)
+    if key:
+        index_exchange = key.split("_", 1)[0]
+        if exchange and exchange != index_exchange:
+            raise StreamUnavailable("SYMBOL_EXCHANGE_MISMATCH")
+        return index_exchange, s, key
+    return exchange or "NSE", s, None
+
+
+class InstrumentResolver:
+    """Resolve exact trading symbol + exchange; one bounded GET on cache miss.
+
+    Uses the official instrument search endpoint for BSE (its equity series are
+    not always EQ), and NSE symbols absent from the already loaded NSE master.
+    Never treat BSE and NSE aliases as interchangeable.
+    """
+    def __init__(self, token: Callable[[], str] = analytics_token, request_get=requests.get, known=None):
+        self.token, self.request_get, self.known = token, request_get, known
+        self.lock = threading.Lock()
+        self.cache = OrderedDict()
+        self.retry_at = 0.
+
+    def resolve(self, symbol: str, market: str) -> str:
+        if market != "IN":
+            raise StreamUnavailable("UPSTOX_INDIAN_MARKET_ONLY")
+        exchange, clean, fixed = _split_symbol(symbol)
+        if not self.token():
+            raise StreamUnavailable("ANALYTICS_TOKEN_NOT_CONFIGURED")
+        if fixed:
+            return fixed
+        cache_key = (exchange, clean)
+        now = time.monotonic()
+        if not self.lock.acquire(blocking=False):
+            raise StreamUnavailable("INSTRUMENT_RESOLUTION_BUSY")
+        try:
+            cached = self.cache.get(cache_key)
+            if cached and now < cached[0]:
+                self.cache.move_to_end(cache_key)
+                if cached[1]:
+                    return cached[1]
+                raise StreamUnavailable("EXACT_INSTRUMENT_UNAVAILABLE")
+            if exchange == "NSE" and self.known is not None:
+                key = self.known(clean)
+                if isinstance(key, str) and key.startswith("NSE_EQ|") and _ISIN.fullmatch(key.split("|", 1)[1]):
+                    return self._remember(cache_key, key)
+            # Don't let rapid symbol changes poll or download entire masters.
+            if now < self.retry_at:
+                raise StreamUnavailable("INSTRUMENT_RESOLUTION_COOLDOWN")
+            self.retry_at = now + 1.
+            try:
+                body = _http_json(SEARCH_URL, self.token(), params={
+                    "query": clean, "exchanges": exchange, "segments": "EQ,INDEX",
+                    "page_number": 1, "records": 30}, request_get=self.request_get)
+            except StreamUnavailable as exc:
+                self.retry_at = time.monotonic() + exc.retry_after
+                raise
+            matches = set()
+            page = (body.get("meta_data") or {}).get("page") or {}
+            if not isinstance(page, dict) or (isinstance(page.get("total_pages"), int) and page["total_pages"] > 1):
+                self._remember(cache_key, None)
+                raise StreamUnavailable("EXACT_INSTRUMENT_SEARCH_AMBIGUOUS")
+            items = body.get("data")
+            if not isinstance(items, list):
+                raise StreamUnavailable("INSTRUMENT_RESOLUTION_UNAVAILABLE")
+            for item in items[:30]:
+                if not isinstance(item, dict) or str(item.get("exchange", "")).upper() != exchange:
+                    continue
+                if str(item.get("trading_symbol", "")).strip().upper() != clean:
+                    continue
+                segment, key = item.get("segment"), item.get("instrument_key")
+                if not isinstance(key, str) or len(key) > 80:
+                    continue
+                if segment == exchange + "_EQ" and key.startswith(segment + "|") and _ISIN.fullmatch(key.split("|", 1)[1]):
+                    if exchange == "NSE" and item.get("instrument_type") != "EQ":
+                        continue
+                    matches.add(key)
+                elif segment == exchange + "_INDEX" and key.startswith(segment + "|"):
+                    matches.add(key)
+            # Never choose the first partial/ambiguous result, even if only
+            # one of many later pages matches the requested alias.
+            key = next(iter(matches)) if len(matches) == 1 else None
+            if not key:
+                self._remember(cache_key, None)
+                raise StreamUnavailable("EXACT_INSTRUMENT_UNAVAILABLE")
+            return self._remember(cache_key, key)
+        finally:
+            self.lock.release()
+
+    def _remember(self, cache_key, key):
+        self.cache[cache_key] = (time.monotonic() + (86400. if key else 60.), key)
+        self.cache.move_to_end(cache_key)
+        while len(self.cache) > 256:
+            self.cache.popitem(last=False)
+        return key
+
+
+class UpstoxSocket:
+    """One authorized market-data socket, no automatic redirects/retries."""
+    def __init__(self, token: str):
+        body = _http_json(AUTH_URL, token)
+        uri = (body.get("data") or {}).get("authorized_redirect_uri")
+        if not isinstance(uri, str):
+            raise StreamUnavailable("WEBSOCKET_AUTH_URL_UNAVAILABLE")
+        parsed = urlparse(uri)
+        hostname = (parsed.hostname or "").lower()
+        if (parsed.scheme != "wss" or not hostname.endswith(".upstox.com")
+                or parsed.username or parsed.password or parsed.port not in (None, 443)):
+            raise StreamUnavailable("UNEXPECTED_WEBSOCKET_HOST")
+        try:
+            self.socket = websocket.create_connection(uri, timeout=5., redirect_limit=0)
+            self.socket.settimeout(0.75)
+        except Exception:
+            raise StreamUnavailable("UPSTOX_WEBSOCKET_UNAVAILABLE") from None
+
+    def send(self, method, keys):
+        if keys:
+            command = {"guid": uuid.uuid4().hex, "method": method,
+                       "data": {"mode": "full", "instrumentKeys": sorted(keys)}}
+            self.socket.send(json.dumps(command).encode(), opcode=websocket.ABNF.OPCODE_BINARY)
+
+    def receive(self):
+        try:
+            data = self.socket.recv()
+        except websocket.WebSocketTimeoutException:
+            return None
+        if not data:
+            raise StreamUnavailable("UPSTREAM_DISCONNECTED")
+        return data
+
+    def close(self):
+        try:
+            self.socket.close(timeout=0.5)
+        except Exception:
+            pass
+
+
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _normalize_ohlc(feed, provider_ms: int, now: dt.datetime) -> list[dict]:
+    day = now.astimezone(IST).date()
+    start = dt.datetime.combine(day, dt.time(9, 15), IST)
+    end = dt.datetime.combine(day, dt.time(15, 30), IST)
+    out = {}
+    items = feed.marketOHLC.ohlc if feed.HasField("marketOHLC") else []
+    for bar in list(items)[:12]:
+        interval = bar.interval
+        if interval not in ("1d", "I1", "I30") or not 0 < bar.ts <= provider_ms:
+            continue
+        try:
+            stamp = _ms_stamp(bar.ts).astimezone(IST)
+        except (ValueError, OverflowError, OSError):
+            continue
+        prices = (bar.open, bar.high, bar.low, bar.close)
+        if stamp.date() != day or not all(_number(p) and p > 0 for p in prices):
+            continue
+        o, h, l, c = prices
+        if h < max(o, l, c) or l > min(o, h, c):
+            continue
+        if interval == "1d":
+            if stamp.time() != dt.time(0):
+                continue
+            cutoff = end
+        else:
+            minutes = 1 if interval == "I1" else 30
+            offset = (stamp - start).total_seconds()
+            if not start <= stamp < end or offset % (minutes * 60):
+                continue
+            cutoff = min(stamp + dt.timedelta(minutes=minutes), end)
+        # Proto3 omits default zero; do not invent volume for an index.
+        volume = bar.vol if bar.vol > 0 else None
+        item = {"interval": interval, "time": bar.ts // 1000, "open": o, "high": h,
+                "low": l, "close": c, "volume": volume,
+                "completed": provider_ms >= int(cutoff.timestamp() * 1000)}
+        if interval not in out or item["time"] > out[interval]["time"]:
+            out[interval] = item
+    return list(out.values())
+
+
+class FrameNormalizer:
+    """Validate instrument, market status and original clock fields, not receipt-time guesses."""
+    def __init__(self):
+        self.segments = {}
+        self.cas = set()
+        self.last = {}
+
+    def clear(self, keys):
+        for key in keys:
+            self.last.pop(key, None)
+
+    def decode(self, raw, desired: set[str], now: dt.datetime) -> list[dict]:
+        if not isinstance(raw, bytes) or len(raw) > MAX_FRAME or not continuous_open(now):
+            return []
+        try:
+            resp = FeedResponse.FromString(raw)
+        except DecodeError:
+            return []
+        now_ms = int(now.timestamp() * 1000)
+        p_ms = resp.currentTs
+        if not p_ms or not -MAX_CLOCK_SKEW_MS <= now_ms - p_ms <= MAX_AGE_MS:
+            return []
+        if resp.type == 2 and resp.HasField("marketInfo"):
+            self.segments.update(dict(resp.marketInfo.segmentStatus))
+            # CAS can be announced as a status prior to auction; local continuous
+            # window is the primary cap and indicative trade fields are rejected.
+            self.cas = set(resp.marketInfo.casMarketStatus.keys())
+            return []
+        if resp.type not in (0, 1):
+            return []
+        events = []
+        for key in desired & set(resp.feeds):
+            segment = key.split("|", 1)[0]
+            if self.segments.get(segment) != NORMAL_OPEN or segment in self.cas:
+                continue
+            f = resp.feeds[key]
+            if not f.HasField("fullFeed"):
+                continue
+            expected = "indexFF" if segment.endswith("_INDEX") else "marketFF"
+            wrong = "marketFF" if expected == "indexFF" else "indexFF"
+            if not f.fullFeed.HasField(expected) or f.fullFeed.HasField(wrong):
+                continue
+            ff = getattr(f.fullFeed, expected)
+            if not ff.HasField("ltpc") or (expected == "marketFF" and ff.iep):
+                continue
+            ltpc = ff.ltpc
+            ltt, price = ltpc.ltt, ltpc.ltp
+            if not ltt or ltpc.iep or not _number(price) or price <= 0:
+                continue
+            if not 0 <= p_ms - ltt <= MAX_AGE_MS or not -MAX_CLOCK_SKEW_MS <= now_ms - ltt <= MAX_AGE_MS:
+                continue
+            try:
+                stamp, provider_at = _ms_stamp(ltt), _ms_stamp(p_ms)
+                if not continuous_open(stamp) or stamp.astimezone(IST).date() != now.astimezone(IST).date():
+                    continue
+            except (ValueError, OverflowError, OSError):
+                continue
+            previous = self.last.get(key)
+            if previous and (ltt < previous[0] or p_ms <= previous[1] or (ltt == previous[0] and price != previous[2])):
+                continue
+            self.last[key] = (ltt, p_ms, price)
+            prior_close = ltpc.cp if _number(ltpc.cp) and ltpc.cp > 0 else None
+            events.append({"type": "quote", "instrument_key": key, "provider": "upstox",
+                           "prev_close": prior_close,
+                           "change": round(price - prior_close, 8) if prior_close else None,
+                           "change_pct": round((price - prior_close) / prior_close * 100, 8) if prior_close else None,
+                           "price": price, "exchange_ts": stamp.isoformat(),
+                           "received_ts": now.isoformat(), "provider_ts": provider_at.isoformat(),
+                           "freshness": "FRESH", "realtime": True, "market_session_open": True,
+                           "ohlc": _normalize_ohlc(ff, p_ms, now)})
+        return events
+
+
+def status_event(symbol, market, status, reason):
+    return {"type": "status", "symbol": symbol, "market": market, "provider": "upstox",
+            "status": status, "reason": reason}
+
+
+@dataclass(eq=False)
+class Subscriber:
+    symbol: str
+    market: str
+    key: str
+    loop: asyncio.AbstractEventLoop
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=1))
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    pending: Optional[dict] = None
+    scheduled: bool = False
+    closed: bool = False
+
+    def publish(self, event: dict):
+        # One pending call_soon callback and one latest queue item per viewer.
+        # A slow mobile tab cannot accumulate an unbounded thread/async backlog.
+        with self.lock:
+            if self.closed:
+                return
+            self.pending = {**event, "symbol": self.symbol, "market": self.market}
+            if self.scheduled:
+                return
+            self.scheduled = True
+        try:
+            self.loop.call_soon_threadsafe(self._flush)
+        except RuntimeError:
+            self.abort()
+
+    def _flush(self):
+        with self.lock:
+            data, self.pending, self.scheduled = self.pending, None, False
+            if self.closed or data is None:
+                return
+        if self.queue.full():
+            self.queue.get_nowait()
+        self.queue.put_nowait(data)
+
+    def abort(self):
+        with self.lock:
+            self.closed = True
+            self.pending = None
+
+
+class ChartStreamHub:
+    """One upstream connection per process, demand-driven/ref-counted."""
+
+    def __init__(self, *, token=analytics_token, factory=UpstoxSocket, now=_now,
+                 max_keys=MAX_KEYS, max_subscribers=MAX_SUBSCRIBERS):
+        self.token, self.factory, self.now = token, factory, now
+        self.max_keys, self.max_subscribers = max_keys, max_subscribers
+        self.cv = threading.Condition()
+        self.subscribers: set[Subscriber] = set()
+        self.thread = None
+        self.stopping = False
+
+    def subscribe(self, symbol, market, key, loop) -> Subscriber:
+        sub = Subscriber(symbol, market, key, loop)
+        with self.cv:
+            if self.stopping:
+                raise StreamUnavailable("STREAM_SHUTTING_DOWN")
+            self.subscribers = {s for s in self.subscribers if not s.closed}
+            if len(self.subscribers) >= self.max_subscribers or len({s.key for s in self.subscribers} | {key}) > self.max_keys:
+                raise StreamUnavailable("VISIBLE_CHART_STREAM_CAP")
+            self.subscribers.add(sub)
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._run, name="private_chart_stream", daemon=True)
+                self.thread.start()
+            self.cv.notify_all()
+        return sub
+
+    def unsubscribe(self, sub):
+        sub.abort()
+        with self.cv:
+            self.subscribers.discard(sub)
+            self.cv.notify_all()
+
+    def startup(self):
+        # A new ASGI lifespan may reuse the object in local test servers.
+        # Never allow a second worker if an earlier shutdown is still in flight.
+        with self.cv:
+            if self.stopping and (self.thread is None or not self.thread.is_alive()):
+                self.stopping = False
+                self.thread = None
+
+    def close(self):
+        with self.cv:
+            self.stopping = True
+            for sub in self.subscribers:
+                sub.abort()
+            self.subscribers.clear()
+            self.cv.notify_all()
+            worker = self.thread
+        if worker and worker is not threading.current_thread():
+            worker.join(timeout=6.)
+
+    def _desired(self):
+        with self.cv:
+            self.subscribers = {s for s in self.subscribers if not s.closed}
+            return {s.key for s in self.subscribers}
+
+    def _broadcast(self, event, key=None):
+        with self.cv:
+            viewers = [s for s in self.subscribers if not s.closed and (key is None or s.key == key)]
+        for sub in viewers:
+            sub.publish(event)
+
+    def _status(self, status, reason, key=None):
+        self._broadcast({"type": "status", "provider": "upstox", "status": status, "reason": reason}, key)
+
+    def _wait(self, seconds=None):
+        with self.cv:
+            if not self.stopping:
+                self.cv.wait(timeout=seconds)
+
+    def _run(self):
+        sock = None
+        active = set()
+        normalizer = FrameNormalizer()
+        retry_at, backoff = 0., 5.
+        last_valid = {}
+        last_ltt_ms = {}
+        last_status = {}
+        def close():
+            nonlocal sock, active, normalizer
+            if sock is not None:
+                sock.close()
+                sock = None
+            active = set()
+            normalizer = FrameNormalizer()
+            last_valid.clear()
+            last_ltt_ms.clear()
+            last_status.clear()
+        try:
+            while not self.stopping:
+                desired = self._desired()
+                if not desired:
+                    close()
+                    with self.cv:
+                        self.cv.wait_for(lambda: self.stopping or bool(self.subscribers))
+                    continue
+                if not continuous_open(self.now()):
+                    close()
+                    self._status("MARKET_CLOSED", "CONTINUOUS_SESSION_CLOSED")
+                    self._wait(5.)
+                    continue
+                if time.monotonic() < retry_at:
+                    self._wait(min(1., retry_at - time.monotonic()))
+                    continue
+                try:
+                    if sock is None:
+                        self._status("CONNECTING", "OPENING_READ_ONLY_UPSTOX_FEED")
+                        token = self.token()
+                        if not token:
+                            raise StreamUnavailable("ANALYTICS_TOKEN_NOT_CONFIGURED", 120.)
+                        sock = self.factory(token)
+                    desired = self._desired()
+                    if not desired:
+                        close()
+                        continue
+                    removed, added = active - desired, desired - active
+                    if removed:
+                        sock.send("unsub", removed)
+                        normalizer.clear(removed)
+                        for key in removed:
+                            last_valid.pop(key, None)
+                            last_ltt_ms.pop(key, None)
+                            last_status.pop(key, None)
+                    if added:
+                        sock.send("sub", added)
+                        for key in added:
+                            last_valid[key] = time.monotonic()
+                    active = desired
+                    raw = sock.receive()
+                    received_ns = time.monotonic_ns()
+                    received_at = self.now()
+                    if raw is not None:
+                        for event in normalizer.decode(raw, active & self._desired(), received_at):
+                            key = event["instrument_key"]
+                            last_valid[key] = time.monotonic()
+                            last_ltt_ms[key] = normalizer.last[key][0]
+                            last_status[key] = "LIVE"
+                            event["_received_monotonic_ns"] = received_ns
+                            self._broadcast(event, key)
+                            backoff = 5.
+                    for key in active:
+                        segment = key.split("|", 1)[0]
+                        non_open = (segment in normalizer.segments and
+                                    normalizer.segments[segment] != NORMAL_OPEN) or segment in normalizer.cas
+                        stale = (time.monotonic() - last_valid.get(key, 0.) > MAX_AGE_MS / 1000
+                                 or (key in last_ltt_ms and
+                                     int(self.now().timestamp()*1000) - last_ltt_ms[key] > MAX_AGE_MS))
+                        if (stale or non_open) and last_status.get(key) != "STALE":
+                            last_status[key] = "STALE"
+                            self._status("STALE", "PROVIDER_CONTINUOUS_SESSION_NOT_OPEN" if non_open
+                                         else "NO_FRESH_DISPLAY_QUOTE", key)
+                except Exception as exc:
+                    reason = exc.reason if isinstance(exc, StreamUnavailable) else "UPSTREAM_DISCONNECTED"
+                    delay = exc.retry_after if isinstance(exc, StreamUnavailable) else backoff
+                    close()
+                    retry_at = time.monotonic() + max(delay, backoff)
+                    backoff = min(120., backoff * 2)
+                    self._status("DISCONNECTED", reason)
+        finally:
+            close()
+
+
+# The existing NSE provider master is reused in-memory only; never invoke its
+# refresh path or read/write the database from the streaming service.
+def _cached_nse_key(symbol):
+    from app.providers.manager import provider_manager
+    return provider_manager.upstox.instrument_map.get(symbol)
+
+
+resolver = InstrumentResolver(known=_cached_nse_key)
+hub = ChartStreamHub()

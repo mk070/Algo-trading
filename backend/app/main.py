@@ -85,6 +85,8 @@ def verify_token(
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
+    from app.providers.chart_stream import hub as chart_hub
+    chart_hub.startup()
     logger.info("Starting Swing Trading Intelligence Platform Backend...")
     readiness = init_db()
     app.state.db_readiness = readiness
@@ -92,7 +94,11 @@ async def lifespan(app: FastAPI):
         # Keep health/diagnostic endpoints available, but do not start jobs that
         # can fail or write to an unverified database schema.
         logger.warning("Database not ready; background jobs paused until restart with reviewed migrations.")
-        yield
+        try:
+            yield
+        finally:
+            from app.providers.chart_stream import hub as chart_hub
+            chart_hub.close()
         return
     # Cache instruments in non-blocking background thread on boot so Uvicorn starts immediately
     import threading
@@ -136,10 +142,13 @@ async def lifespan(app: FastAPI):
 
         threading.Thread(target=_async_lab_catchup, daemon=True, name="lab_paper_catchup").start()
 
-    yield
-    # Shutdown
-    logger.info("Shutting down background scheduler...")
-    stop_scheduler()
+    try:
+        yield
+    finally:
+        from app.providers.chart_stream import hub as chart_hub
+        chart_hub.close()
+        logger.info("Shutting down background scheduler...")
+        stop_scheduler()
 
 
 app = FastAPI(
@@ -214,6 +223,8 @@ app.include_router(paper_trading_router, prefix="/api", tags=["Paper Trading & R
 app.include_router(lab_router, dependencies=protected_api)
 app.include_router(lab_paper_router, dependencies=protected_api)
 app.include_router(fno_router, dependencies=protected_api)
+from app.api.routes_chart_stream import router as chart_stream_router
+app.include_router(chart_stream_router, dependencies=protected_api)
 app.include_router(ai_router, prefix="/api", tags=["AI Research"], dependencies=protected_api)
 
 
