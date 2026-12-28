@@ -274,20 +274,8 @@ def job_universe_master_sync(db):
 
 
 def job_refresh_fundamentals_weekly(db):
-    """Weekly fundamentals refresh for top liquid universe equities."""
-    from app.engine.universe import universe_manager
-    from app.engine.fundamentals_engine import fundamentals_engine
-    logger.info("Executing scheduled weekly fundamental snapshots refresh...")
-    universe = universe_manager.load_universe("IN")
-    liquid_symbols = [s.symbol for s in universe if s.tier in ("Large", "Mid")][:100]
-    for sym in liquid_symbols:
-        try:
-            fundamentals_engine.fetch_and_store_yfinance(sym, market="IN", db=db)
-        except Exception as e:
-            logger.debug(f"Weekly fundamentals skip {sym}: {e}")
-    logger.info(f"Weekly fundamental snapshots refresh completed for {len(liquid_symbols)} symbols.")
-
-
+    """No automatic source is implemented; owner CSV imports are unaffected."""
+    raise RuntimeError("Automatic fundamentals source not implemented; manual verified import only")
 
 
 def get_last_successful_paper_run(db) -> Optional[datetime.date]:
@@ -550,12 +538,9 @@ def start_scheduler():
             id="universe_master_sync",
             replace_existing=True,
         )
-        scheduler.add_job(
-            log_job_execution("fundamentals_weekly", job_refresh_fundamentals_weekly),
-            CronTrigger(day_of_week="sun", hour=4, minute=0, timezone=ZoneInfo("Asia/Kolkata")),
-            id="fundamentals_weekly",
-            replace_existing=True,
-        )
+        # No automatic source adapter exists. Do not wake Neon or falsely
+        # record successful refreshes for a nonexistent ingestion method.
+        logger.info("Automatic fundamental refresh unavailable; verified manual import only.")
         scheduler.start()
         logger.info("Background job scheduler started.")
 

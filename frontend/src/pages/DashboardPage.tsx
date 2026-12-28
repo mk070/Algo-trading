@@ -40,6 +40,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   const mounted = useRef(false);
   const planRequest = useRef(0);
   const valueRequest = useRef(0);
+  const valueInFlight = useRef<{market: 'IN' | 'US'; promise: ReturnType<typeof apiClient.getValueRadar>} | null>(null);
   const [valueIdeas, setValueIdeas] = useState<any[]>([]);
   const [valueRadarSummary, setValueRadarSummary] = useState<any>(null);
   const [valueRadarExplanation, setValueRadarExplanation] = useState<string>('');
@@ -75,8 +76,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
     const request = ++valueRequest.current;
     setValueLoading(true);
     setValueError(false);
+    const pending = valueInFlight.current?.market === currentMarket ? valueInFlight.current : {market: currentMarket, promise: apiClient.getValueRadar(currentMarket)};
+    valueInFlight.current = pending;
     try {
-      const res = await apiClient.getValueRadar(currentMarket);
+      const res = await pending.promise;
       if (!mounted.current || request !== valueRequest.current) return;
       updateValueRadar(res);
     } catch {
@@ -86,6 +89,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       setValueRadarExplanation('');
       setValueError(true);
     } finally {
+      if (valueInFlight.current === pending) valueInFlight.current = null;
       if (mounted.current && request === valueRequest.current) setValueLoading(false);
     }
   };
@@ -94,7 +98,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
     const request = ++planRequest.current;
     if (!isSilent) setLoading(true);
     setPlanError(null);
-    void fetchValueRadar();
+    if (!isSilent) void fetchValueRadar();
     try {
       const data = validatePlan(await apiClient.getTradePlan(currentMarket));
       if (!mounted.current || request !== planRequest.current) return;
@@ -132,6 +136,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         if (!mounted.current) return;
         if (statusRes.status === 'COMPLETED') {
           await fetchPlan(true);
+          void fetchValueRadar();
           return;
         }
         if (statusRes.status === 'FAILED') throw new Error('Background scan failed');
@@ -345,7 +350,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       </div>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-        <div className="flex items-center justify-between"><div><h2 className="text-sm font-bold text-slate-100">Value Radar <span className="ml-1 rounded border border-amber-800 px-1.5 py-0.5 text-[9px] text-amber-300">RESEARCH IDEA</span></h2><p className="mt-1 text-[10px] text-slate-500">Cheap stocks can stay cheap. Every idea still goes through the normal pipeline and risk checks.</p></div><span className="font-mono text-xs text-slate-400">{valueLoading ? 'Checking…' : valueError ? 'Unavailable' : `${valueIdeas.length} ideas`}</span></div>
+        <div className="flex items-center justify-between"><div><h2 className="text-sm font-bold text-slate-100">Value Radar <span className="ml-1 rounded border border-amber-800 px-1.5 py-0.5 text-[9px] text-amber-300">RESEARCH IDEA</span></h2><p className="mt-1 text-[10px] text-slate-500">Cheap stocks can stay cheap. Every idea still goes through the normal pipeline and risk checks.</p></div><span className="font-mono text-xs text-slate-400">{valueLoading ? 'Checking…' : valueError ? 'Unavailable' : valueRadarSummary?.status === 'NOT_EVALUATED' || valueRadarSummary?.with_fundamentals === 0 ? 'Not evaluated' : `${valueIdeas.length} ideas`}</span></div>
         {valueLoading ? <p role="status" className="mt-3 text-xs text-slate-400">Checking stored research ideas…</p>
           : valueError ? <div role="alert" className="mt-3 text-xs text-amber-300">Value Radar unavailable. <button onClick={() => void fetchValueRadar()} className="underline min-h-[44px] px-2">Retry research</button></div>
           : valueIdeas.length ? (
@@ -378,18 +383,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
           </div>
         ) : (
           <div className="mt-3 text-xs text-slate-400 bg-slate-950/40 border border-slate-800/80 rounded-lg p-3">
+            <button type="button" onClick={() => void fetchValueRadar()} className="mb-2 text-xs text-cyan-300 underline min-h-[44px]">Refresh fundamentals coverage</button>
             <p className="font-medium text-slate-300">
-              {valueRadarExplanation || 'No stored snapshots currently meet the research criteria.'}
+              {valueRadarSummary?.with_fundamentals === 0 ? 'No stored fundamental data. Valuation, quality, growth and technical rules have not been evaluated; no stock has been rejected by these criteria.' : valueRadarExplanation || 'No evaluated research ideas are available.'}
             </p>
             {valueRadarSummary && (
               <div className="mt-2 flex flex-wrap gap-3 font-mono text-[10px] text-slate-500 border-t border-slate-800/60 pt-2">
-                <span>Total Scanned: <strong className="text-slate-300">{valueRadarSummary.total_scanned}</strong></span>
-                <span>With Fundamentals: <strong className="text-slate-300">{valueRadarSummary.with_fundamentals}</strong></span>
-                <span>No Data: <strong className="text-slate-400">{valueRadarSummary.no_fundamentals}</strong></span>
-                <span>Failed Valuation: <strong className="text-amber-400">{valueRadarSummary.excluded_valuation}</strong></span>
-                <span>Failed Quality: <strong className="text-amber-400">{valueRadarSummary.excluded_quality}</strong></span>
-                <span>Failed Growth: <strong className="text-rose-400">{valueRadarSummary.excluded_growth}</strong></span>
-                <span>Not Stabilising: <strong className="text-slate-400">{valueRadarSummary.excluded_stabilizing}</strong></span>
+                <span>Instrument inventory: <strong className="text-slate-300">{valueRadarSummary.inventory_count ?? valueRadarSummary.total_scanned ?? "Unknown"}</strong></span>
+                <span>With fundamentals: <strong className="text-slate-300">{valueRadarSummary.with_fundamentals ?? "Unknown"}</strong></span>
+                <span>Valuation evaluated: <strong className="text-slate-300">{valueRadarSummary.evaluated_valuation ?? (valueRadarSummary.with_fundamentals === 0 ? 0 : "Unknown")}</strong></span>
+                <span>Snapshot as of: <strong className="text-slate-300">{valueRadarSummary.latest_snapshot_as_of ?? "Unavailable"}</strong></span>
+                <span>Missing fundamentals: <strong className="text-slate-400">{valueRadarSummary.no_fundamentals ?? "Unknown"}</strong></span>
+                <span>Valuation rejection: <strong className="text-slate-400">{valueRadarSummary.with_fundamentals === 0 ? "Not evaluated" : valueRadarSummary.excluded_valuation ?? "Not evaluated"}</strong></span>
+                <span>Quality rejection: <strong className="text-slate-400">{valueRadarSummary.with_fundamentals === 0 ? "Not evaluated" : valueRadarSummary.excluded_quality ?? "Not evaluated"}</strong></span>
+                <span>Growth rejection: <strong className="text-slate-400">{valueRadarSummary.with_fundamentals === 0 ? "Not evaluated" : valueRadarSummary.excluded_growth ?? "Not evaluated"}</strong></span>
+                <span>Not stabilising: <strong className="text-slate-400">{valueRadarSummary.with_fundamentals === 0 ? "Not evaluated" : valueRadarSummary.excluded_stabilizing ?? "Not evaluated"}</strong></span>
               </div>
             )}
           </div>

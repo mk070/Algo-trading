@@ -360,4 +360,4 @@ def test_value_radar_criteria_and_why_zero_breakdown():
     assert summary["excluded_quality"] == 1   # POOR_QUALITY
     assert len(res["ideas"]) == 1
     assert res["ideas"][0]["symbol"] == "CHEAP_PASS"
-    assert "scanned" in res["explanation"]
+    assert "inventory" in res["explanation"]

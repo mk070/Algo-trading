@@ -1,12 +1,16 @@
 import datetime
 import json
 import logging
+import math
+from sqlalchemy import func, case
 from typing import Any, Dict, List, Optional
 import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
-from app.models import FundamentalSnapshot, Instrument, DailyBar
+from app.models import FundamentalSnapshot, Instrument, DailyBar, Scan, Signal
+from app.engine.calendars import get_last_completed_trading_session, get_expected_trading_days
+from app.engine.corporate_actions import VERIFIED_SPLITS
 from app.settings import settings
 from app.engine.fundamentals_engine import fundamentals_engine
 
@@ -22,6 +26,47 @@ class ValueRadarEngine:
     def __init__(self):
         self.cfg = settings.fundamentals_config
 
+    @staticmethod
+    def _persisted_technical(session, symbols, market, completed):
+        """Only completed, consecutive daily bars from a consistent market source.
+        Aggregate inside SQL; return at most one small row per covered symbol.
+        A below-SMA stock without current base-scan evidence remains UNKNOWN.
+        """
+        if not symbols:
+            return {}
+        dates = get_expected_trading_days(market, completed - datetime.timedelta(days=400), completed)[-200:]
+        if len(dates) != 200:
+            return {}
+        # Explicitly market-specific provider sources; yfinance symbols may collide
+        # across IN/US in DailyBar's legacy symbol/date primary key.
+        sources = ("upstox", "angelone") if market == "IN" else ("alpaca_iex",)
+        price = case((DailyBar.is_split_adjusted.is_(True), DailyBar.split_adj_close), else_=DailyBar.close)
+        rows = (session.query(DailyBar.symbol, func.count(), func.min(DailyBar.source),
+                              func.max(DailyBar.source), func.avg(price),
+                              func.max(case((DailyBar.date == completed, price), else_=None)),
+                              func.sum(case((DailyBar.is_split_adjusted.is_(True), 1), else_=0)))
+                .filter(DailyBar.symbol.in_(symbols), DailyBar.date.in_(dates),
+                        DailyBar.source.in_(sources), price > 0, price < 1e12)
+                .group_by(DailyBar.symbol).all())
+        result = {}
+        for sym, count, source_min, source_max, sma, last, adjusted in rows:
+            if adjusted not in (0,200) or (adjusted == 0 and any(dates[0] <= action['ex_date'] <= completed for action in VERIFIED_SPLITS.get(sym,[]))):
+                continue
+            if count == 200 and source_min == source_max and sma and last and math.isfinite(sma) and math.isfinite(last):
+                if last >= sma:
+                    result[sym] = "ABOVE_200_SMA"
+        # Only a persisted valid base from the latest completed scan may qualify.
+        # Absence is not automatically negative (scan may cover a different universe).
+        bases = (session.query(Signal.symbol).join(Scan, Signal.scan_id == Scan.id)
+                 .filter(Scan.market == market, Scan.session_date == completed,
+                         Signal.market == market, Signal.symbol.in_(symbols),
+                         Signal.setup.in_(("VCP", "PULLBACK")), Signal.trigger > 0,
+                         Signal.state.in_(("WATCHLIST", "APPROACHING", "PRE_BREAKOUT_WATCHLIST")),
+                         Signal.valid_until >= completed).distinct().all())
+        for (sym,) in bases:
+            result.setdefault(sym, "VALID_BASE")
+        return result
+
     def evaluate_universe(
         self,
         market: str = "IN",
@@ -36,19 +81,19 @@ class ValueRadarEngine:
             # 1. Fetch universe symbols if not provided
             symbols = candidate_symbols
             instrument_map = {}
-            if not symbols:
-                inst_rows = session.query(Instrument).filter(Instrument.market == market, Instrument.active == True).all()
+            if symbols is None:
+                inst_rows = session.query(Instrument.symbol, Instrument.universe_tier, Instrument.sector).filter(Instrument.market == market, Instrument.active == True).all()
                 if inst_rows:
                     symbols = [r.symbol for r in inst_rows]
                     instrument_map = {r.symbol: r for r in inst_rows}
                 else:
-                    # Fallback to distinct symbols in DailyBar
-                    bars_syms = session.query(DailyBar.symbol).distinct().all()
-                    symbols = [r[0] for r in bars_syms]
+                    # DailyBar has no market identity; do not borrow other markets.
+                    symbols = []
 
             # 2. Fetch all latest fundamental snapshots
-            snapshots = fundamentals_engine.get_all_latest_snapshots(market=market, db=session)
+            snapshots = fundamentals_engine.get_all_latest_snapshots(market=market, db=session, strict=True)
 
+            symbols = list(dict.fromkeys(symbols or []))
             total_scanned = len(symbols)
             with_fundamentals = 0
             no_fundamentals = 0
@@ -67,6 +112,11 @@ class ValueRadarEngine:
             min_tier_val = tier_weights.get(min_tier, 1)
 
             ideas = []
+            unknown = {stage: 0 for stage in ("valuation", "quality", "growth", "stabilizing")}
+            as_of_dates = []
+            sources = set()
+            growth_candidates = []
+            completed = get_last_completed_trading_session(market)
 
             for sym in symbols:
                 inst = instrument_map.get(sym)
@@ -82,37 +132,41 @@ class ValueRadarEngine:
 
                 # Fundamental snapshot check
                 snap = snapshots.get(sym)
-                if not snap:
+                if not snap or getattr(snap, "completeness", None) == "NONE" or (getattr(snap, "as_of", None) and snap.as_of > datetime.date.today()):
                     no_fundamentals += 1
                     continue
                 with_fundamentals += 1
+                as_of = getattr(snap, "as_of", None)
+                if as_of:
+                    as_of_dates.append(as_of)
+                source = getattr(snap, "source", None)
+                if source:
+                    sources.add(source)
 
-                lights_dict = {}
-                if snap.lights_json:
-                    try:
-                        lights_dict = json.loads(snap.lights_json)
-                    except Exception:
-                        lights_dict = {}
-                if not lights_dict:
-                    lights_dict = fundamentals_engine.evaluate_traffic_lights(sym, {
-                        "revenue_yoy": snap.revenue_yoy,
-                        "profit_yoy": snap.profit_yoy,
-                        "op_margin": snap.op_margin,
-                        "roce": snap.roce,
-                        "roe": snap.roe,
-                        "debt_equity": snap.debt_equity,
-                        "interest_coverage": snap.interest_coverage,
-                        "pe": snap.pe,
-                        "sector_median_pe": snap.sector_median_pe,
-                        "promoter_holding": snap.promoter_holding,
-                        "pledge_pct": snap.pledge_pct,
-                    }, sector=sector, market=market)
+                lights_dict = fundamentals_engine.evaluate_traffic_lights(sym, {
+                    "revenue_yoy": snap.revenue_yoy,
+                    "profit_yoy": snap.profit_yoy,
+                    "op_margin": snap.op_margin,
+                    "roce": snap.roce,
+                    "roe": snap.roe,
+                    "debt_equity": snap.debt_equity,
+                    "interest_coverage": snap.interest_coverage,
+                    "pe": snap.pe,
+                    "sector_median_pe": snap.sector_median_pe,
+                    "promoter_holding": snap.promoter_holding,
+                    "pledge_pct": snap.pledge_pct,
+                    "source": source or "UNKNOWN",
+                    "period_end": getattr(snap, "period_end", None),
+                }, sector=sector, market=market)
 
                 lights = {l.get("metric"): l for l in lights_dict.get("lights", [])}
 
                 # 1. Valuation Criterion: GREEN or YELLOW versus sector median
                 val_light = next((l for name, l in lights.items() if "Valuation:" in name), None)
                 val_status = val_light.get("status") if val_light else "UNKNOWN"
+                if val_status == "UNKNOWN":
+                    unknown["valuation"] += 1
+                    continue
                 if val_status not in ("GREEN", "YELLOW"):
                     excluded_valuation += 1
                     continue
@@ -121,6 +175,9 @@ class ValueRadarEngine:
                 # 2. Quality Criterion: ROCE or ROE at least YELLOW
                 quality_light = next((l for name, l in lights.items() if name in ("ROCE", "ROE")), None)
                 quality_status = quality_light.get("status") if quality_light else "UNKNOWN"
+                if quality_status == "UNKNOWN":
+                    unknown["quality"] += 1
+                    continue
                 if quality_status not in ("GREEN", "YELLOW"):
                     excluded_quality += 1
                     continue
@@ -131,25 +188,37 @@ class ValueRadarEngine:
                 if any(l.get("status") == "RED" for l in growth_lights):
                     excluded_growth += 1
                     continue
+                if len(growth_lights) != 2 or any(l.get("status") not in ("GREEN", "YELLOW") for l in growth_lights):
+                    unknown["growth"] += 1
+                    continue
                 passed_growth += 1
+                growth_candidates.append((sym, tier, sector, lights_dict, val_light, quality_light, growth_lights))
+
+            stored = self._persisted_technical(session, [x[0] for x in growth_candidates], market, completed) if bars_dict is None and setups_dict is None else {}
+            for sym, tier, sector, lights_dict, val_light, quality_light, growth_lights in growth_candidates:
 
                 # 4. Technical Stabilising Condition: Above 200 SMA or valid base forming
                 df = bars_dict.get(sym) if bars_dict else None
                 cand = setups_dict.get(sym) if setups_dict else None
 
-                above_200 = False
-                base_forming = False
+                above_200 = stored.get(sym) == "ABOVE_200_SMA"
+                base_forming = stored.get(sym) == "VALID_BASE"
+                known_bars = False
 
                 if df is not None and len(df) >= 200 and "close" in df.columns:
                     last_close = float(df["close"].iloc[-1])
                     sma200 = float(df["close"].rolling(200).mean().iloc[-1] or 0.0)
-                    above_200 = (last_close >= sma200)
+                    known_bars = math.isfinite(last_close) and math.isfinite(sma200) and last_close > 0 and sma200 > 0
+                    above_200 = known_bars and last_close >= sma200
 
                 if cand is not None and getattr(cand, "trigger", 0) > 0:
                     base_forming = True
 
                 if not (above_200 or base_forming):
-                    excluded_stabilizing += 1
+                    if known_bars and setups_dict is not None:
+                        excluded_stabilizing += 1
+                    else:
+                        unknown["stabilizing"] += 1
                     continue
                 passed_stabilizing += 1
 
@@ -182,29 +251,44 @@ class ValueRadarEngine:
                 })
 
             summary = {
+                # Legacy alias is inventory, not evaluated count.
                 "total_scanned": total_scanned,
+                "inventory_count": total_scanned,
+                "evaluated_valuation": passed_valuation + excluded_valuation,
+                "coverage_pct": round(with_fundamentals / total_scanned * 100, 2) if total_scanned else None,
+                "latest_snapshot_as_of": max(as_of_dates).isoformat() if as_of_dates else None,
+                "sources": sorted(sources),
+                "expected_technical_session": completed.isoformat(),
+                "technical_through": completed.isoformat() if passed_stabilizing and bars_dict is None and setups_dict is None else None,
+                "status": "NOT_EVALUATED" if not (passed_valuation + excluded_valuation) else "EVALUATED",
+
                 "with_fundamentals": with_fundamentals,
                 "no_fundamentals": no_fundamentals,
                 "passed_tier": passed_tier,
                 "excluded_tier": excluded_tier,
-                "passed_valuation": passed_valuation,
-                "excluded_valuation": excluded_valuation,
-                "passed_quality": passed_quality,
-                "excluded_quality": excluded_quality,
-                "passed_growth": passed_growth,
-                "excluded_growth": excluded_growth,
-                "passed_stabilizing": passed_stabilizing,
-                "excluded_stabilizing": excluded_stabilizing,
+                "passed_valuation": passed_valuation if passed_valuation + excluded_valuation else None,
+                "unknown_valuation": unknown["valuation"],
+                "excluded_valuation": excluded_valuation if passed_valuation + excluded_valuation else None,
+                "passed_quality": passed_quality if passed_quality + excluded_quality else None,
+                "unknown_quality": unknown["quality"],
+                "excluded_quality": excluded_quality if passed_quality + excluded_quality else None,
+                "passed_growth": passed_growth if passed_growth + excluded_growth else None,
+                "unknown_growth": unknown["growth"],
+                "excluded_growth": excluded_growth if passed_growth + excluded_growth else None,
+                "passed_stabilizing": passed_stabilizing if passed_stabilizing + excluded_stabilizing else None,
+                "unknown_stabilizing": unknown["stabilizing"],
+                "excluded_stabilizing": excluded_stabilizing if passed_stabilizing + excluded_stabilizing else None,
                 "total_ideas": len(ideas),
             }
 
-            explanation = (
-                f"{total_scanned} scanned, {with_fundamentals} with fundamentals, "
-                f"{passed_valuation} cheap (val Green/Yellow), {passed_quality} quality OK, "
-                f"{passed_growth} growth OK, {passed_stabilizing} stabilising. "
-                f"Generated {len(ideas)} research ideas."
-            )
-
+            if not with_fundamentals:
+                explanation = (f"{total_scanned} instruments in inventory; 0 with fundamental data. "
+                               "Not evaluated: valuation, quality, growth and technical criteria are unknown, "
+                               "not rejected. No research ideas can be generated.")
+            else:
+                explanation = (f"{total_scanned} instruments in inventory, {with_fundamentals} with fundamentals, "
+                               f"{passed_valuation + excluded_valuation} evaluated for valuation. "
+                               f"{len(ideas)} research ideas; missing data remains unknown.")
             return {
                 "market": market,
                 "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),

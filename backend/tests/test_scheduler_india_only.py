@@ -14,7 +14,6 @@ from app.settings import settings
 INDIA_CORE_JOBS = {
     "eod_scan_IN", "live_monitor_IN", "news_poll_P0", "news_poll_P1",
     "macro_poll", "news_media_poll", "kite_sync", "universe_master_sync",
-    "fundamentals_weekly",
 }
 OPTIONAL_JOBS = {"eod_scan_US", "live_monitor_US", "db_backup"}
 
@@ -40,6 +39,7 @@ def test_india_only_registration_does_not_disable_indian_jobs(monkeypatch):
     registered = set(_registered_jobs(scheduler))
     assert INDIA_CORE_JOBS <= registered
     assert not (OPTIONAL_JOBS & registered)
+    assert "fundamentals_weekly" not in registered
     scheduler.start.assert_called_once()
     assert settings.lab_paper_enabled  # scheduler policy does not change the Lab gate
 

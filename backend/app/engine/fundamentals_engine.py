@@ -1,6 +1,7 @@
 import datetime
 import json
 import logging
+import math
 from typing import Any, Dict, List, Optional
 import pandas as pd
 from sqlalchemy.orm import Session
@@ -38,23 +39,22 @@ class FundamentalsEngine:
             logger.debug(f"Could not load fundamental snapshot for {clean_sym}: {e}")
             return None
 
-    def get_all_latest_snapshots(self, market: str = "IN", db: Optional[Session] = None) -> Dict[str, FundamentalSnapshot]:
+    def get_all_latest_snapshots(self, market: str = "IN", db: Optional[Session] = None, *, strict: bool = False) -> Dict[str, FundamentalSnapshot]:
         if db is None:
             return {}
+        # Select only latest snapshot IDs in SQL; never download all revisions.
         try:
-            rows = (
-                db.query(FundamentalSnapshot)
-                .filter(FundamentalSnapshot.market == market)
-                .order_by(FundamentalSnapshot.symbol, FundamentalSnapshot.as_of.desc())
-                .all()
-            )
-            result = {}
-            for r in rows:
-                if r.symbol not in result:
-                    result[r.symbol] = r
-            return result
-        except Exception as e:
-            logger.debug(f"Could not load all fundamental snapshots: {e}")
+            ranked = (db.query(FundamentalSnapshot.id.label("id"),
+                               func.row_number().over(partition_by=FundamentalSnapshot.symbol,
+                                   order_by=(FundamentalSnapshot.as_of.desc(), FundamentalSnapshot.id.desc())).label("rn"))
+                      .filter(FundamentalSnapshot.market == market).subquery())
+            rows = (db.query(FundamentalSnapshot).join(ranked, FundamentalSnapshot.id == ranked.c.id)
+                    .filter(ranked.c.rn == 1).all())
+            return {row.symbol: row for row in rows}
+        except Exception:
+            if strict:
+                raise
+            logger.warning("Fundamental snapshots unavailable")
             return {}
 
     def calculate_completeness(self, snap_dict: Dict[str, Any]) -> str:
@@ -137,10 +137,13 @@ class FundamentalsEngine:
         is_financial = any(x in sector.lower() for x in ("financial", "bank", "insurance"))
 
         # Compute PE vs sector median if both exist
+        # Never interpret invalid/nonfinite numeric entries as passing.
+        data = {key: (None if isinstance(value, (int,float)) and (isinstance(value,bool) or not math.isfinite(value)) else value)
+                for key,value in data.items()}
         pe = data.get("pe")
         sec_pe = data.get("sector_median_pe")
         pe_ratio = None
-        if pe is not None and sec_pe is not None and sec_pe > 0:
+        if pe is not None and pe != 0 and sec_pe is not None and sec_pe > 0:
             pe_ratio = round(pe / sec_pe, 2)
 
         raw_payload = {
@@ -150,13 +153,13 @@ class FundamentalsEngine:
             "sector": sector,
             "profit_growth_yoy_pct": data.get("profit_yoy"),
             "revenue_growth_yoy_pct": data.get("revenue_yoy"),
-            "operating_margin_change_pp": data.get("op_margin"),
+            "operating_margin_change_pp": data.get("operating_margin_change_pp"),
             "roce_pct": data.get("roce"),
             "roe_pct": data.get("roe"),
             "debt_equity": data.get("debt_equity"),
             "interest_coverage": data.get("interest_coverage"),
             "pe_vs_sector_median": pe_ratio,
-            "pb_vs_sector_median": pe_ratio if is_financial else None,
+            "pb_vs_sector_median": data.get("pb_vs_sector_median") if is_financial else None,
             "negative_earnings": (pe is not None and pe < 0),
             "pledge_pct": data.get("pledge_pct"),
             "promoter_holding_change_4q_pp": data.get("promoter_holding_change_4q_pp"),
