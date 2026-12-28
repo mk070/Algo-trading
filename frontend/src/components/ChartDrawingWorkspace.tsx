@@ -1,18 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, MouseEventParams, Time } from 'lightweight-charts';
 import { API_BASE, apiFetch } from '../api/client';
-import { anchorCount, createDrawing, DRAWING_LABEL, DRAWING_TYPES, drawingReducer, emptyHistory, MAX_DRAWINGS, MAX_TEXT, normalizeTime, validAnchor, validateDrawings, type ChartDrawing, type DrawingAction, type DrawingAnchor, type DrawingScope, type DrawingTool } from './chartDrawingModel';
+import { anchorCount, createDrawing, DRAWING_LABEL, DRAWING_TYPES, drawingReducer, emptyHistory, MAX_DRAWINGS, MAX_DOCUMENT_BYTES, MAX_TEXT, normalizeTime, parseDrawingExport, sameDrawings, validateScopedDrawings, validAnchor, validateDrawings, type ChartDrawing, type DrawingAction, type DrawingAnchor, type DrawingScope, type DrawingTool } from './chartDrawingModel';
 import { drawingPrimitive, hitDrawing } from './chartDrawingPrimitive';
 import { loadLocalDrawings, readLegacyDrawings, saveLocalDrawings } from './chartDrawingScope';
 
 const button='rounded border border-slate-700 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed';
 const input='min-w-0 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200';
 type CloudDocument={schema_version:1;scope:DrawingScope;revision:number;drawings:ChartDrawing[]};
-function sameDoc(a:ChartDrawing[],b:ChartDrawing[]){return JSON.stringify(a)===JSON.stringify(b);}
+const sameDoc=sameDrawings;
 const cloudUrl=(s:DrawingScope)=>API_BASE+'/market/chart-drawings?'+new URLSearchParams({instrument:s.instrument,basis:s.basis,scope:s.scope});
 function validCloud(d:unknown,scope:DrawingScope):d is CloudDocument {
   if(!d||typeof d!=='object')return false;
-  const v=d as CloudDocument;return v.schema_version===1&&Number.isSafeInteger(v.revision)&&v.revision>=0&&v.scope?.instrument===scope.instrument&&v.scope.basis===scope.basis&&v.scope.scope===scope.scope&&validateDrawings(v.drawings)!==null;
+  const v=d as CloudDocument;return v.schema_version===1&&Number.isSafeInteger(v.revision)&&v.revision>=0&&v.scope?.instrument===scope.instrument&&v.scope.basis===scope.basis&&v.scope.scope===scope.scope&&validateScopedDrawings(v.drawings,scope)!==null;
 }
 export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,legacyAnchor}:{
   scope:DrawingScope;cloudScope:DrawingScope|null;symbol:string;chart:IChartApi|null;series:ISeriesApi<'Candlestick'>|null;legacyAnchor:DrawingAnchor|null;
@@ -31,25 +31,27 @@ export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,lega
   const [cloudBusy,setCloudBusy]=useState(false);
   const cloudAbort=useRef<AbortController|null>(null);
   const [legacyOffer,setLegacyOffer]=useState(false);
+  const importFileRef=useRef<HTMLInputElement>(null);
+  const mountedRef=useRef(true);
   const primitiveRef=useRef<ReturnType<typeof drawingPrimitive>|null>(null);
   const selectedDrawing=history.present.find(d=>d.id===selected)??null;
   const apply=(action:DrawingAction)=>{
     const next=drawingReducer(historyRef.current,action);
-    if(next===historyRef.current)return false;
+    if(next===historyRef.current||!validateScopedDrawings(next.present,scope))return false;
     historyRef.current=next;setHistory(next);
     setNotice(saveLocalDrawings(scope,next.present)?'Saved on this device. Cloud unchanged.':'Device storage unavailable. Keep this chart open or use optional Cloud save.');
     return true;
   };
   const resetTool=()=>{setTool('cursor');setPending(null);setMoving(null);};
   const choose=(id:string|null)=>{setSelected(id);setShowEditor(false);setDraft(null);};
-  useEffect(()=>()=>cloudAbort.current?.abort(),[]);
+  useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;cloudAbort.current?.abort();};},[]);
   const clickRef=useRef<(p:MouseEventParams<Time>)=>void>(()=>{});
   clickRef.current=p=>{
     if(cloudBusy||!chart||!series||!p.point||(p.paneIndex!==undefined&&p.paneIndex!==0))return;
     const size=chart.paneSize(0);if(p.point.x<0||p.point.y<0||p.point.x>size.width||p.point.y>size.height)return;
     if(tool==='cursor'&&moving===null){choose(hitDrawing(historyRef.current.present,chart,series,p.point));return;}
     const time=normalizeTime(p.time),price=series.coordinateToPrice(p.point.y);
-    if(time===null||price==null||!p.seriesData.has(series)){setNotice('Choose a real candle within the plot.');return;}
+    if(time===null||((typeof time==='string')!==(scope.scope==='1D'||scope.scope==='1W'))||price==null||!p.seriesData.has(series)){setNotice('Choose a real candle within the plot.');return;}
     const anchor={time,price:Math.round(price*10000)/10000};if(!validAnchor(anchor))return;
     if(moving!==null&&selectedDrawing&&!selectedDrawing.locked){const anchors=selectedDrawing.anchors.map((a,i)=>i===moving?anchor:a);
       apply({type:'update',drawing:{...selectedDrawing,anchors}});resetTool();return;}
@@ -98,7 +100,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,lega
       if(res.status===409){setCloudRevision(null);throw Error('Cloud changed in another session. Load to reconcile; this local copy remains intact.');}
       if(!res.ok)throw Error('Cloud save unavailable ('+res.status+').');
       const doc=await res.json();if(!validCloud(doc,cloudScope))throw Error('Cloud response scope or schema mismatch.');
-      setCloudRevision(doc.revision);setNotice('Cloud saved revision '+doc.revision+'.'+(!sameDoc(drawings,historyRef.current.present)?' Newer edits remain only on this device.':''));
+      setCloudRevision(doc.revision);setNotice((doc.revision===0?'No cloud drawing document was needed.':'Cloud saved revision '+doc.revision+'.')+(!sameDoc(drawings,historyRef.current.present)?' Newer edits remain only on this device.':''));
     }catch(e){if(!controller.signal.aborted)setNotice((e as Error).message);}finally{if(!controller.signal.aborted)setCloudBusy(false);}
   };
   const importLegacy=()=>{
@@ -106,6 +108,26 @@ export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,lega
     if(!drawings.length){setNotice('No valid legacy drawings found for this symbol on this device.');setLegacyOffer(false);return;}
     if(!apply({type:'replace',drawings:[...historyRef.current.present,...drawings]})){setNotice('Legacy import exceeds document limits. Existing data unchanged.');return;}
     setLegacyOffer(false);setNotice('Legacy drawings copied into the selected source and timeframe. Original local legacy data retained.');
+  };
+  const exportLocal=()=>{
+    const doc={schema_version:1,scope,drawings:historyRef.current.present};
+    const data=JSON.stringify(doc);
+    const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));
+    try{const a=document.createElement('a');a.href=url;a.download='chart-drawings.json';a.click();}
+    finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  };
+  const importLocal=async(file:File|undefined)=>{
+    if(!file)return;
+    try{
+      if(file.size>MAX_DOCUMENT_BYTES+1024)throw Error('Drawing JSON file too large.');
+      const drawings=parseDrawingExport(JSON.parse(await file.text()),scope);
+      if(!mountedRef.current)return;
+      if(drawings===null)throw Error('Invalid drawing JSON or wrong chart scope. Nothing changed.');
+      if(sameDoc(drawings,historyRef.current.present)){setNotice('This drawing file already matches the device copy.');return;}
+      if(historyRef.current.present.length&&!window.confirm('Replace the current device drawings with this exact-scope JSON file? You can Undo.'))return;
+      if(!apply({type:'replace',drawings}))throw Error('Drawing file could not be applied.');
+      choose(null);resetTool();setNotice('Drawing JSON imported on this device. Cloud unchanged.');
+    }catch(e){if(mountedRef.current)setNotice((e as Error).message);}
   };
   const blocked=!chart||!series||cloudBusy;
   return <section aria-label="Chart drawings" data-testid="chart-drawing-workspace" className="min-w-0 max-w-full space-y-2">
@@ -117,6 +139,9 @@ export function ChartDrawingWorkspace({scope,cloudScope,symbol,chart,series,lega
       <button className={button} disabled={!history.future.length||cloudBusy} onClick={()=>{apply({type:'redo'});choose(null);resetTool();}}>Redo</button>
       <button className={button} aria-expanded={showObjects} onClick={()=>setShowObjects(v=>!v)}>Objects ({history.present.length})</button>
       {(tool!=='cursor'||moving!==null)&&<button className={button} onClick={resetTool}>Cancel tool</button>}
+      <button className={button} onClick={exportLocal} disabled={cloudBusy}>Export JSON</button>
+      <button className={button} onClick={()=>importFileRef.current?.click()} disabled={cloudBusy}>Import JSON</button>
+      <input ref={importFileRef} aria-label="Import drawing JSON file" type="file" accept="application/json,.json" className="hidden" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';void importLocal(file);}}/>
       {cloudScope&&<><button className={button} disabled={cloudBusy} onClick={saveCloud}>Save cloud</button><button className={button} disabled={cloudBusy} onClick={loadCloud}>Load cloud</button></>}
       <button className={button} onClick={()=>setLegacyOffer(v=>!v)} aria-expanded={legacyOffer} disabled={!legacyAnchor||cloudBusy}>Import old marks</button>
     </div>

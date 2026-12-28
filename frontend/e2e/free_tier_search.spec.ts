@@ -22,7 +22,7 @@ test('Indian Quick Search requests metadata only and preserves catalog result', 
     return route.fulfill({ json: [] });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Search stocks' }).click();
+  await page.getByRole('button', { name: 'Search stocks', exact: true }).click();
   await page.getByPlaceholder('Search India symbols or company names...').fill('TCSTEST');
   await expect(page.getByText('Catalog fixture')).toBeVisible();
   expect(searches).toHaveLength(1);

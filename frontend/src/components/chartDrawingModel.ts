@@ -14,8 +14,8 @@ export const DRAWING_LABEL:Record<DrawingType,string>={hline:'Horizontal level',
 export const anchorCount=(t:DrawingType)=>['trendline','ray','rect','fib'].includes(t)?2:1;
 const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
 export function validTime(v:unknown):v is DrawingTime {
-  if(typeof v==='number') return Number.isSafeInteger(v)&&v>=0&&v<=4102444800;
-  if(typeof v!=='string'||!dayPattern.test(v))return false;
+  if(typeof v==='number') return Number.isSafeInteger(v)&&v>=315532800&&v<=4102444800;
+  if(typeof v!=='string'||!dayPattern.test(v)||v<'1980-01-01'||v>'2100-01-01')return false;
   const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===v;
 }
 export function normalizeTime(t:Time|undefined|null):DrawingTime|null {
@@ -25,20 +25,41 @@ export function normalizeTime(t:Time|undefined|null):DrawingTime|null {
 }
 export function validAnchor(a:unknown):a is DrawingAnchor {
   if(!a||typeof a!=='object')return false;
+  if(Object.keys(a).some(k=>!['time','price'].includes(k)))return false;
   const {time,price}=a as DrawingAnchor;
   return validTime(time)&&typeof price==='number'&&Number.isFinite(price)&&price>0&&price<=1e12;
 }
 export function validDrawing(d:unknown):d is ChartDrawing {
-  if(!d||typeof d!=='object')return false;const x=d as ChartDrawing;
+  if(!d||typeof d!=='object'||Object.keys(d).some(k=>!['id','type','anchors','style','text','locked','hidden'].includes(k)))return false;const x=d as ChartDrawing;
   return typeof x.id==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(x.id)&&DRAWING_TYPES.includes(x.type)&&
     Array.isArray(x.anchors)&&x.anchors.length===anchorCount(x.type)&&x.anchors.every(validAnchor)&&
-    Boolean(x.style&&/^#[0-9a-fA-F]{6}$/.test(x.style.color)&&Number.isInteger(x.style.width)&&x.style.width>=1&&x.style.width<=4&&['solid','dashed','dotted'].includes(x.style.dash))&&
-    typeof x.locked==='boolean'&&typeof x.hidden==='boolean'&&(x.text==null||typeof x.text==='string'&&x.text.length<=MAX_TEXT)&&
+    Boolean(x.style&&!Object.keys(x.style).some(k=>!['color','width','dash'].includes(k))&&/^#[0-9a-fA-F]{6}$/.test(x.style.color)&&Number.isInteger(x.style.width)&&x.style.width>=1&&x.style.width<=4&&['solid','dashed','dotted'].includes(x.style.dash))&&
+    typeof x.locked==='boolean'&&typeof x.hidden==='boolean'&&(x.text==null||typeof x.text==='string'&&x.text.length<=MAX_TEXT&&!Array.from(x.text).some(c=>{const n=c.codePointAt(0)!;return n<32||n===127||n>=0xD800&&n<=0xDFFF;}))&&
     (x.type!=='text'||!!x.text?.trim());
 }
 export function validateDrawings(value:unknown):ChartDrawing[]|null {
   if(!Array.isArray(value)||value.length>MAX_DRAWINGS||!value.every(validDrawing)||new Set(value.map(d=>d.id)).size!==value.length)return null;
-  return new TextEncoder().encode(JSON.stringify(value)).length<=MAX_DOCUMENT_BYTES?value:null;
+  // Canonical field ordering and explicit null avoid false cloud conflicts after
+  // PostgreSQL JSON is serialized with sorted keys. The backend document also
+  // has scope/revision/time fields; keep byte headroom for that envelope.
+  const canonical=value.map(d=>({id:d.id,type:d.type,anchors:d.anchors.map(a=>({time:a.time,price:a.price})),style:{color:d.style.color,width:d.style.width,dash:d.style.dash},text:d.text??null,locked:d.locked,hidden:d.hidden}));
+  return new TextEncoder().encode(JSON.stringify(canonical)).length<=MAX_DOCUMENT_BYTES-1024?canonical:null;
+}
+export function validateScopedDrawings(value:unknown,scope:DrawingScope):ChartDrawing[]|null {
+  const drawings=validateDrawings(value);
+  const daily=scope.scope==='1D'||scope.scope==='1W';
+  return drawings&&drawings.every(d=>d.anchors.every(a=>(typeof a.time==='string')===daily))?drawings:null;
+}
+export function sameDrawings(a:ChartDrawing[],b:ChartDrawing[]):boolean {
+  const left=validateDrawings(a),right=validateDrawings(b);
+  return left!==null&&right!==null&&JSON.stringify(left)===JSON.stringify(right);
+}
+export function parseDrawingExport(value:unknown,scope:DrawingScope):ChartDrawing[]|null {
+  if(!value||typeof value!=='object')return null;
+  const doc=value as {schema_version?:unknown;scope?:DrawingScope;drawings?:unknown};
+  if(Object.keys(doc).some(k=>!['schema_version','scope','drawings'].includes(k))||doc.schema_version!==1||
+    !doc.scope||Object.keys(doc.scope).length!==3||doc.scope.instrument!==scope.instrument||doc.scope.basis!==scope.basis||doc.scope.scope!==scope.scope)return null;
+  return validateScopedDrawings(doc.drawings,scope);
 }
 export const scopeKey=(s:DrawingScope)=>'algo_chart_drawings_v1:'+JSON.stringify([s.instrument,s.basis,s.scope]);
 export function createDrawing(type:DrawingType,anchors:DrawingAnchor[],text?:string):ChartDrawing {
@@ -59,6 +80,7 @@ export function drawingReducer(h:DrawingHistory,a:DrawingAction):DrawingHistory 
   else {const old=h.present.find(d=>d.id===a.drawing.id);if(!old)return h;
     const v=a.drawing; const candidate=old.locked?{...old,locked:v.locked,hidden:v.hidden}:v;
     next=h.present.map(d=>d.id===v.id?candidate:d);}
-  if(!validateDrawings(next)||JSON.stringify(next)===JSON.stringify(h.present))return h;
+  const valid=validateDrawings(next);if(!valid||sameDrawings(valid,h.present))return h;
+  next=valid;
   return {past:[...h.past.slice(-39),h.present],present:next,future:[]};
 }

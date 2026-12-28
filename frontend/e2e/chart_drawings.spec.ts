@@ -1,5 +1,5 @@
 import {expect,test} from '@playwright/test';
-import {createDrawing,drawingReducer,emptyHistory,validateDrawings,validTime,scopeKey} from '../src/components/chartDrawingModel';
+import {createDrawing,drawingReducer,emptyHistory,validateDrawings,validTime,scopeKey,sameDrawings,parseDrawingExport} from '../src/components/chartDrawingModel';
 import {drawingShape} from '../src/components/chartDrawingPrimitive';
 import {drawingScope} from '../src/components/chartDrawingScope';
 const source={source:'upstox',price_basis:'provider_reported_ohlc',status:'READY'};
@@ -32,6 +32,16 @@ test('model rejects invalid data, lock protects edits/deletes, undo and redo ret
   h=drawingReducer(h,{type:'undo'});expect(h.present[0].hidden).toBe(false);
   h=drawingReducer(h,{type:'redo'});expect(h.present[0].hidden).toBe(true);
 });
+test('canonical drawing JSON round-trips sorted server fields and rejects wrong scope, time and unsafe text',()=>{
+  const d=createDrawing('hline',[point]),scope={instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'};
+  const sorted={anchors:[{price:100,time:'2026-12-24'}],hidden:false,id:d.id,locked:false,style:{color:d.style.color,dash:d.style.dash,width:d.style.width},text:null,type:d.type};
+  expect(sameDrawings([d],[sorted])).toBe(true);
+  expect(parseDrawingExport({schema_version:1,scope,drawings:[sorted]},scope)).toEqual([d]);
+  expect(parseDrawingExport({schema_version:1,scope:{...scope,instrument:'IN:BSE:RELIANCE'},drawings:[d]},scope)).toBeNull();
+  expect(parseDrawingExport({schema_version:1,scope,drawings:[{...d,anchors:[{time:1766550000,price:100}]}]},scope)).toBeNull();
+  expect(validateDrawings([{...d,raw_candles:[1,2]}])).toBeNull();
+  expect(validateDrawings([{...d,type:'text',text:'unsafe\u0007'}])).toBeNull();
+});
 test('native shape projections use current chart coordinates, ray extends in direction, hidden and missing anchors disappear',()=>{
   const d=createDrawing('ray',[point,{time:'2026-12-28',price:120}]);
   const m={x:(t:string|number)=>t===point.time?20:40,y:(p:number)=>200-p,width:100,height:200};
@@ -51,8 +61,8 @@ test('native drawing controls create/edit/lock/hide/undo/delete and persist loca
     if(path==='/api/market/chart-drawings'){
       expect(r.request().headers().authorization).toBe('Bearer fixture-owner');
       expect(url.searchParams.get('instrument')).toBe('IN:NSE:RELIANCE');
-      if(r.request().method()==='PUT'){cloudWrites++;const body=r.request().postDataJSON();cloud={...cloud,revision:cloud.revision+1,drawings:body.drawings};return r.fulfill({json:cloud});}
-      cloudReads++;return r.fulfill({json:cloud});
+      if(r.request().method()==='PUT'){cloudWrites++;const body=r.request().postDataJSON();if(body.base_revision!==cloud.revision)return r.fulfill({status:409,json:{detail:{message:'Drawing revision conflict',current_revision:cloud.revision}}});cloud={...cloud,revision:cloud.revision+1,drawings:body.drawings};return r.fulfill({json:cloud});}
+      cloudReads++;return r.fulfill({json:{...cloud,drawings:cloud.drawings.map((d:any)=>({anchors:d.anchors.map((a:any)=>({price:a.price,time:a.time})),hidden:d.hidden,id:d.id,locked:d.locked,style:{color:d.style.color,dash:d.style.dash,width:d.style.width},text:d.text,type:d.type}))}});
     }
     if(path.startsWith('/api/bars/'))return r.fulfill({json:{symbol:path.split('/').pop(),market:'IN',timeframe:'1d',provider:'upstox',feed_status:'DELAYED',market_open:false,bars,history:{...source,has_more:false}}});
     if(path.endsWith('/plan'))return r.fulfill({status:503,json:{detail:'No saved plan'}});
@@ -81,8 +91,22 @@ test('native drawing controls create/edit/lock/hide/undo/delete and persist loca
   await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();
   await expect(page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Objects (1)'})).toBeVisible();
   expect(cloudReads).toBe(1);expect(cloudWrites).toBe(1);
+  // Explicit save after reload reads the sorted backend document but does not
+  // generate a redundant PUT. Opening the page itself made no cloud request.
+  await tools.getByRole('button',{name:'Save cloud'}).click();
+  await expect(tools.getByRole('status')).toContainText('Already saved in cloud at revision 1');
+  expect(cloudReads).toBe(2);expect(cloudWrites).toBe(1);
+  const original=(await stored())[0];
+  await tools.getByLabel('Import drawing JSON file').setInputFiles({name:'wrong.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema_version:1,scope:{...cloud.scope,instrument:'IN:BSE:RELIANCE'},drawings:[original]}))});
+  await expect(tools.getByRole('status')).toContainText('wrong chart scope');expect(await stored()).toEqual([original]);
   await page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Objects (1)'}).click();
   await page.getByTestId('chart-drawing-workspace').getByRole('button',{name:'Horizontal level 1 · Locked'}).click();
   await page.getByRole('button',{name:'Unlock drawing'}).click();await page.getByRole('button',{name:'Delete drawing'}).click();
   expect(await stored()).toEqual([]);expect(cloudWrites).toBe(1);
+  cloud.revision=2;await tools.getByRole('button',{name:'Save cloud'}).click();
+  await expect(tools.getByRole('status')).toContainText('Cloud changed in another session');
+  expect(await stored()).toEqual([]);expect(cloud.drawings).toEqual([original]);expect(cloudWrites).toBe(2);
+  await tools.getByLabel('Import drawing JSON file').setInputFiles({name:'valid.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema_version:1,scope:cloud.scope,drawings:[original]}))});
+  await expect(tools.getByRole('status')).toContainText('Drawing JSON imported on this device');
+  expect(await stored()).toEqual([original]);expect(cloudWrites).toBe(2);
 });
