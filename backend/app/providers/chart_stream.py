@@ -143,47 +143,69 @@ class InstrumentResolver:
         self.lock = threading.Lock()
         self.cache = OrderedDict()
         self.retry_at = 0.
+        self.lookup_inflight = False
 
     def resolve(self, symbol: str, market: str, *, lookup=True) -> str:
         if market != "IN":
             raise StreamUnavailable("UPSTOX_INDIAN_MARKET_ONLY")
         exchange, clean, fixed = _split_symbol(symbol)
-        if not self.token():
+        token = self.token()
+        if not token:
             raise StreamUnavailable("ANALYTICS_TOKEN_NOT_CONFIGURED")
         if fixed:
             return fixed
         cache_key = (exchange, clean)
-        now = time.monotonic()
-        if not self.lock.acquire(blocking=False):
-            raise StreamUnavailable("INSTRUMENT_RESOLUTION_BUSY")
-        try:
+
+        # Only tiny cache/singleflight bookkeeping under this independent lock.
+        # The hub condition is never acquired here. In particular, an eight
+        # second provider search MUST NOT block already cached subscriptions
+        # or live quote publication to another chart.
+        def cached_key():
             cached = self.cache.get(cache_key)
-            if cached and now < cached[0]:
+            if cached and time.monotonic() < cached[0]:
                 self.cache.move_to_end(cache_key)
                 if cached[1]:
                     return cached[1]
                 raise StreamUnavailable("EXACT_INSTRUMENT_UNAVAILABLE")
-            if exchange == "NSE" and self.known is not None:
-                key = self.known(clean)
-                if isinstance(key, str) and key.startswith("NSE_EQ|") and _ISIN.fullmatch(key.split("|", 1)[1]):
+            return None
+
+        with self.lock:
+            cached = cached_key()
+            if cached:
+                return cached
+        if exchange == "NSE" and self.known is not None:
+            key = self.known(clean)
+            if isinstance(key, str) and key.startswith("NSE_EQ|") and _ISIN.fullmatch(key.split("|", 1)[1]):
+                with self.lock:
                     return self._remember(cache_key, key)
-            if not lookup:
-                raise StreamUnavailable("INSTRUMENT_NOT_CACHED")
-            # Don't let rapid symbol changes poll or download entire masters.
+        if not lookup:
+            raise StreamUnavailable("INSTRUMENT_NOT_CACHED")
+
+        with self.lock:
+            cached = cached_key()
+            if cached:
+                return cached
+            if self.lookup_inflight:
+                raise StreamUnavailable("INSTRUMENT_RESOLUTION_BUSY")
+            now = time.monotonic()
             if now < self.retry_at:
                 raise StreamUnavailable("INSTRUMENT_RESOLUTION_COOLDOWN")
             self.retry_at = now + 1.
+            self.lookup_inflight = True
+        try:
             try:
-                body = _http_json(SEARCH_URL, self.token(), params={
+                body = _http_json(SEARCH_URL, token, params={
                     "query": clean, "exchanges": exchange, "segments": "EQ,INDEX",
                     "page_number": 1, "records": 30}, request_get=self.request_get)
             except StreamUnavailable as exc:
-                self.retry_at = time.monotonic() + exc.retry_after
+                with self.lock:
+                    self.retry_at = time.monotonic() + exc.retry_after
                 raise
             matches = set()
             page = (body.get("meta_data") or {}).get("page") or {}
             if not isinstance(page, dict) or (isinstance(page.get("total_pages"), int) and page["total_pages"] > 1):
-                self._remember(cache_key, None)
+                with self.lock:
+                    self._remember(cache_key, None)
                 raise StreamUnavailable("EXACT_INSTRUMENT_SEARCH_AMBIGUOUS")
             items = body.get("data")
             if not isinstance(items, list):
@@ -205,12 +227,14 @@ class InstrumentResolver:
             # Never choose the first partial/ambiguous result, even if only
             # one of many later pages matches the requested alias.
             key = next(iter(matches)) if len(matches) == 1 else None
+            with self.lock:
+                self._remember(cache_key, key)
             if not key:
-                self._remember(cache_key, None)
                 raise StreamUnavailable("EXACT_INSTRUMENT_UNAVAILABLE")
-            return self._remember(cache_key, key)
+            return key
         finally:
-            self.lock.release()
+            with self.lock:
+                self.lookup_inflight = False
 
     def _remember(self, cache_key, key):
         self.cache[cache_key] = (time.monotonic() + (86400. if key else 60.), key)

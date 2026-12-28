@@ -36,13 +36,19 @@ router = APIRouter(prefix="/api/market", tags=["Private market display"],
                    dependencies=[Depends(require_chart_owner)])
 
 
-def _forward_event(data):
+def _forward_event(data, now=None):
     # Separate provider frame age/trade age from server queue/forward time.
     # Never expose the internal monotonic clock or infer browser latency.
     data = dict(data)
     received_ns = data.pop("_received_monotonic_ns", None)
     if data.get("type") == "quote":
-        now = dt.datetime.now(dt.timezone.utc)
+        now = now or dt.datetime.now(dt.timezone.utc)
+        # A fresh queued 15:29:59 quote may reach the consumer after 15:30.
+        # Re-evaluate the continuous session at *actual forwarding time*,
+        # not merely at queue wait/receive time; never leak a fresh closed quote.
+        if not continuous_open(now):
+            return status_event(data.get("symbol"), data.get("market"), "MARKET_CLOSED",
+                                "CONTINUOUS_SESSION_CLOSED_BEFORE_FORWARD")
         try:
             ltt = dt.datetime.fromisoformat(data["exchange_ts"])
             age_ms = (now - ltt).total_seconds() * 1000
@@ -79,6 +85,11 @@ async def chart_stream(request: Request, symbol: str = Query(..., min_length=1, 
                 key = await asyncio.to_thread(resolver.resolve, clean, mkt)
                 if await request.is_disconnected():
                     return
+                if not continuous_open(dt.datetime.now(dt.timezone.utc)):
+                    yield _sse(status_event(clean, mkt, "MARKET_CLOSED", "CONTINUOUS_SESSION_CLOSED"))
+                    return
+                # The full hub cap/shutdown/refcount check occurs atomically
+                # after resolution; no network I/O runs under the hub condition.
                 subscriber = hub.subscribe(clean, mkt, key, asyncio.get_running_loop())
             except StreamUnavailable as exc:
                 yield _sse(status_event(clean, mkt, "UNAVAILABLE", exc.reason))
@@ -98,8 +109,9 @@ async def chart_stream(request: Request, symbol: str = Query(..., min_length=1, 
                     return
                 try:
                     data = await asyncio.wait_for(subscriber.queue.get(), timeout=8.)
-                    yield _sse(_forward_event(data))
-                    if data.get("type") == "status" and data.get("status") == "MARKET_CLOSED":
+                    forwarded = _forward_event(data)
+                    yield _sse(forwarded)
+                    if forwarded.get("type") == "status" and forwarded.get("status") == "MARKET_CLOSED":
                         return
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
@@ -148,6 +160,10 @@ async def visible_quote_stream(request: Request, symbols: str = Query(..., min_l
 
             loop = asyncio.get_running_loop()
             def attach(symbol, key):
+                if not continuous_open(dt.datetime.now(dt.timezone.utc)):
+                    raise StreamUnavailable("CONTINUOUS_SESSION_CLOSED")
+                # Safe after a possibly slow lookup: hub checks accepting/caps
+                # against the current refs, rather than a pre-lookup snapshot.
                 sub = hub.subscribe(symbol, mkt, key, loop, mode="ltpc")
                 subs.append(sub)
                 waiting[asyncio.create_task(sub.queue.get())] = ("quote", sub)
@@ -163,6 +179,9 @@ async def visible_quote_stream(request: Request, symbols: str = Query(..., min_l
                     key = await asyncio.to_thread(resolver.resolve, clean, mkt, lookup=False)
                     attach(clean, key)
                 except StreamUnavailable as exc:
+                    if exc.reason == "CONTINUOUS_SESSION_CLOSED":
+                        yield _sse(status_event("", mkt, "MARKET_CLOSED", exc.reason))
+                        return
                     if exc.reason == "INSTRUMENT_NOT_CACHED" and not lookups:
                         lookups.append(clean)
                     else:
@@ -188,6 +207,9 @@ async def visible_quote_stream(request: Request, symbols: str = Query(..., min_l
                         try:
                             attach(item, task.result())
                         except StreamUnavailable as exc:
+                            if exc.reason == "CONTINUOUS_SESSION_CLOSED":
+                                yield _sse(status_event("", mkt, "MARKET_CLOSED", exc.reason))
+                                return
                             yield _sse(status_event(item, mkt, "UNAVAILABLE", exc.reason))
                         except Exception:
                             yield _sse(status_event(item, mkt, "UNAVAILABLE", "EXACT_INSTRUMENT_UNAVAILABLE"))
@@ -195,8 +217,14 @@ async def visible_quote_stream(request: Request, symbols: str = Query(..., min_l
                         data = task.result()
                         # The queue coalesces to current value; reject expired
                         # quote at actual forwarding time even on slow clients.
-                        yield _sse(_forward_event(data))
-                        if data.get("type") == "status" and data.get("status") == "MARKET_CLOSED":
+                        forwarded = _forward_event(data)
+                        if forwarded.get("status") == "MARKET_CLOSED" and forwarded.get("reason") == "CONTINUOUS_SESSION_CLOSED_BEFORE_FORWARD":
+                            # Global market closure invalidates every batch key;
+                            # release all refs in finally, send one whole-batch status.
+                            yield _sse(status_event("", mkt, "MARKET_CLOSED", forwarded["reason"]))
+                            return
+                        yield _sse(forwarded)
+                        if forwarded.get("type") == "status" and forwarded.get("status") == "MARKET_CLOSED":
                             hub.unsubscribe(item)
                             subs.remove(item)
                         else:

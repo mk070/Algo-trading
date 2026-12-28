@@ -318,12 +318,12 @@ def test_actual_previous_close_and_server_forward_timing(monkeypatch):
     assert event["prev_close"] == 82000
     assert event["change"] == pytest.approx(-23.58)
     assert event["change_pct"] == pytest.approx(-23.58 / 82000 * 100)
-    now = dt.datetime.now(dt.timezone.utc)
+    now = NOW.astimezone(dt.timezone.utc)
     event.update(symbol="SENSEX", market="IN", exchange_ts=now.isoformat(),
                  _received_monotonic_ns=time.monotonic_ns())
-    forwarded = _forward_event(event)
+    forwarded = _forward_event(event, now=now)
     assert "_received_monotonic_ns" not in forwarded
     assert forwarded["server_processing_ms"] >= 0
     assert forwarded["server_forwarded_ts"]
     event["exchange_ts"] = (now - dt.timedelta(seconds=25)).isoformat()
-    assert _forward_event(event)["status"] == "STALE"
+    assert _forward_event(event, now=now)["status"] == "STALE"
