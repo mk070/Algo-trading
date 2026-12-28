@@ -60,29 +60,37 @@ def _round_trip_cost(entry: float, exit_: float, qty: int) -> float:
 
 
 def _size_paper_entry(entry_price: float, stop_price: Optional[float], capital: float,
-                      risk_pct: float, cash: float) -> int:
+                      risk_pct: float, cash: float, rejection: Optional[List[str]] = None) -> int:
     """Shared whole-share, cash, risk, position-cap and estimated fee filter.
 
     Both next-session previews and actual open fills must pass these same
     safeguards; the actual open is always checked again when it arrives.
     """
+    def reject(reason):
+        if rejection is not None:
+            rejection.append(reason)
+        return 0
+
     if not all(math.isfinite(x) for x in (entry_price, capital, risk_pct, cash)):
-        return 0
+        return reject("INVALID_ENTRY_CAPITAL_RISK_OR_CASH")
     if entry_price <= 0 or capital <= 0 or risk_pct <= 0 or cash <= 0:
-        return 0
+        return reject("NONPOSITIVE_ENTRY_CAPITAL_RISK_OR_CASH")
     if stop_price is not None and (not math.isfinite(stop_price) or stop_price <= 0):
-        return 0
+        return reject("INVALID_ACTUAL_OPEN_STOP")
     risk_per_share = entry_price - stop_price if stop_price is not None else entry_price * 0.02
     if risk_per_share <= 0:
-        return 0
-    qty = min(int(capital * (risk_pct / 100.0) / risk_per_share),
-              int(capital * 0.20 / entry_price), int(cash / entry_price))
+        return reject("NONPOSITIVE_RISK_PER_SHARE")
+    limits = {"RISK": int(capital * (risk_pct / 100.0) / risk_per_share),
+              "POSITION": int(capital * 0.20 / entry_price), "CASH": int(cash / entry_price)}
+    qty = min(limits.values())
+    if qty <= 0:
+        return reject("NO_WHOLE_SHARE_FITS_" + "_".join(k for k, v in limits.items() if v <= 0) + "_CAP")
     while qty > 0 and entry_price * qty + _cost_leg(entry_price * qty, "BUY") > cash:
         qty -= 1
     if qty <= 0:
-        return 0
+        return reject("BUY_COSTS_EXCEED_AVAILABLE_CASH")
     if _round_trip_cost(entry_price, entry_price, qty) / (risk_per_share * qty) > 0.25:
-        return 0
+        return reject("ROUND_TRIP_COST_EXCEEDS_25PCT_RISK")
     return qty
 
 
@@ -376,6 +384,11 @@ def evaluate_study(
     all_open: List[OpenPosition] = []
     tomorrow_orders_by_strategy: Dict[str, List[Dict]] = {}
     daily_equity_by_strategy: Dict[str, List[Dict]] = {}
+    # Only previously persisted PENDING setups receive lifecycle audit entries.
+    # The ordinary replay still evaluates all signals under the unchanged rules.
+    tracked_orders = {o.order_key for o in existing_pending
+                      if o.order_key == make_order_key(study_id, o.strategy_id, o.config_hash, o.symbol, o.signal_date)}
+    entry_outcomes: Dict[str, Dict[str, Any]] = {}
 
     for ss in study_strategies:
         strategy_id = ss.strategy_id
@@ -401,6 +414,7 @@ def evaluate_study(
             reason_text_template=reason_text_template,
             db=db,
             stale_symbols=stale_symbols,
+            tracked_order_keys=tracked_orders, entry_outcomes=entry_outcomes,
         )
         if not daily:
             return {"status": "SKIPPED", "study_id": study_id, "reason": f"No completed session to evaluate for strategy {strategy_id}", "data_through_date": str(data_through_date) if data_through_date else None}
@@ -437,6 +451,7 @@ def evaluate_study(
         "closed_trades": all_closed,
         "open_positions": all_open,
         "tomorrow_orders": tomorrow_orders_by_strategy,
+        "entry_outcomes": entry_outcomes,
         "daily_equity": daily_equity_by_strategy,
         "kill_switch_triggered": any(row["drawdown_pct"] >= kill_threshold * 100 for rows in daily_equity_by_strategy.values() for row in rows),
     }
@@ -458,6 +473,8 @@ def _evaluate_strategy(
     reason_text_template: str,
     db,
     stale_symbols: Optional[Set[str]] = None,
+    tracked_order_keys: Optional[Set[str]] = None,
+    entry_outcomes: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Tuple[List[ClosedTrade], List[OpenPosition], List[Dict], List[Dict]]:
     """
     Evaluate one strategy for one study.
@@ -511,6 +528,13 @@ def _evaluate_strategy(
     cumulative_costs = 0.0
     peak_equity = capital
     kill_triggered = False
+
+    def audit_entry(sym, signal_date, session_date, status, reason, **facts):
+        order_key = make_order_key(study_id, strategy_id, config_hash, sym, signal_date)
+        if entry_outcomes is not None and tracked_order_keys and order_key in tracked_order_keys:
+            entry_outcomes[order_key] = {"order_key": order_key, "strategy_id": strategy_id,
+                "config_hash": config_hash, "symbol": sym, "signal_date": signal_date,
+                "session_date": session_date, "status": status, "reason": reason, **facts}
 
     def close_positions(to_close):
         nonlocal cash, realized_pnl, cumulative_costs
@@ -588,15 +612,23 @@ def _evaluate_strategy(
                 continue
             pending_entries.pop(sym)
             if sym in open_positions or len(open_positions) >= max_positions:
+                audit_entry(sym, pending["signal_date"], today, "SKIPPED",
+                            "SYMBOL_ALREADY_HELD" if sym in open_positions else "MAX_POSITIONS_REACHED")
                 continue
             df = enriched_dict[sym]
             i = _find_date_idx(df, today)
             if i is None:
+                # This is a genuine evaluator branch, never a claim that data was complete.
+                audit_entry(sym, pending["signal_date"], today, "UNRESOLVED", "NO_ACTUAL_ENTRY_BAR")
                 continue
             entry_price = float(df.iloc[i]["open"]) * (1 + SLIPPAGE_PCT)
             stop_price = entry_price - atr_mult * pending["atr"] if strategy_id != "S04" else None
-            qty = _size_paper_entry(entry_price, stop_price, capital, risk_pct, cash)
+            rejection = []
+            qty = _size_paper_entry(entry_price, stop_price, capital, risk_pct, cash, rejection=rejection)
             if qty <= 0:
+                audit_entry(sym, pending["signal_date"], today, "SKIPPED",
+                            rejection[0] if rejection else "ACTUAL_OPEN_SIZING_GATE_REJECTED",
+                            reference_actual_open=float(df.iloc[i]["open"]), reference_model_entry=entry_price)
                 continue
             buy_cost = _cost_leg(entry_price * qty, "BUY")
             cash -= entry_price * qty + buy_cost
@@ -609,6 +641,9 @@ def _evaluate_strategy(
                 trade_key=make_trade_key(study_id, strategy_id, config_hash, sym, today),
                 strategy_id=strategy_id,
             )
+            audit_entry(sym, pending["signal_date"], today, "FILLED", "ACTUAL_NEXT_OPEN_WITH_MODEL_SLIPPAGE",
+                        entry_date=today, entry_price=entry_price, stop_price=stop_price, qty=qty,
+                        trade_key=open_positions[sym].trade_key)
 
         # ── 1. Process exits for open positions ───────────────────────────────
         to_close: List[Tuple[str, float, Any, str]] = []
@@ -740,6 +775,10 @@ def _evaluate_strategy(
         # Kill switch check
         if drawdown >= kill_threshold * 100:
             kill_triggered = True
+            for sym, pending in pending_entries.items():
+                audit_entry(sym, pending["signal_date"], today, "CANCELLED", "STUDY_DRAWDOWN_KILL_SWITCH")
+            for order in tomorrow_orders:
+                audit_entry(order["symbol"], order["signal_date"], today, "CANCELLED", "STUDY_DRAWDOWN_KILL_SWITCH")
             tomorrow_orders.clear()
             pending_entries.clear()
             logger.warning(f"[Lab] Kill switch triggered for study {study_id} strategy {strategy_id}: drawdown {drawdown:.1f}%")

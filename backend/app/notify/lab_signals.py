@@ -20,6 +20,7 @@ from app.engine.calendars import (
     get_expected_trading_days, get_last_completed_trading_session, get_session_hours,
 )
 from app.lab.models_lab import LabEvaluation, LabPaperDaily, LabPaperTrade, LabStudy, LabStudyStrategy, LabTomorrowOrder
+from app.lab.paper_watchlist import lifecycle, setup_reason_text
 from app.models import Alert
 from app.notify.telegram import telegram_notifier
 from app.settings import settings
@@ -43,6 +44,18 @@ def _positive(value: Any) -> Optional[float]:
     try:
         n = float(value)
         return n if math.isfinite(n) and n > 0 else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _money(value):
+    return "₹" + f"{value:,.2f}"
+
+
+def _finite(value):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else None
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -121,14 +134,61 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
             continue
         if order.stop_price is not None and (not stop or stop >= entry):
             continue
-        body = (f"NEXT-SESSION SIMULATED ENTRY SETUP: {order.symbol} ({order.strategy_id})\n"
-                f"Expected NSE session: {next_session}\n"
-                f"Reference entry: INR {entry:.2f}; reference stop: "
-                f"{'INR ' + format(stop, '.2f') if stop is not None else 'none in this research strategy'}\n"
-                f"Simulated research quantity: {int(qty)} shares (not an execution order)")
+        risk_line = ("Est. stop risk " + _money((entry-stop)*int(qty)) + " before fees/gaps"
+                     if stop is not None else "No explicit model stop")
+        body = (f"WATCH ONLY | {order.symbol} ({order.strategy_id})\n"
+                f"Next NSE: {next_session} • paper setup\n"
+                f"Ref {_money(entry)} | SL {_money(stop) if stop is not None else 'none'} | Qty {int(qty)}\n"
+                f"{risk_line}\nAwait next EOD check; no buy yet. No fixed target.")
         if order.signal_reason:
-            body += f"\nReason: {str(order.signal_reason)[:200]}"
-        signals.append(_signal(study_id, order.strategy_id, order.symbol, order.signal_date, session, "ENTRY", body, evaluation_id))
+            body += f"\n{str(order.signal_reason)[:100]}"
+        signal = _signal(study_id, order.strategy_id, order.symbol, order.signal_date, session, "ENTRY", body, evaluation_id)
+        signal["payload"]["order_key"] = order.order_key
+        signals.append(signal)
+
+    # Only lifecycle facts committed to the previously published setup row can
+    # produce BUY/skip/cancel alerts. A missing old pending row or historical
+    # replay-only entry never fabricates a notification.
+    recent_setups = (db.query(LabTomorrowOrder).filter(
+        LabTomorrowOrder.study_id == study_id,
+        LabTomorrowOrder.status.in_(["FILLED", "EXITED", "SKIPPED", "CANCELLED", "UNRESOLVED"]),
+        LabTomorrowOrder.signal_date >= session-dt.timedelta(days=30),
+        LabTomorrowOrder.signal_date <= session,
+        LabTomorrowOrder.strategy_id.in_(sorted(required)),
+    ).order_by(LabTomorrowOrder.strategy_id, LabTomorrowOrder.symbol, LabTomorrowOrder.id).all())
+    certified_evaluations = {evaluation.id}
+    if recent_setups:
+        certified_evaluations.update(row[0] for row in db.query(LabEvaluation.id).filter(
+            LabEvaluation.study_id == study_id, LabEvaluation.status == "DONE",
+            LabEvaluation.data_through_date == session,
+        ).all())
+    for order in recent_setups:
+        value = lifecycle(order)
+        fill = value.get("fill")
+        if (order.status in ("FILLED", "EXITED") and isinstance(fill, dict) and fill.get("entry_date") == str(session)
+                and fill.get("data_through_date") == str(session) and fill.get("recorded_at")
+                and fill.get("evaluation_id") in certified_evaluations):
+            px, qty = _positive(fill.get("entry_price")), _positive(fill.get("qty"))
+            sl = _positive(fill.get("stop_price"))
+            if px and qty and qty.is_integer() and fill.get("trade_key") and order.order_key and order.signal_date < session:
+                body = (f"PAPER BUY RECORDED | {order.symbol} ({order.strategy_id})\n"
+                        f"Session {session} • confirmed in EOD evaluation\n"
+                        f"Model fill {_money(px)} | Qty {int(qty)} | SL {_money(sl) if sl else 'none'}")
+                signal = _signal(study_id, order.strategy_id, order.symbol, order.signal_date, session, "BUY", body, evaluation_id)
+                signal["payload"].update(order_key=order.order_key, trade_key=fill["trade_key"])
+                signals.append(signal)
+        outcome = value.get("outcome")
+        if (isinstance(outcome, dict) and outcome.get("status") in ("SKIPPED", "CANCELLED", "UNRESOLVED")
+                and order.status == outcome.get("status") and outcome.get("reason")
+                and outcome.get("session_date") == str(session) and outcome.get("data_through_date") == str(session)
+                and outcome.get("recorded_at") and outcome.get("evaluation_id") in certified_evaluations):
+            kind = outcome["status"]
+            label = "NOT VERIFIED" if kind == "UNRESOLVED" else kind
+            body = (f"PAPER SETUP {label} | {order.symbol} ({order.strategy_id})\n"
+                    f"Session {session} • EOD outcome\nReason: {setup_reason_text(outcome['reason'])}")
+            signal = _signal(study_id, order.strategy_id, order.symbol, order.signal_date, session, kind, body, evaluation_id)
+            signal["payload"]["order_key"] = order.order_key
+            signals.append(signal)
 
     exits = (db.query(LabPaperTrade).filter(
         LabPaperTrade.study_id == study_id, LabPaperTrade.side == "SELL",
@@ -139,10 +199,15 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
         price, qty = _positive(trade.fill_price), _positive(trade.qty)
         if not (price and qty and qty.is_integer() and trade.symbol and trade.trade_key and trade.signal_date):
             continue
-        body = (f"SIMULATED EXIT RECORDED: {trade.symbol} ({trade.strategy_id})\n"
-                f"Paper fill on {session}: INR {price:.2f}; simulated quantity {int(qty)} shares\n"
-                f"Reason: {str(trade.exit_reason or 'exit')[:120]}")
-        signals.append(_signal(study_id, trade.strategy_id, trade.symbol, trade.signal_date, session, "EXIT", body, evaluation_id))
+        body = (f"PAPER EXIT RECORDED | {trade.symbol} ({trade.strategy_id})\n"
+                f"Session {session} • model fill {_money(price)} | Qty {int(qty)}\n"
+                f"Reason: {str(trade.exit_reason or 'exit')[:80]}")
+        net = _finite(trade.net_pnl)
+        if net is not None:
+            body += f"\nRealized paper net P&L: {'+' if net>=0 else '−'}{_money(abs(net))}"
+        signal = _signal(study_id, trade.strategy_id, trade.symbol, trade.signal_date, session, "EXIT", body, evaluation_id)
+        signal["payload"]["trade_key"] = trade.trade_key
+        signals.append(signal)
 
     if not signals:
         db.rollback()
@@ -173,7 +238,7 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
     # a separate chat ping for each symbol. Each component still has a durable
     # per-signal claim, including when a session is re-evaluated.
     header = (f"<b>Strategy Lab | PAPER ONLY</b>\nStudy: {html.escape(study_name)}\n"
-              f"NSE completed session: {session}\nNo live broker order was placed or requested.\n\n")
+              f"NSE EOD: {session} | No live broker order.\n\n")
     groups = []
     group, size = [], len(header)
     for claim in claimed:

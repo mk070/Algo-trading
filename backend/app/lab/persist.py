@@ -8,7 +8,7 @@ Idempotency guarantees:
 - lab_paper_trades: insert ON CONFLICT (trade_key) DO NOTHING
 - lab_paper_holdings: reconcile current open positions by strategy and symbol
 - lab_paper_daily: INSERT ON CONFLICT (study_id, strategy_id, session_date) DO UPDATE SET ...
-- lab_tomorrow_orders: DELETE current PENDING rows for study, then INSERT new ones
+- lab_tomorrow_orders: preserve each published setup and reconcile actual lifecycle by order_key
 - lab_evaluations: append-only audit record
 
 After persisting:
@@ -205,33 +205,11 @@ def persist_evaluation_result(
                     cumulative_costs=row["cumulative_costs"],
                 ))
 
-    # ── 4. Replace tomorrow orders (delete PENDING, insert new) ──────────────
-    db.query(LabTomorrowOrder).filter(
-        LabTomorrowOrder.study_id == study_id,
-        LabTomorrowOrder.status == "PENDING",
-    ).delete()
-
-    for strategy_id, orders in tomorrow_orders.items():
-        for order in orders:
-            order_key = order.get("order_key", str(uuid.uuid4()))
-            db.add(LabTomorrowOrder(
-                order_key=order_key,
-                study_id=study_id,
-                strategy_id=strategy_id,
-                config_hash=order.get("config_hash", ""),
-                symbol=order.get("symbol", ""),
-                signal_date=order.get("signal_date"),
-                signal_reason=order.get("signal_reason"),
-                signal_context_json=order.get("signal_context_json"),
-                planned_entry=order.get("planned_entry", 0.0),
-                stop_price=order.get("stop_price"),
-                research_qty=order.get("research_qty"),
-                practical_qty=order.get("practical_qty"),
-                planned_exit_date=order.get("planned_exit_date"),
-                holding_days_target=order.get("holding_days_target"),
-                data_through_date=data_through,
-                status="PENDING",
-            ))
+    # Reconcile existing published setups and new next-session setups in the same
+    # transaction. Terminal facts are stored on that exact existing row.
+    from app.lab.paper_watchlist import reconcile_setups
+    db.flush()  # assign actual immutable SELL trade IDs before lifecycle linkage
+    reconcile_setups(db, study_id, result, evaluation_id, data_through, now)
 
     # ── 5. Update study metadata ──────────────────────────────────────────────
     if study:

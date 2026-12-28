@@ -423,6 +423,15 @@ def get_job_readiness(study_id: Optional[str] = None, db: Session = Depends(get_
     return {**result, "status": "READY", "reason": None}
 
 
+@router.get("/paper-watchlist", dependencies=[Depends(require_monitor_owner)])
+def swing_paper_watchlist(response: Response, study_id: Optional[str] = None, db: Session = Depends(get_db)):
+    """Read-only strategy-managed published setup lifecycle; not manual watchlist."""
+    from app.lab.paper_watchlist import watchlist_summary
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    return watchlist_summary(db, datetime.datetime.now(datetime.timezone.utc), study_id)
+
+
 @router.get("/monitor", dependencies=[Depends(require_monitor_owner)])
 def swing_paper_monitor(response: Response, day: Optional[datetime.date] = None, db: Session = Depends(get_db)):
     from app.lab.monitor import monitor_summary

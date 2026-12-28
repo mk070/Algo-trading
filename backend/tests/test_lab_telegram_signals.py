@@ -94,7 +94,9 @@ def test_paper_signal_and_exit_delivered_once_after_persistent_claim(bot, mem_db
         assert len(claimed) == 2
         assert all(json.loads(r.payload_json)["delivery_status"] == "CLAIMED" for r in claimed)
         assert "PAPER ONLY" in message and "No live broker order" in message
-        assert "NEXT-SESSION SIMULATED ENTRY SETUP" in message and "SIMULATED EXIT RECORDED" in message
+        assert "WATCH ONLY" in message and "PAPER EXIT RECORDED" in message
+        assert "Ref ₹100.00" in message and "SL ₹90.00" in message and "Qty 10" in message
+        assert "Est. stop risk ₹100.00 before fees/gaps" in message
         assert "HISTORICAL" not in message
         assert "Fixture &lt;Study&gt;" in message and "test &lt;signal&gt;" in message
         return True
@@ -256,4 +258,52 @@ def test_final_study_session_does_not_send_next_session_entries(bot, mem_db):
 def test_expired_study_never_sends_signals(bot, mem_db):
     _seed(mem_db, planned_end_date=SESSION-dt.timedelta(days=1))
     assert _deliver(mem_db)["reason"] == "STUDY_WINDOW_ENDED"
+    bot.send_message.assert_not_called()
+
+
+def test_confirmed_published_setup_lifecycle_alerts_only_at_eod_and_deduped(bot, mem_db):
+    _study(mem_db)
+    _eval(mem_db)
+    _daily(mem_db)
+    previous = SESSION - dt.timedelta(days=4)
+    mem_db.add(_order(symbol="FILLED_FIXTURE", order_key="published-buy", signal_date=previous, status="FILLED",
+        signal_context_json=json.dumps({"paper_setup_lifecycle":{"fill":{"entry_date":SESSION.isoformat(),
+            "data_through_date":SESSION.isoformat(),"entry_price":101.25,"qty":3,"stop_price":95.0,
+            "trade_key":"genuine-paper-fixture-key","evaluation_id":EVAL,"recorded_at":NOW.isoformat()}}})))
+    mem_db.add(_order(symbol="SKIP_FIXTURE", order_key="published-skipped", signal_date=previous,status="SKIPPED",
+        signal_context_json=json.dumps({"paper_setup_lifecycle":{"outcome":{"status":"SKIPPED",
+            "session_date":SESSION.isoformat(),"data_through_date":SESSION.isoformat(),
+            "reason":"ROUND_TRIP_COST_EXCEEDS_25PCT_RISK","evaluation_id":EVAL,"recorded_at":NOW.isoformat()}}})))
+    mem_db.add(_order(symbol="UNKNOWN_FIXTURE", order_key="published-unknown", signal_date=previous,
+                     status="UNRESOLVED"))
+    mem_db.add(_order(symbol="NOTVERIFIED_FIXTURE", order_key="published-unresolved", signal_date=previous,
+        status="UNRESOLVED", signal_context_json=json.dumps({"paper_setup_lifecycle":{"outcome":{
+            "status":"UNRESOLVED","session_date":SESSION.isoformat(),"data_through_date":SESSION.isoformat(),
+            "reason":"NO_ACTUAL_ENTRY_BAR","evaluation_id":EVAL,"recorded_at":NOW.isoformat()}}})))
+    mem_db.add(_order(symbol="OLD_FILL_FIXTURE", order_key="published-old", signal_date=previous,status="FILLED",
+        signal_context_json=json.dumps({"paper_setup_lifecycle":{"fill":{"entry_date":previous.isoformat(),
+            "data_through_date":SESSION.isoformat(),"entry_price":100,"qty":3,"trade_key":"historical-fixture"}}})))
+    mem_db.commit()
+    result=_deliver(mem_db)
+    assert result["delivered"]==3
+    message=bot.send_message.call_args.args[0]
+    assert "PAPER BUY RECORDED" in message and "confirmed in EOD evaluation" in message
+    assert "Model fill ₹101.25 | Qty 3 | SL ₹95.00" in message
+    assert "PAPER SETUP SKIPPED" in message and "Modeled round-trip costs exceed 25% of risk" in message
+    assert "PAPER SETUP NOT VERIFIED" in message and "No actual entry-session bar" in message
+    assert "UNKNOWN_FIXTURE" not in message and "OLD_FILL_FIXTURE" not in message
+    payloads=[json.loads(a.payload_json) for a in mem_db.query(Alert).all()]
+    assert {p["kind"] for p in payloads}=={"BUY","SKIPPED","UNRESOLVED"}
+    assert {p["order_key"] for p in payloads}=={"published-buy","published-skipped","published-unresolved"}
+    assert _deliver(mem_db)["status"]=="DEDUPLICATED"
+    bot.send_message.assert_called_once()
+
+
+def test_format_update_preserves_preexisting_legacy_entry_claim_identity(bot, mem_db):
+    _seed(mem_db)
+    old_signal = lab_signals._signal(STUDY,"S01","FIXTURE",SESSION,SESSION,"ENTRY","previous format",EVAL)
+    mem_db.add(Alert(type="LAB_PAPER_SIGNAL",symbol="FIXTURE",market="IN",title=old_signal["title"],
+                    body="previous format",payload_json=json.dumps(old_signal["payload"]),delivered_telegram=True))
+    mem_db.commit()
+    assert _deliver(mem_db)["status"]=="DEDUPLICATED"
     bot.send_message.assert_not_called()
