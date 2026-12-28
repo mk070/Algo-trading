@@ -95,3 +95,86 @@ production. Stop on missing evidence; source-certified issuer filings,
 comparable peer median methodology and dates must be established before
 a real valuation snapshot is ingested. The provider terms permit private
 analysis only, not SaaS data display to other users.
+
+## Official issuer filing validation (separate private dry run)
+
+The 5-symbol API pilot failed the quarterly-pair/filing-date evidence gate.
+Manual official issuer submissions provide a viable **partial** alternative
+without further broker requests. Three reviewed September-quarter disclosures
+are source-mapped in `app.engine.issuer_filing_validation`:
+
+- [Balkrishna Industries, exchange submission](https://www.bkt-tires.com/wp-content/uploads/2026/11/Outcome-of-Board-meeting-dated-4.11.2026.pdf):
+  signed 4 November 2026 (page 1); consolidated quarter ended 30 September
+  2026 versus 30 September 2025, operating revenue and profit (page 2).
+- [Reliance Industries, integrated financial filing](https://www.ril.com/sites/default/files/2026-11/SE_IFF.pdf):
+  signed 30 October 2026 (page 1); consolidated operating revenue net of
+  GST and group PAT including associates/JVs (page 10), same quarters.
+  Do not use gross sales or pre-associate profit interchangeably.
+- [IDFC FIRST Bank, integrated filing](https://www.idfcfirst.bank.in/content/dam/idfcfirstbank/pdf/financial-results/IDFC-FIRST-Bank-Integrated-filling-financials-26-27-Q2.pdf):
+  signed 24 October 2026 (page 1); consolidated quarterly detailed statement
+  (page 13), in lakhs, includes net profit and bank total income.
+  The latter is separately labelled; it is not substituted for ordinary
+  operating revenue in the existing screen.
+
+All three actual private dry-run payloads passed identity, source, statement
+scope, exact quarter/year-ago dates, units, filing-date and review-date
+validation. Two provide ordinary revenue and profit growth; the bank provides
+profit growth with bank total-income growth retained separately. All three
+are partial, none provides a verified valuation benchmark or quality figure.
+The existing fundamental evaluator's completeness and valuation results
+remain PARTIAL and UNKNOWN. Date-level signed submissions are not an exact
+exchange receipt timestamp; no point-in-time backtest authorization.
+Do not infer growth from a zero or negative prior amount.
+
+The manual CLI reads only a reviewed JSON input and produces a separate
+ignored private report, both in local `data/nse_discovery/`. The input uses
+the explicitly registered source, exact ISIN, dates, statement scope,
+currency unit, source URL/page and reviewer-transcribed numeric cells. It
+does not fetch documents or access live data, broker credentials, or the DB.
+Use the test fixtures (synthetic values) for schema:
+`python -m app.engine.issuer_filing_validation --reviewed-input
+<issuer_filing_review_NAME.json> --report <issuer_filing_validation_NAME.json>
+--as-of YYYY-MM-DD --private-use`. Do not commit actual evidence reports.
+A future live import must preserve provenance beyond the old generic snapshot
+fields and be independently reviewed because the Swing planner consumes
+fundamental lights; do not alter the frozen paper study with these records.
+
+### Defensible comparable peer benchmark
+
+The [NSE Indices classification guide](https://niftyindices.com/resources/industry-classification)
+distinguishes macro sector, sector, industry and basic industry and uses
+business revenue composition. Its [classification methodology](https://www.niftyindices.com/docs/default-source/default-document-library/nse-indices_industry-classification-guideline-2023-07.pdf)
+does not itself provide a true peer median. First establish a dated
+classification/peer-membership mapping to the existing Value Radar sector
+definition; a more granular industry would be a distinct methodology and
+must not silently change screening rules. Priors and membership must be
+frozen before inspecting returns; avoid choosing favourable comparisons.
+
+For a private peer cohort, collect comparable consolidated, issuer-verified
+statements known at valuation date plus same-session closes from already
+authorized stored private data. Nonfinancial P/E should use trailing-four-
+quarter diluted positive EPS with a consistent corporate-action/share basis;
+bank P/B needs common equity attributable to owners and the matching share
+count/date, not P/E. Predeclare treatment of nonpositive denominators,
+duplicates and known exclusions; unknown rows cannot simply be removed to
+manufacture a median. Require adequate comparable peers and report eligible
+count, valid count, exclusions and coverage. Then use an equal-weight median
+under that predeclared definition. No cohort with adequate certified
+coverage was established from the three distinct reviewed issuers; unknown
+medians remain unknown. A published cap-weighted index multiple or the
+undefined Upstox sector benchmark is not the median. The current snapshot
+model has no actual P/B fields or filing-level provenance representation;
+that is a separate schema/import design decision, not an authorized live
+migration or threshold change.
+
+The [NSE data policy](https://www.nseindia.com/static/market-data/nse-data-policy)
+includes corporate data and limits subscriber redistribution according to
+agreement; exchange commercial data products are not necessarily free.
+Public individual issuer filings can be inspected manually, but publication
+does not authorize bulk scraping or republishing licensed broker/exchange
+data. The least-cost private next step is reviewed official company filings
+in small batches, using existing authorized local closes and a versioned
+peer-classification inventory. If full days/filing provenance, peer metrics
+or required data rights remain unavailable, keep valuation UNKNOWN. A public
+SaaS display or turnkey bulk corporate dataset requires a separately
+licensed data source; no paid purchase is authorized.
