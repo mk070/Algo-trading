@@ -8,8 +8,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-from sqlalchemy import func
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import DateTime, case, cast, func, literal, or_
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.models import SettingKV
@@ -83,12 +83,74 @@ def record_attempt(db, started_at, finished_at, result):
         return {"status": "UNAVAILABLE", "reason": "Attempt audit failed; paper outcome unchanged"}
 
 
-def _rows(db, prefix, cap, start=None, end=None):
+def _rows(db, prefix, cap):
     query = db.query(SettingKV).filter(SettingKV.key.startswith(prefix, autoescape=True))
-    if start is not None:
-        query = query.filter(SettingKV.updated_at >= start, SettingKV.updated_at < end)
     rows = query.order_by(SettingKV.updated_at.desc()).limit(cap+1).all()
     return [service._decode(row) for row in rows[:cap]], len(rows) > cap
+
+
+# Paper events are written with offset-bearing ISO timestamps. A naive,
+# missing or malformed clock must not silently enter a different date bucket.
+_EVENT_ISO = (r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T"
+              r"([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,6})?"
+              r"(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$")
+
+
+def _event_time_expression(dialect):
+    """Select immutable observed_at clock, not mutable Telegram updated_at."""
+    if dialect == "postgresql":
+        raw = cast(SettingKV.value_json, JSONB)["observed_at"].astext
+        parsed = cast(raw, DateTime(timezone=True))
+        valid = raw.regexp_match(_EVENT_ISO) & parsed.is_not(None)
+        return raw, parsed, valid
+    if dialect == "sqlite":
+        raw = func.json_extract(SettingKV.value_json, "$.observed_at")
+        # Strip only the fraction before UTC conversion. Day bounds are whole
+        # seconds; SQLite's fractional datetime rounding could otherwise move
+        # 23:59:59.999999 to the adjacent day before the exact day check.
+        suffix = case((func.substr(raw, -1) == "Z", literal("Z")), else_=func.substr(raw, -6))
+        parsed = func.datetime(func.substr(raw, 1, 19).concat(suffix))
+        # SQLite normalizes impossible dates (e.g. Feb 30); reject that too.
+        calendar_date = func.substr(raw, 1, 10)
+        valid = (raw.regexp_match(_EVENT_ISO) & parsed.is_not(None)
+                 & (func.date(calendar_date, "+0 days") == calendar_date))
+        return raw, parsed, valid
+    raise RuntimeError("Unsupported paper event storage dialect")
+
+
+def _event_rows(db, day, start, end):
+    """Retrieve at most cap+1 real event payloads for the chosen IST day.
+
+    Provider/Telegram state may update the row's updated_at long after its
+    original event. Filter at the database by immutable observed_at instead;
+    one bounded validity probe refuses incomplete or corrupt event history.
+    """
+    dialect = db.get_bind().dialect.name
+    raw, parsed, valid = _event_time_expression(dialect)
+    query = db.query(SettingKV).filter(SettingKV.key.startswith(service.EVENT_PREFIX, autoescape=True))
+    bad = query.with_entities(SettingKV.key).filter(or_(raw.is_(None), ~valid, valid.is_(None))).limit(1).first()
+    if bad is not None:
+        raise ValueError("Paper event history has invalid observed_at")
+    if dialect == "sqlite":
+        lower, upper = start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        lower, upper = start, end
+    rows = (query.filter(parsed >= lower, parsed < upper)
+            .order_by(parsed.desc(), raw.desc(), SettingKV.key).limit(MAX_EVENTS_PER_DAY + 1).all())
+    events = [service._decode(row) for row in rows[:MAX_EVENTS_PER_DAY]]
+    # Exact timezone-aware payload validation; a mismatching row indicates an
+    # invalid historic clock/query, not legitimate zero events for that day.
+    for row, event in zip(rows, events):
+        event_id = event.get("event_id")
+        if not isinstance(event_id, str) or row.key != service.EVENT_PREFIX + event_id:
+            raise ValueError("Paper event identity mismatch")
+        stamp = event.get("observed_at")
+        if not isinstance(stamp, str):
+            raise ValueError("Missing paper event observation clock")
+        instant = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if instant.tzinfo is None or instant.astimezone(IST).date() != day:
+            raise ValueError("Paper event observation clock outside selected day")
+    return events, len(rows) > MAX_EVENTS_PER_DAY
 
 
 def _event_row(event):
@@ -146,8 +208,7 @@ def monitor_summary(db, day, now, readiness):
         definitions = service._definitions(state)
         sample_rows, sample_over = _rows(db, ARCHIVE_PREFIX + day.isoformat() + ":", 24)
         attempts, attempt_over = _rows(db, ATTEMPT_PREFIX + day.isoformat() + ":", MAX_ATTEMPTS_PER_DAY)
-        raw_events, event_over = _rows(db, service.EVENT_PREFIX, MAX_EVENTS_PER_DAY, start, end)
-        events = [e for e in raw_events if on_day(e.get("observed_at"), day)]
+        events, event_over = _event_rows(db, day, start, end)
         samples = [r for r in sample_rows if on_day(r.get("observed_at"), day)]
         attempts = [a for a in attempts if on_day(a.get("started_at"), day)]
         observation = (state or {}).get("last_observation") or {}

@@ -211,3 +211,70 @@ def test_swing_nightly_audit_outcome_and_failed_audit_does_not_change_result(mem
     monkeypatch.setattr(lab_monitor,"record_swing_attempt",lambda *args: {"status":"UNAVAILABLE","reason":"audit failed"})
     response=client.post("/api/lab/jobs/nightly",headers=HEADER)
     assert response.status_code==200 and response.json()["status"]=="OK" and response.json()["monitor_audit_status"]=="UNAVAILABLE"
+
+
+def test_fno_event_day_immutable_after_later_telegram_claim(mem_db):
+    _fno_state(mem_db)
+    changed_tomorrow = NOW + dt.timedelta(days=1)
+    event = {"event_id":"stable-event", "event_type":"SIGNAL", "reason":"actual candidate",
+             "strategy_id":"NIFTY_30M_OPEN_RANGE", "observed_at":NOW.isoformat(),
+             "session_date":DAY.isoformat(), "telegram_status":"DELIVERED"}
+    _row(mem_db,fno_service.EVENT_PREFIX+event["event_id"],event,at=changed_tomorrow)
+    chosen=fno_monitor.monitor_summary(mem_db,DAY,changed_tomorrow,FNO_READY)
+    assert chosen["storage_available"] and chosen["counts"]["signals"]==1
+    actual=[a for a in chosen["activity"] if a.get("kind")=="EVENT"]
+    assert len(actual)==1 and actual[0]["event_id"]=="stable-event"
+    assert actual[0]["at"]==NOW.isoformat() and actual[0]["telegram_status"]=="DELIVERED"
+    next_day=fno_monitor.monitor_summary(mem_db,DAY+dt.timedelta(days=1),changed_tomorrow,FNO_READY)
+    assert next_day["storage_available"] and next_day["counts"]["signals"]==0
+    assert not any(a.get("kind")=="EVENT" for a in next_day["activity"])
+
+
+def test_fno_event_selected_by_exact_ist_midnight_even_with_offset(mem_db):
+    observed=dt.datetime.combine(DAY,dt.time(23,59,59,999999),IST)
+    next_day=DAY+dt.timedelta(days=1)
+    rollover=dt.datetime.combine(next_day,dt.time(0,0),IST)
+    for sid,stamp in (("before-midnight",observed),("after-midnight",rollover)):
+        _row(mem_db,fno_service.EVENT_PREFIX+sid,{"event_id":sid,"event_type":"CANCEL","observed_at":stamp.isoformat(),
+                                                  "session_date":DAY.isoformat(),"strategy_id":"NIFTY_30M_OPEN_RANGE"},
+             at=rollover.astimezone(UTC))
+    for day,event_id,stamp in ((DAY,"before-midnight",observed),(next_day,"after-midnight",rollover)):
+        result=fno_monitor.monitor_summary(mem_db,day,rollover.astimezone(UTC),FNO_READY)
+        assert result["storage_available"] and result["counts"]["cancelled"]==1
+        actual=[r for r in result["activity"] if r.get("kind")=="EVENT"]
+        assert len(actual)==1 and actual[0]["event_id"]==event_id
+        assert actual[0]["at"]==stamp.astimezone(UTC).isoformat()
+
+
+def test_fno_corrupt_event_timestamp_fails_closed_instead_of_zero(mem_db):
+    _row(mem_db,fno_service.EVENT_PREFIX+"naive-clock",{"event_id":"naive-clock","event_type":"EXIT",
+              "strategy_id":"NIFTY_30M_OPEN_RANGE","observed_at":"2026-12-28T10:05:02"})
+    result=fno_monitor.monitor_summary(mem_db,DAY,NOW,FNO_READY)
+    assert not result["storage_available"] and result["counts"]["exits"] is None
+
+
+def test_fno_event_history_cap_reports_incomplete_not_partial_total(mem_db,monkeypatch):
+    monkeypatch.setattr(fno_monitor,"MAX_EVENTS_PER_DAY",1)
+    for i in range(2):
+        _row(mem_db,fno_service.EVENT_PREFIX+str(i),{"event_id":str(i),"event_type":"EXIT",
+             "strategy_id":"NIFTY_30M_OPEN_RANGE","observed_at":(NOW+dt.timedelta(seconds=i)).isoformat()})
+    result=fno_monitor.monitor_summary(mem_db,DAY,NOW,FNO_READY)
+    assert result["storage_available"] and result["counts"]["exits"] is None
+    assert result["coverage"]["activity_truncated"]
+    assert len([r for r in result["activity"] if r.get("kind")=="EVENT"])==1
+
+
+def test_fno_event_identity_mismatch_fails_closed(mem_db):
+    _row(mem_db,fno_service.EVENT_PREFIX+"wrong-key",{"event_id":"different-id","event_type":"EXIT",
+              "strategy_id":"NIFTY_30M_OPEN_RANGE","observed_at":NOW.isoformat()})
+    result=fno_monitor.monitor_summary(mem_db,DAY,NOW,FNO_READY)
+    assert not result["storage_available"] and result["counts"]["exits"] is None
+
+
+def test_fno_postgres_event_filter_compiles_with_jsonb_and_timezone_aware_cast():
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql
+    raw,parsed,valid=fno_monitor._event_time_expression("postgresql")
+    compiled=str(select(SettingKV.key).where(valid,parsed>=NOW,parsed<NOW+dt.timedelta(days=1)).compile(dialect=postgresql.dialect()))
+    assert "JSONB" in compiled and "->>" in compiled
+    assert "TIMESTAMP WITH TIME ZONE" in compiled and "updated_at" not in compiled
