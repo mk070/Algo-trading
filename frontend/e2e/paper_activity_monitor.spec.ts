@@ -42,13 +42,13 @@ test('mobile F&O audit separates attempts, completions and one observed archive 
   await expect(panel.getByText('Ready to evaluate',{exact:true})).not.toHaveText('Running');
   await expect(cell(panel,'Recorded attempts')).toContainText('3');
   await expect(cell(panel,'Completed evaluations')).toContainText('2');
-  await expect(cell(panel,'Verified quote slots')).toContainText('1');
+  await expect(cell(panel,'Verified observations')).toContainText('1');
   await expect(cell(panel,'Paper entries')).toContainText('0');
   await expect(cell(panel,'Next intended run')).toContainText('10:02 IST');
   await expect(cell(panel,'Last evaluation result')).toContainText('09:46 IST');
   await expect(panel.getByText('Not a count of all daily no-signal checks.',{exact:false})).toBeVisible();
   await panel.screenshot({path:testInfo.outputPath('fno-status-mobile.png')});
-  await panel.getByText('Activity timeline',{exact:false}).click();
+  await expect(panel.getByTestId('activity-timeline')).toBeVisible();
   await expect(panel.getByText('Evaluation attempt · Failed',{exact:true})).toBeVisible();
   await expect(panel.getByText('Archived quote observation',{exact:true})).toBeVisible();
   await expect(panel.getByText('Cancelled signal',{exact:true})).toBeVisible();
@@ -69,7 +69,7 @@ test('F&O selecting a date clears current counts, and failed refresh labels last
   await panel.getByLabel('F&O activity date').fill('2026-12-24');
   await expect(panel.getByText('Viewing 24 Dec 2026.',{exact:false})).toBeVisible();
   await expect(cell(panel,'Recorded attempts')).toContainText('—');
-  await expect(cell(panel,'Verified quote slots')).toContainText('0');
+  await expect(cell(panel,'Verified observations')).toContainText('0');
   await expect(panel.getByText('No recorded activity for 24 Dec 2026.',{exact:false})).toBeVisible();
   expect(calls).toContain('GET /api/fno/monitor?day=2026-12-24');
   await panel.getByRole('button',{name:'Today',exact:true}).click();
@@ -86,7 +86,7 @@ test('only recorded F&O events with an exact identity expose chart actions',asyn
   const calls=await setup(page,'fno',()=>({...fno,activity:[{kind:'ATTEMPT',status:'READY',at:now,contract},{kind:'EVENT',event_type:'SIGNAL',at:now,contract},{kind:'EVENT',event_type:'ENTRY',event_id:'recorded-entry-fixture',at:now,contract,quantity:65,price:20.5},{kind:'EVENT',event_type:'EXIT',at:now,contract,net_pnl:14}]}));
   await page.goto('/fno-signals'); const panel=page.getByTestId('fno-activity-monitor');
   await expect(panel.getByText('Paper engine ON',{exact:true})).toBeVisible();
-  await panel.getByText('Activity timeline',{exact:false}).click();
+  await expect(panel.getByTestId('activity-timeline')).toBeVisible();
   const charts=panel.getByRole('button',{name:/View .*chart for/});await expect(charts).toHaveCount(1);
   await expect(panel.getByText('Simulated fill',{exact:false})).toBeVisible();
   await charts.click(); await expect.poll(()=>calls.some(x=>x==='GET /api/fno/events/recorded-entry-fixture/chart')).toBeTruthy();
@@ -101,13 +101,13 @@ test('Swing mobile daily monitor never fabricates intraday observation count or 
   await expect(panel.getByText('Paper engine ON',{exact:true})).toBeVisible();
   await expect(cell(panel,'Recorded attempts')).toContainText('—');
   await expect(cell(panel,'Completed evaluations')).toContainText('1');
-  await expect(panel.getByText('Verified quote slots',{exact:true})).toHaveCount(0);
+  await expect(panel.getByText('Verified observations',{exact:true})).toHaveCount(0);
   await expect(panel.getByText('Waiting for daily finalization',{exact:true})).toBeVisible();
   await expect(panel.getByText('Daily data through',{exact:true}).locator('..')).toContainText('24 Dec 2026');
   await expect(cell(panel,'Paper entries')).toContainText('—');
   await expect(panel.getByText('Complete historical entry ledger is unavailable.',{exact:false})).toBeVisible();
   await panel.screenshot({path:testInfo.outputPath('swing-status-mobile.png')});
-  await panel.getByText('Activity timeline',{exact:false}).click();
+  await expect(panel.getByTestId('activity-timeline')).toBeVisible();
   await expect(panel.getByText('Execution date only',{exact:true})).toBeVisible();
   await expect(panel.getByText(/Recorded 28 Dec,? 17:15 IST/)).toBeVisible();
   await panel.getByRole('button',{name:'View Paper exit chart for EXIT_FIXTURE'}).click();
@@ -135,8 +135,8 @@ test('HTTP-200 storage failure is not presented as ready and truncated history i
   await page.goto('/fno-signals');const panel=page.getByTestId('fno-activity-monitor');
   await expect(panel.getByText('Storage unavailable',{exact:true})).toBeVisible();
   await expect(panel.getByText('Ready to evaluate',{exact:true})).toHaveCount(0);
-  await expect(cell(panel,'Verified quote slots')).toContainText('—');
-  await panel.getByText('Activity timeline',{exact:false}).click();
+  await expect(cell(panel,'Verified observations')).toContainText('—');
+  await expect(panel.getByTestId('activity-timeline')).toBeVisible();
   await expect(panel.getByText('Bounded audit:',{exact:false})).toBeVisible();
 });
 
@@ -161,6 +161,56 @@ for (const mode of ['fno','swing'] as const) {
     await panel.getByRole('button',{name:`Refresh ${mode==='fno'?'F&O':'Swing'} activity`}).click();
     await expect(panel.getByText('Paper engine ON',{exact:true})).toBeVisible();
     await expect(note).toHaveCount(0);
+    expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
+  });
+}
+
+const morning='2026-12-28T10:05:02+05:30', afternoon='2026-12-28T12:50:42+05:30';
+const blockedReason='ONE_ATM_LOT_EXCEEDS_FULL_PREMIUM_RISK_OR_CASH_CAP';
+for(const width of [320,390,1280]) {
+  test(`known two observations and blocked ORB are visible at ${width}px without inventing 10:04 run or past strategy results`,async({page})=>{
+    await page.setViewportSize({width,height:844});
+    const actualShape={...fno,config:{...config,paper_enabled:false,telegram_enabled:false},
+      timing:{last_attempt_at:null,last_observation_at:afternoon,last_evaluation_at:afternoon,next_intended_run_at:'2026-12-28T13:17:00+05:30'},
+      counts:{...counts,recorded_attempts:null,completed_evaluations:null,verified_observations:2,signals:0,rejected:1,entries:0,exits:0,no_signal_latest:1},
+      coverage:{attempt_audit_complete:false,latest_state_without_attempt_audit:true},
+      strategies:[
+        {strategy_id:'EMA',name:'15m 20-bar breakout / EMA50',enabled:true,status:'NO_SIGNAL',reason:'NO_20BAR_BREAKOUT_ALIGNED_WITH_EMA50'},
+        {strategy_id:'ORB',name:'30m opening-range breakout',enabled:true,status:'REJECTED',reason:blockedReason,latest_candidate:{status:'REJECTED',reason:blockedReason,total_risk:13801.31,quantity:65,signal_timestamp:'2026-12-28T12:45:00+05:30'}}
+      ],
+      activity:[
+        {kind:'OBSERVATION',at:afternoon,slot_index:13,status:'VERIFIED'},
+        {kind:'LATEST_STATE',at:afternoon,status:'READY'},
+        {kind:'LATEST_STATE',at:afternoon,status:'NO_SIGNAL',strategy_id:'EMA',reason:'NO_20BAR_BREAKOUT_ALIGNED_WITH_EMA50'},
+        {kind:'LATEST_STATE',at:afternoon,status:'REJECTED',strategy_id:'ORB',reason:blockedReason},
+        {kind:'EVENT',event_id:'fixture-rejected',event_type:'REJECTED',at:afternoon,status:'REJECTED',strategy_id:'ORB',reason:blockedReason,contract,quantity:65,total_risk:13801.31},
+        {kind:'OBSERVATION',at:morning,slot_index:2,status:'VERIFIED'}
+      ]};
+    const calls=await setup(page,'fno',()=>actualShape);
+    await page.goto('/fno-signals');
+    const panel=page.getByTestId('fno-activity-monitor'), timeline=panel.getByTestId('activity-timeline');
+    await expect(panel.getByText('Run attempts not yet recorded.',{exact:true})).toBeVisible();
+    await expect(cell(panel,'Verified observations')).toContainText('2');
+    await expect(cell(panel,'Eligible signals')).toContainText('0');
+    await expect(cell(panel,'Blocked setups')).toContainText('1');
+    await expect(timeline.getByText('Archived quote observation',{exact:true})).toHaveCount(2);
+    await expect(timeline.getByText(/10:05 IST/)).toBeVisible();
+    await expect(timeline.getByText(/12:50 IST/)).toHaveCount(2);
+    await expect(timeline.getByText('Blocked setup',{exact:true})).toBeVisible();
+    await expect(timeline.getByText(/Estimated lot exposure.*13,801.31.*not traded/)).toBeVisible();
+    await expect(timeline.getByText(/65 units/)).toBeVisible();
+    await expect(panel.getByText(/10:04 IST/)).toHaveCount(0);
+    await expect(timeline.getByText('Latest saved state',{exact:true})).toHaveCount(0);
+    const rule=panel.getByTestId('monitor-strategy-ORB');
+    await expect(rule.getByText('Entry blocked',{exact:true})).toBeVisible();
+    await expect(rule.getByTestId('strategy-outcome-time')).toContainText('12:50 IST');
+    await expect(rule.getByText(/One whole lot exceeds/)).toBeVisible();
+    await expect(rule.getByText(/Estimated lot exposure.*65 units/)).toBeVisible();
+    await rule.getByText('30m opening-range breakout',{exact:true}).click();
+    await expect(rule.getByText(/Technical candle closed.*12:45 IST.*not an entry time/)).toBeVisible();
+    await timeline.getByRole('button',{name:'See all 6 records'}).click();
+    await expect(timeline.getByText('Latest saved state',{exact:true})).toHaveCount(3);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
     expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
   });
 }
