@@ -225,6 +225,8 @@ app.include_router(lab_paper_router, dependencies=protected_api)
 app.include_router(fno_router, dependencies=protected_api)
 from app.api.routes_chart_stream import router as chart_stream_router
 app.include_router(chart_stream_router, dependencies=protected_api)
+from app.api.routes_chart_drawings import router as chart_drawings_router
+app.include_router(chart_drawings_router, dependencies=protected_api)
 app.include_router(ai_router, prefix="/api", tags=["AI Research"], dependencies=protected_api)
 
 
