@@ -2,6 +2,7 @@ import {expect,test} from '@playwright/test';
 import {createDrawing,drawingReducer,emptyHistory,validateDrawings,validTime,scopeKey,sameDrawings,parseDrawingExport} from '../src/components/chartDrawingModel';
 import {drawingShape} from '../src/components/chartDrawingPrimitive';
 import {drawingScope} from '../src/components/chartDrawingScope';
+import {planningTimes,planningWhitespace} from '../src/components/chartFutureTimeline';
 const source={source:'upstox',price_basis:'provider_reported_ohlc',status:'READY'};
 const point={time:'2026-12-24',price:100};
 test('drawing identities separate source/basis, exchange, timeframe and exact option contract',()=>{
@@ -139,22 +140,24 @@ async function handleAt(page:Page,near:{x:number;y:number}){
       const c=el as HTMLCanvasElement,r=c.getBoundingClientRect();
       if(r.width<100||r.height<100||near.x<r.left||near.x>r.right||near.y<r.top||near.y>r.bottom)continue;
       const ctx=c.getContext('2d');if(!ctx)continue;
-      const sx=c.width/r.width,sy=c.height/r.height,x0=Math.max(0,Math.round((near.x-r.left-22)*sx)),y0=Math.max(0,Math.round((near.y-r.top-15)*sy)),w=Math.min(c.width-x0,Math.round(44*sx)),h=Math.min(c.height-y0,Math.round(30*sy));
+      const sx=c.width/r.width,sy=c.height/r.height,x0=Math.max(0,Math.round((near.x-r.left-55)*sx)),y0=Math.max(0,Math.round((near.y-r.top-32)*sy)),w=Math.min(c.width-x0,Math.round(110*sx)),h=Math.min(c.height-y0,Math.round(64*sy));
       if(w<=0||h<=0)continue;
       const data=ctx.getImageData(x0,y0,w,h).data;
-      // A ring has bright pixels on opposite sides, with a very dark center.
+      // Real anti-aliased handle ring: dark center and bright arc in most
+      // angular sectors, tolerant of subpixel centers and native text DPR.
       const at=(x:number,y:number)=>{const i=(y*w+x)*4;return [data[i],data[i+1],data[i+2],data[i+3]];};
-      const bright=(v:number[])=>v[0]>170&&v[1]>180&&v[2]>190&&v[3]>200;
-      for(let y=Math.ceil(7*sy);y<h-Math.ceil(7*sy);y++)for(let x=Math.ceil(7*sx);x<w-Math.ceil(7*sx);x++){
-        const center=at(x,y);if(center[0]>70||center[1]>90||center[2]>120||center[3]<200)continue;
-        const ring=[at(x-Math.round(6*sx),y),at(x+Math.round(6*sx),y),at(x,y-Math.round(6*sy)),at(x,y+Math.round(6*sy))];
-        if(ring.filter(bright).length<3)continue;
+      const bright=(v:number[])=>v[0]>145&&v[1]>160&&v[2]>175&&v[3]>180;
+      for(let y=Math.ceil(8*sy);y<h-Math.ceil(8*sy);y++)for(let x=Math.ceil(8*sx);x<w-Math.ceil(8*sx);x++){
+        const center=at(x,y);if(center[0]>70||center[1]>90||center[2]>120||center[3]<180)continue;
+        let arcs=0;
+        for(let k=0;k<8;k++){const a=k*Math.PI/4;if([5,6,7].some(rad=>bright(at(x+Math.round(Math.cos(a)*rad*sx),y+Math.round(Math.sin(a)*rad*sy)))))arcs++;}
+        if(arcs<6)continue;
         const pub={x:r.left+(x0+x)/sx,y:r.top+(y0+y)/sy};
         const score=Math.hypot(pub.x-near.x,pub.y-near.y);
         if(score<bestScore){best=pub;bestScore=score;}
       }
     }
-    return best??near;
+    if(!best)throw Error('Visible selected anchor ring not found near placement');return best;
   },near);
 }
 test('seven direct tools only: arm without dropping, captured placement, each tool draws/deletes locally',async({page})=>{
@@ -232,14 +235,15 @@ test('trendline time/price anchors remain stable; pointer drag moves handle/body
   await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();
   await expect(page.getByTestId('chart-drawing-workspace')).toBeVisible();expect(await stored(page)).toEqual([moved]);
 });
-test('touch drag on mobile fullscreen, two-context explicit cloud sync, no redundant writes or silent conflict overwrite',async({browser})=>{
+test('touch drag on mobile fullscreen, two-context explicit cloud sync, no redundant writes or silent conflict overwrite',async({browser},info)=>{
   test.setTimeout(90000);
   const cloud=cloudFixture();
   const desktop=await browser.newContext({viewport:{width:1280,height:900}}),mobile=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
   try{
     const a=await desktop.newPage(),b=await mobile.newPage();
     const {tools:ta}=await openChart(a,cloud);await ta.getByRole('button',{name:'Rectangle'}).click();
-    await drag(a,await plotPoint(a,.25,.25),await plotPoint(a,.55,.5));await expect.poll(async()=> (await stored(a)).length).toBe(1);
+    const future=await futurePoints(a);await drag(a,future.from,future.to);await expect.poll(async()=> (await stored(a)).length).toBe(1);
+    expect((await stored(a))[0].anchors.every((x:any)=>x.time>fixtureBars.at(-1)!.time)).toBeTruthy();
     const original=(await stored(a))[0];expect(cloud.writes).toBe(0);
     await ta.getByRole('button',{name:'Cloud Sync'}).click();await ta.getByRole('button',{name:'Upload this device'}).click();
     await expect(ta.getByRole('status')).toContainText('Cloud copy uploaded');expect(cloud.writes).toBe(1);
@@ -269,6 +273,7 @@ test('touch drag on mobile fullscreen, two-context explicit cloud sync, no redun
     await expect(tb.getByRole('status')).toContainText('Cloud copy uploaded');expect(cloud.writes).toBe(2);
     await tb.getByRole('button',{name:'Cloud Sync'}).click();await tb.getByRole('button',{name:'Upload this device'}).click();
     await expect(tb.getByRole('status')).toContainText('Already in sync');expect(cloud.writes).toBe(2);
+    await b.screenshot({path:info.outputPath('drawing-mobile-future-fixture.png')});
     // Desktop's stale copy differs; declining explicit overwrite preserves both.
     a.once('dialog',d=>d.dismiss());await ta.getByRole('button',{name:'Cloud Sync'}).click();await ta.getByRole('button',{name:'Upload this device'}).click();
     await expect(ta.getByRole('status')).toContainText('Cloud copy preserved');expect(await stored(a)).toEqual([original]);expect(cloud.document.drawings).toHaveLength(2);expect(cloud.writes).toBe(2);
@@ -282,4 +287,139 @@ test('saved legacy types stay intact even though their creation controls are hid
   const {tools}=await openChart(page);
   await expect(tools.getByRole('button',{name:'Ray',exact:true})).toHaveCount(0);
   expect(await stored(page)).toEqual([legacy]);
+});
+
+test('planning timeline is bounded, calendar-aligned, and strictly time-only',()=>{
+  expect(planningTimes('2026-12-24','IN','1D',4)).toEqual(['2026-12-28','2026-12-29','2026-12-30','2026-12-31']);
+  expect(planningTimes('2027-01-25','IN','1D',3)).toEqual(['2027-01-27','2027-01-28','2027-01-29']);
+  expect(planningTimes('2026-12-21','IN','1W',2)).toEqual(['2026-12-28','2027-01-04']);
+  expect(planningTimes('2027-12-31','IN','1D')).toEqual([]);
+  expect(planningTimes('2028-01-03','IN','1D')).toEqual([]);
+  const t=Date.parse('2026-12-24T09:59:00Z')/1000;
+  const future=planningTimes(t,'IN','1m',2);
+  expect(future).toEqual([Date.parse('2026-12-28T03:45:00Z')/1000,Date.parse('2026-12-28T03:46:00Z')/1000]);
+  expect(planningWhitespace(future).every(row=>Object.keys(row).join(',')==='time')).toBeTruthy();
+  expect(planningTimes(Date.parse('2027-03-12T20:59:00Z')/1000,'US','1m',1)).toEqual([Date.parse('2027-03-15T13:30:00Z')/1000]);
+});
+
+async function futurePoints(page:Page){
+  const box=await plotBox(page),cols=await candleColumns(page);
+  expect(cols.length).toBeGreaterThan(10);
+  const last=box.x+Math.max(...cols),space=box.x+box.width-last;
+  expect(space).toBeGreaterThan(55);
+  return {box,last,from:{x:last+space*.28,y:box.y+box.height*.46},to:{x:last+space*.8,y:box.y+box.height*.25}};
+}
+test('the post-candle blank grid supports all seven drawings without future OHLC or shifts to saved anchors',async({page})=>{
+  test.setTimeout(120000);await page.setViewportSize({width:1280,height:900});
+  const {tools,cloud,modal}=await openChart(page);
+  const history=await candleColumns(page),lastTime=fixtureBars.at(-1)!.time;
+  const {from,to,last,box}=await futurePoints(page);
+  await page.mouse.move(to.x,to.y);
+  await expect(modal.getByTestId('chart-planning-cursor')).toBeVisible();
+  await expect(modal.getByTestId('chart-active-candle')).toHaveCount(0);
+  for(const [i,name] of drawingTools.entries()){
+    await tools.getByRole('button',{name,exact:true}).click();
+    if(i<2)await page.mouse.click(from.x,from.y);
+    else await drag(page,from,{...to,y:name==='Short position'?box.y+box.height*.67:to.y});
+    await expect.poll(async()=>(await stored(page)).length).toBe(1);
+    const d=(await stored(page))[0];
+    expect(d.anchors.every((a:any)=>typeof a.time==='string'&&a.time>lastTime)).toBeTruthy();
+    expect(d.anchors.every((a:any)=>planningTimes(lastTime,'IN','1D').includes(a.time))).toBeTruthy();
+    expect(validVisualPosition(d.type,d.anchors)).toBeTruthy();
+    // Exact provider fixture length and original OHLC remain intact, and
+    // user drawing overlays must never produce a new provider candle.
+    expect(await page.evaluate(()=> (window as any).__chartDebug.bars.length)).toBe(fixtureBars.length);
+    if(i===2){
+      const h=await handleAt(page,to);await drag(page,h,{x:h.x-10,y:h.y-22});
+      await expect.poll(async()=>(await stored(page))[0].anchors[1].price).not.toBe(d.anchors[1].price);
+      const after=(await stored(page))[0];expect(after.anchors[0]).toEqual(d.anchors[0]);expect(after.anchors[1].time>lastTime).toBeTruthy();
+    }
+    if(i!==6){await tools.getByRole('button',{name:'Delete drawing'}).click();await expect.poll(()=>stored(page)).toEqual([]);}
+  }
+  const saved=(await stored(page))[0];
+  expect(cloud.writes).toBe(0);
+  await tools.getByRole('button',{name:'Cursor / select and pan'}).click();
+  await page.mouse.move(from.x,from.y);await page.mouse.wheel(0,-150);
+  await expect.poll(()=>stored(page)).toEqual([saved]);
+  await page.setViewportSize({width:1100,height:840});await expect(modal.getByTestId('chart-ready')).toBeVisible();expect(await stored(page)).toEqual([saved]);
+  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();await expect(page.getByTestId('chart-drawing-workspace')).toBeVisible();
+  expect(await stored(page)).toEqual([saved]);expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
+});
+
+test('an armed tool leaves wheel zoom and chart axes native, without browser zoom or accidental drawings',async({page})=>{
+  test.setTimeout(90000);await page.setViewportSize({width:1280,height:900});
+  const {tools,modal}=await openChart(page);
+  await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});
+  await modal.getByRole('button',{name:'Maximize chart'}).click();
+  await tools.getByRole('button',{name:'Trend line'}).click();
+  const before=await candleColumns(page),p=await plotPoint(page,.55,.4);
+  const viewport=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,scale:visualViewport?.scale}));
+  await page.mouse.move(p.x,p.y);await page.keyboard.down('Control');await page.mouse.wheel(0,-200);await page.keyboard.up('Control');
+  await expect.poll(()=>candleColumns(page)).not.toEqual(before);
+  expect(await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,scale:visualViewport?.scale}))).toEqual(viewport);
+  expect(await stored(page)).toEqual([]);await expect(tools.getByRole('button',{name:'Trend line'})).toHaveAttribute('aria-pressed','true');
+  const box=await plotBox(page);
+  // The vertical price axis is outside the captured plot; its drag must not
+  // create a drawing, cancel the tool, or zoom the browser. Canvas rows shift.
+  const axes=await modal.getByTestId('chart-ready').locator('canvas').filter({visible:true}).evaluateAll(cs=>cs.map(c=>{const r=c.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};}));
+  const priceAxis=axes.find(r=>r.x>=box.x+box.width-2&&r.w>15&&r.w<150&&r.h>box.height*.8);
+  expect(priceAxis).toBeTruthy();
+  await drag(page,{x:priceAxis!.x+priceAxis!.w/2,y:priceAxis!.y+priceAxis!.h*.45},{x:priceAxis!.x+priceAxis!.w/2,y:priceAxis!.y+priceAxis!.h*.63});
+  expect(await stored(page)).toEqual([]);await expect(tools.getByRole('button',{name:'Trend line'})).toHaveAttribute('aria-pressed','true');
+  // The time axis is the lowest wide, short native canvas strip.
+  const timeAxis=axes.filter(r=>r.w>box.width*.8&&r.h>=10&&r.h<=40&&r.y+r.h<=900).sort((a,b)=>b.y-a.y)[0];
+  expect(timeAxis).toBeTruthy();const beforeAxis=await candleColumns(page);
+  await drag(page,{x:timeAxis.x+timeAxis.w*.5,y:timeAxis.y+timeAxis.h*.5},{x:timeAxis.x+timeAxis.w*.6,y:timeAxis.y+timeAxis.h*.5});
+  await expect.poll(()=>candleColumns(page)).not.toEqual(beforeAxis);
+  expect(await stored(page)).toEqual([]);
+  expect(await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,scale:visualViewport?.scale}))).toEqual(viewport);
+  await drag(page,await plotPoint(page,.35,.35),await plotPoint(page,.6,.45));await expect.poll(async()=>(await stored(page)).length).toBe(1);
+});
+
+
+test('mobile two-finger pinch while a drawing is armed scales chart without browser zoom or a stray drawing',async({browser})=>{
+  test.setTimeout(90000);
+  const mobile=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  try{
+    const page=await mobile.newPage(),{tools,modal}=await openChart(page);
+    await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});
+    await modal.getByRole('button',{name:'Maximize chart'}).click();
+    await tools.getByRole('button',{name:'Trend line'}).click();
+    const box=await plotBox(page),before=await candleColumns(page),viewport=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,scale:visualViewport?.scale}));
+    const cdp=await mobile.newCDPSession(page),center=box.x+box.width*.5,y=box.y+box.height*.45;
+    const points=(dx:number)=>[{x:center-dx,y,id:1},{x:center+dx,y,id:2}];
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(26)});
+    for(let i=1;i<=6;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(26+i*7)});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(()=>candleColumns(page)).not.toEqual(before);
+    expect(await stored(page)).toEqual([]);
+    expect(await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,scale:visualViewport?.scale}))).toEqual(viewport);
+    await expect(tools.getByRole('button',{name:'Trend line'})).toHaveAttribute('aria-pressed','true');
+    const a=await plotPoint(page,.4,.35),b=await plotPoint(page,.65,.6);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:a.x,y:a.y}]});
+    for(let i=1;i<=5;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:a.x+(b.x-a.x)*i/5,y:a.y+(b.y-a.y)*i/5}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(async()=>(await stored(page)).length).toBe(1);
+  }finally{await mobile.close();}
+});
+
+
+test('fixture visual composition at desktop uses compact selected and unselected drawing badges',async({page},info)=>{
+  test.setTimeout(90000);await page.setViewportSize({width:1500,height:950});
+  const {tools,modal}=await openChart(page);
+  await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});
+  await modal.getByRole('button',{name:'Maximize chart'}).click();
+  for(const [name,ax,ay,bx,by] of [
+    ['Long position',.13,.42,.37,.22],['Short position',.40,.33,.64,.63],['Fibonacci',.65,.70,.88,.25],['Trend line',.54,.17,.92,.15],['Rectangle',.67,.37,.94,.44],
+  ] as const){await tools.getByRole('button',{name,exact:true}).click();await drag(page,await plotPoint(page,ax,ay),await plotPoint(page,bx,by));}
+  await expect.poll(async()=>(await stored(page)).length).toBe(5);
+  await tools.getByRole('button',{name:'Cursor / select and pan'}).click();
+  await page.screenshot({path:info.outputPath('drawing-composition-fixture.png')});
+  // A second image highlights an actual future long position while the last
+  // observed candle still ends at the fixture's 24 Dec date; no phantom bars.
+  const ahead=await futurePoints(page),start={...ahead.from,y:ahead.box.y+ahead.box.height*.8},end={...ahead.to,y:ahead.box.y+ahead.box.height*.64};
+  await tools.getByRole('button',{name:'Long position',exact:true}).click();await drag(page,start,end);
+  await expect.poll(async()=>(await stored(page)).length).toBe(6);
+  expect((await stored(page)).at(-1).anchors.every((a:any)=>a.time>fixtureBars.at(-1)!.time)).toBeTruthy();
+  await tools.getByRole('button',{name:'Cursor / select and pan'}).click();await page.screenshot({path:info.outputPath('drawing-future-position-fixture.png')});
 });

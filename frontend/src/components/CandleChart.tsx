@@ -2,7 +2,8 @@ import { formatExchangeTick,formatExchangeTime } from "./chartTime";
 import { exchangeLabel } from '../utils/exchangeLabel';
 import { ChartDrawingWorkspace } from './ChartDrawingWorkspace';
 import { drawingScope } from './chartDrawingScope';
-import { scopeKey } from './chartDrawingModel';
+import { normalizeTime, scopeKey } from './chartDrawingModel';
+import { fitObservedRange, planningTimes, planningWhitespace } from './chartFutureTimeline';
 import React, { useEffect, useRef, useState, useMemo, useCallback, useId } from 'react';
 import {
   createChart,
@@ -133,6 +134,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartInstanceRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const timelineSeriesRef=useRef<ISeriesApi<'Line'>|null>(null);
+  const planningCountRef=useRef(0);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const isInitialLoadRef = useRef<boolean>(true);
 
@@ -193,6 +196,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
 
   // Hover Crosshair Ticker state
   const [hoveredBar, setHoveredBar] = useState<CandleBar | null>(null);
+  const [hoveredPlanning,setHoveredPlanning]=useState<Time|null>(null);
+  const [hoveredNoData,setHoveredNoData]=useState(false);
 
   // Persistent visual preferences
   const [prefs, setPrefs] = useState<ChartPreferences>(() => {
@@ -557,6 +562,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         borderColor: '#1e293b',
         timeVisible: !['1d', '1w', '1mth'].includes(timeframe.toLowerCase()),
         secondsVisible: false,
+        ignoreWhitespaceIndices: false,
+        // The displayed horizon is independent of market arrival. Live bars
+        // replacing a planning timestamp must not jump the visible chart.
+        shiftVisibleRangeOnNewBar: auditMode,
         tickMarkFormatter: (time:Time, type:TickMarkType) => formatExchangeTick(time,type,market),
       },
       localization: { timeFormatter: (time:Time) => formatExchangeTime(time,market) },
@@ -589,6 +598,17 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const visibleCandles=displayBarsRef.current;
     candleSeries.setData(visibleCandles.map(candleDatum));
     renderedBarsRef.current=visibleCandles;
+    // Separate time-only series: no OHLC, value, volume, price line or indicator.
+    // This permits normal incremental candle updates into the planned horizon.
+    // Recorded/audit charts keep their exact historical dataset and no future grid.
+    const lastTime=normalizeTime(visibleCandles[visibleCandles.length-1]?.time as Time);
+    const projected=!auditMode&&lastTime!==null?planningTimes(lastTime,market,timeframe):[];
+    planningCountRef.current=projected.length;
+    if(projected.length){
+      const timeline=chart.addSeries(LineSeries,{priceScaleId:'planning-time-only',priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,lineVisible:false});
+      timeline.setData(planningWhitespace(projected));timelineSeriesRef.current=timeline;
+    }
+    const fitRecorded=()=>fitObservedRange(chart,visibleCandles[0].time as Time,visibleCandles[visibleCandles.length-1].time as Time,planningCountRef.current);
 
     // 2. Volume Series (Pane 0, Overlay scale)
     if (prefs.showVolume) {
@@ -756,19 +776,26 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     // 8. Crosshair hover inspection: constant-time lookups even on multi-year history.
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || !param.seriesData) {
-        setHoveredBar(displayBarsRef.current[displayBarsRef.current.length - 1] || null);
+        setHoveredPlanning(null);setHoveredNoData(Boolean(param.point));
+        setHoveredBar(param.point?null:displayBarsRef.current[displayBarsRef.current.length - 1] || null);
         return;
       }
-      const bar = displayByTimeRef.current.get(timeKey(param.time as string | number));
+      const time=normalizeTime(param.time);
+      const bar = time!==null?displayByTimeRef.current.get(timeKey(time)):undefined;
       if (bar) {
-        setHoveredBar(bar);
+        setHoveredPlanning(null);setHoveredNoData(false);setHoveredBar(bar);
+      } else {
+        const last=displayBarsRef.current[displayBarsRef.current.length-1];
+        setHoveredNoData(true);setHoveredBar(null);
+        if(last&&time!==null&&timeValue(time)>timeValue(last.time))setHoveredPlanning(param.time);
+        else setHoveredPlanning(null);
       }
     });
 
     // Restore the user's actual visible dates across updates and prepended pages.
     const scale = chart.timeScale();
     if (isInitialLoadRef.current) {
-      scale.fitContent();
+      fitRecorded();
       const tradeRange = auditMode ? defaultTradeRange(tradeMarkers || [], cleanBars) : null;
       if (tradeRange && tradeRange.from !== tradeRange.to) scale.setVisibleRange(tradeRange);
       else if (planValid && strategyData) {
@@ -778,7 +805,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       isInitialLoadRef.current = false;
     } else if (userPanRangeRef.current) {
       try { scale.setVisibleRange(userPanRangeRef.current); }
-      catch { scale.fitContent(); }
+      catch { fitRecorded(); }
     }
     userPanRangeRef.current = scale.getVisibleRange();
     const onLogicalChange = (range: { from: number; to: number } | null) => {
@@ -837,6 +864,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         chartInstanceRef.current.remove();
         chartInstanceRef.current = null;
         candleSeriesRef.current = null;
+        timelineSeriesRef.current=null;planningCountRef.current=0;setHoveredPlanning(null);setHoveredNoData(false);
         renderedBarsRef.current = [];
       }
     };
@@ -869,17 +897,31 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const same=(a:DisplayCandle,b:DisplayCandle)=>timeKey(a.time)===timeKey(b.time)&&a.open===b.open&&a.high===b.high&&a.low===b.low&&a.close===b.close&&a.sampled===b.sampled;
     const tail=Math.max(0,previous.length-1);
     const scale=chartInstanceRef.current?.timeScale();
-    const range=scale?.getVisibleRange();
+    const range=scale?.getVisibleRange(),logicalRange=scale?.getVisibleLogicalRange();
+    const oldLastIndex=previous.length?scale?.timeToIndex(previous[tail].time as Time):null;
     const millis=(value:Time)=>typeof value==='object'?Date.UTC(value.year,value.month-1,value.day):timeValue(value);
     const pannedBack=Boolean(userInteracted.current&&range&&previous.length&&millis(range.to)<timeValue(previous[tail].time));
     const incremental=previous.length>0&&displayBars.length>=previous.length&&previous.slice(0,tail).every((b,i)=>same(b,displayBars[i]))&&timeKey(previous[tail].time)===timeKey(displayBars[tail].time);
     if(incremental){for(let i=tail;i<displayBars.length;i++)series.update(candleDatum(displayBars[i]));}
     else series.setData(displayBars.map(candleDatum));
+    const last=normalizeTime(displayBars[displayBars.length-1].time as Time),previousLast=normalizeTime(previous[tail]?.time as Time);
+    if(!auditMode&&timelineSeriesRef.current&&last!==null&&last!==previousLast){
+      const projected=planningTimes(last,market,timeframe);
+      timelineSeriesRef.current.setData(planningWhitespace(projected));planningCountRef.current=projected.length;
+      // Follow genuine new bars only while the initial live view is untouched.
+      // A user who panned, zoomed or drew retains their exact visible dates.
+      if(scale&&range)try{
+        const currentLastIndex=scale.timeToIndex(last as Time);
+        if(!userInteracted.current&&logicalRange&&oldLastIndex!=null&&currentLastIndex!=null){
+          const shift=currentLastIndex-oldLastIndex;scale.setVisibleLogicalRange({from:logicalRange.from+shift,to:logicalRange.to+shift});
+        }else scale.setVisibleRange(range);
+      }catch{}
+    }
     // Explicitly keep a historical user range when streaming/reconciliation
     // inserts a bar. Only an already-live view may naturally follow the edge.
     if(pannedBack&&range&&scale){try{scale.setVisibleRange(range);}catch{ /* range may no longer exist on scope reset */ }}
     renderedBarsRef.current=displayBars;
-  },[displayBars]);
+  },[displayBars,auditMode,market,timeframe]);
 
   const exportPineScript = () => {
     const pine = `//@version=5\nindicator("Swing Intel Strategy Lines · Visual Only", overlay=true)\n// Visual reference only. Swing Intel is the source of truth. No orders are placed.\ntrigger = ${Number(effectiveTrigger || 0)}\nstopLine = ${Number(effectiveStop || 0)}\ntarget1 = ${Number(effectiveTarget || 0)}\ntarget2 = ${Number(effectiveTarget2 || 0)}\nplot(trigger > 0 ? trigger : na, "Trigger", color=color.green, linewidth=2, style=plot.style_linebr)\nplot(stopLine > 0 ? stopLine : na, "Stop", color=color.red, linewidth=2, style=plot.style_linebr)\nplot(target1 > 0 ? target1 : na, "Target 1", color=color.aqua, linewidth=1, style=plot.style_linebr)\nplot(target2 > 0 ? target2 : na, "Target 2", color=color.teal, linewidth=1, style=plot.style_linebr)\n`;
@@ -918,7 +960,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     };
   }, [strategyData, renderTick]);
 
-  const activeBar = (hoveredBar ? displayByTimeRef.current.get(timeKey(hoveredBar.time)) : null) || displayBars[displayBars.length - 1];
+  const activeBar = hoveredNoData?null:((hoveredBar ? displayByTimeRef.current.get(timeKey(hoveredBar.time)) : null) || displayBars[displayBars.length - 1]);
 
   const coverageLabel = chartBars.length
     ? `${typeof chartBars[0].time === 'number' ? new Date(chartBars[0].time * 1000).toISOString().slice(0,10) : chartBars[0].time} → ${typeof chartBars[chartBars.length - 1].time === 'number' ? new Date(Number(chartBars[chartBars.length - 1].time) * 1000).toISOString().slice(0,10) : chartBars[chartBars.length - 1].time}`
@@ -927,14 +969,14 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     const scale = chartInstanceRef.current?.timeScale();
     if (!scale || !displayBars.length) return;
     userInteracted.current = false;
-    if (days === null) { scale.fitContent(); return; }
+    if (days === null) { const chart=chartInstanceRef.current;if(chart)fitObservedRange(chart,displayBars[0].time as Time,displayBars[displayBars.length-1].time as Time,planningCountRef.current);return; }
     const last = displayBars[displayBars.length - 1];
     const cutoff = days === 'YTD'
       ? Date.UTC(new Date(timeValue(last.time)).getUTCFullYear(), 0, 1)
       : timeValue(last.time) - days * 86400000;
     const first = displayBars.find(bar => timeValue(bar.time) >= cutoff) || displayBars[0];
     if (first.time === last.time) scale.setVisibleLogicalRange({ from: Math.max(0, displayBars.length - 2), to: displayBars.length } as any);
-    else scale.setVisibleRange({ from: first.time as Time, to: last.time as Time });
+    else if(chartInstanceRef.current) fitObservedRange(chartInstanceRef.current,first.time as Time,last.time as Time,planningCountRef.current);
   };
   const focusTrade = () => {
     const scale = chartInstanceRef.current?.timeScale();
@@ -1493,7 +1535,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           </div>
         ) : (
           <div className="text-slate-500 text-[11px] flex items-center gap-2">
-            <span>Hover / drag crosshair over any candle to inspect OHLCV, RSI & ATR</span>
+            {hoveredPlanning!==null?<span data-testid="chart-planning-cursor">Planning time · no market candle at {formatExchangeTime(hoveredPlanning,market)}</span>:hoveredNoData?<span>No market candle in this blank space.</span>:<span>Hover / drag crosshair over any candle to inspect OHLCV, RSI & ATR</span>}
           </div>
         )}
         <div className="chart-bottom-info flex flex-wrap items-center gap-2 text-[11px] text-slate-400">

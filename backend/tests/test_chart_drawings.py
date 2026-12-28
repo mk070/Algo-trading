@@ -174,3 +174,22 @@ def test_visual_position_round_trip(ctx,kind,prices):
         assert put(client,1,[{**draw,"anchors":bad}]).status_code==422
     with factory() as db:
         assert db.query(SettingKV).count()==2
+
+
+def test_future_planning_anchors_use_existing_cloud_schema(ctx):
+    client, _ = ctx
+    position = {**DRAW, "type": "long_position", "anchors": [
+        {"time": "2026-12-29", "price": 100.0},
+        {"time": "2026-12-29", "price": 90.0},
+        {"time": "2027-01-04", "price": 120.0},
+    ]}
+    saved = put(client, drawings=[position])
+    assert saved.status_code == 200
+    assert saved.json()["schema_version"] == 1
+    assert get(client).json()["drawings"][0]["anchors"] == position["anchors"]
+    intraday = {**DRAW, "type": "trendline", "anchors": [
+        {"time": 1801021500, "price": 100.0}, {"time": 1801021800, "price": 110.0},
+    ]}
+    scope = {**SCOPE, "scope": "5m"}
+    assert put(client, drawings=[intraday], params=scope).status_code == 200
+    assert get(client, scope).json()["drawings"][0]["anchors"] == intraday["anchors"]

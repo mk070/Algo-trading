@@ -17,6 +17,21 @@ symbol or provider-specific equity ISIN/FO key; never unqualified symbols or
 unknown exchange. Scope is chart timeframe (1m, 5m, 15m, 1h, 1D, 1W). Basis is
 a controlled history price-basis@source pair; source changes isolate drawings.
 Daily/weekly time anchors are calendar dates, intraday anchors UTC epoch seconds.
+Normal market charts additionally display up to 512 value-free future planning
+time points, generated from the project's reviewed exchange calendar by
+`scripts/generate_chart_calendar.py` (calendar coverage 2020–2027; the horizon
+is not guessed beyond it). 1D dates follow session days, 1W dates use Monday
+period starts, and intraday timestamps follow session opening-aligned buckets
+with holiday, early-close and known special-session handling. Unknown special
+hours are not projected intraday. The future timeline is a separate whitespace
+series only: it does not supply OHLC, volume, quotes, indicators or executable
+orders. Recorded/audit datasets remain exact and unextended. The ordinary Fit
+control fits observed candles plus useful right margin, not the entire planning
+horizon. Any saved future anchor retains its original timestamp and price;
+if genuine data later arrives at that time the native time coordinate is shared.
+No market-data or calendar requests are made by this client-only projection.
+Regenerate when reviewed exchange calendars change. Calendar projections are
+planning convenience, not guaranteed future sessions or execution schedules.
 PUT sends schema_version=1, base_revision, drawings. Returned scope/revision,
 drawing list and server updated_at describe exactly one document. IDs unique,
 prices finite positive, bounded style, plain text. Visual long_position and
@@ -47,3 +62,11 @@ not a guarantee of future zero cost. No paid services, migration, new branch
 or production writes in development. Test with disposable SQLite only.
 Public multi-user/collaboration/premium sync requires separate identity,
 authorization, quotas, retention and market data licensing design; not enabled.
+
+Interaction: arming a drawing does not disable native chart scale/scroll. A
+captured single-pointer plot drawing/resize pauses plot pan only for the gesture;
+axes, wheel and two-finger navigation remain usable. Modified wheel is guarded
+inside the chart only (the rest of the page retains browser zoom). Two-finger
+navigation cancels an unfinished drag without saving it. Position and Fibonacci
+labels are compact contextual badges with semantic colors and collision handling;
+selected drawings retain full entry/stop/target and risk/reward details.

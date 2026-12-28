@@ -1,14 +1,16 @@
 import type { IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer, Time } from 'lightweight-charts';
 import { positionTool, visualPositionRatio, type ChartDrawing, type DrawingAnchor } from './chartDrawingModel';
-type Point={x:number;y:number}; type Segment={a:Point;b:Point};
-type Shape={lines:Segment[];fill?:{x:number;y:number;w:number;h:number};labels?:{point:Point;text:string;color?:string}[];zones?:{x:number;y:number;w:number;h:number;color:string}[];handles:Point[]};
+type Point={x:number;y:number}; type Segment={a:Point;b:Point;color?:string;opacity?:number};
+type Label={point:Point;text:string;color?:string;priority?:number;alternate?:string;maxWidth?:number;right?:boolean;center?:boolean};
+type Shape={lines:Segment[];fill?:{x:number;y:number;w:number;h:number};labels?:Label[];zones?:{x:number;y:number;w:number;h:number;color:string}[];handles:Point[]};
+const priceText=(price:number)=>price.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const FIB_LEVELS=[0,.236,.382,.5,.618,.786,1,1.272,1.618];
 type Mapper={x:(t:DrawingAnchor['time'])=>number|null;y:(p:number)=>number|null;width:number;height:number};
 export function drawingShape(d:ChartDrawing,m:Mapper):Shape|null{
   const [a,b]=d.anchors, x=m.x(a.time), y=m.y(a.price);
   const base:Shape={lines:[],handles:[]};
   if(d.hidden)return null;
-  if(d.type==='hline'){if(y==null)return null;return {...base,lines:[{a:{x:0,y},b:{x:m.width,y}}],handles:x==null?[]:[{x,y}],labels:[{point:{x:6,y:y-4},text:a.price.toFixed(2)}]};}
+  if(d.type==='hline'){if(y==null)return null;return {...base,lines:[{a:{x:0,y},b:{x:m.width,y}}],handles:x==null?[]:[{x,y}],labels:[{point:{x:8,y:y-4},text:priceText(a.price),priority:2}]};}
   if(d.type==='vline'){if(x==null)return null;return {...base,lines:[{a:{x,y:0},b:{x,y:m.height}}],handles:y==null?[]:[{x,y}]};}
   if(x==null||y==null)return null;
   const p={x,y};
@@ -23,10 +25,10 @@ export function drawingShape(d:ChartDrawing,m:Mapper):Shape|null{
     return {...base,handles:[p,{x:stopX??x,y:stopY},{x:targetX,y:targetY}],
       zones:[{x,y:Math.min(y,stopY),w:width,h:Math.abs(y-stopY),color:'#f43f5e'},
              {x,y:Math.min(y,targetY),w:width,h:Math.abs(y-targetY),color:'#10b981'}],
-      lines:[{a:p,b:{x:targetX,y}},{a:{x,y:stopY},b:{x:targetX,y:stopY}},{a:{x,y:targetY},b:{x:targetX,y:targetY}}],
-      labels:[{point:{x:x+4,y:y-4},text:(d.type==='long_position'?'Long':'Short')+' visual · Entry '+a.price.toFixed(2)+' · R:R '+ratio.toFixed(2)},
-        {point:{x:x+4,y:stopY-4},text:'Stop '+b.price.toFixed(2),color:'#fb7185'},
-        {point:{x:x+4,y:targetY-4},text:'Target '+c.price.toFixed(2),color:'#34d399'}]};
+      lines:[{a:p,b:{x:targetX,y},color:'#94a3b8'},{a:{x,y:stopY},b:{x:targetX,y:stopY},color:'#fb7185'},{a:{x,y:targetY},b:{x:targetX,y:targetY},color:'#34d399'}],
+      labels:[{point:{x:x+width/2,y:y-3},text:(d.type==='long_position'?'Long':'Short')+' · '+priceText(a.price)+' · '+ratio.toFixed(2)+' R',alternate:(d.type==='long_position'?'Long':'Short')+' · '+ratio.toFixed(2)+' R',center:true,maxWidth:width-8,color:'#e2e8f0',priority:4},
+        {point:{x:x+5,y:stopY-3},text:'Stop '+priceText(b.price),alternate:'Stop',maxWidth:width-9,color:'#fb7185',priority:2},
+        {point:{x:x+5,y:targetY-3},text:'Target '+priceText(c.price),alternate:'Target',maxWidth:width-9,color:'#34d399',priority:2}]};
   }
   const x2=m.x(b.time),y2=m.y(b.price);
   if(x2==null||y2==null)return null;
@@ -51,11 +53,37 @@ export function drawingShape(d:ChartDrawing,m:Mapper):Shape|null{
     for(const level of FIB_LEVELS){
       const price=a.price+(b.price-a.price)*level; if(price<=0)continue;
       const lineY=m.y(price); if(lineY==null)continue;
-      base.lines.push({a:{x:left,y:lineY},b:{x:right,y:lineY}});
-      base.labels.push({point:{x:right+4,y:lineY-3},text:(level*100).toFixed(1)+'% '+price.toFixed(2)});
+      const key=level===0||level===1||level===.618, color=level===.618?'#fbbf24':d.style.color;
+      base.lines.push({a:{x:left,y:lineY},b:{x:right,y:lineY},color,opacity:key?.95:.58});
+      base.labels.push({point:{x:right+5,y:lineY},text:(level*100).toFixed(1)+'% '+priceText(price),alternate:(level*100).toFixed(1)+'%',color,priority:key?4:level===.5?3:1,right:true});
     }
   }
   return base;
+}
+type LabelBox={x:number;y:number;w:number;h:number};
+function overlaps(a:LabelBox,b:LabelBox){return a.x<b.x+b.w+2&&a.x+a.w+2>b.x&&a.y<b.y+b.h+2&&a.y+a.h+2>b.y;}
+/** Compact, collision-aware badges. Primary levels win; zooming in reveals
+ * lower-priority ratios. Narrow positions use short labels, with their exact
+ * entry/stop/target still in the selected-object toolbar. */
+function drawLabel(ctx:CanvasRenderingContext2D,label:Label,d:ChartDrawing,m:Mapper,occupied:LabelBox[]){
+  const p=label.point;
+  if(p.y<-3||p.y>m.height+3||p.x<-12||p.x>m.width+12)return;
+  const max=Math.min(m.width-8,label.maxWidth??m.width-8);
+  if(max<22)return;
+  let content=label.text,w=ctx.measureText(content).width+10;
+  if(w>max&&label.alternate){content=label.alternate;w=ctx.measureText(content).width+10;}
+  if(w>max)return;
+  const h=17;
+  let x=label.center?p.x-w/2:p.x;
+  // Fib labels usually sit after the segment. Near the right axis, place
+  // inside the segment instead; avoid overpainting the axis or clipping text.
+  if(label.right&&x+w>m.width-3)x=p.x-w-10;
+  x=Math.max(3,Math.min(m.width-w-3,x));
+  const y=Math.max(2,Math.min(m.height-h-2,label.right?p.y-h/2:p.y-h));
+  const box={x,y,w,h};if(occupied.some(other=>overlaps(box,other)))return;
+  occupied.push(box);
+  ctx.fillStyle='rgba(12, 19, 32, .92)';ctx.fillRect(x,y,w,h);
+  ctx.fillStyle=label.color??d.style.color;ctx.textBaseline='middle';ctx.fillText(content,x+5,y+h/2+.25);
 }
 function distance(p:Point,s:Segment):number {
   const dx=s.b.x-s.a.x,dy=s.b.y-s.a.y,den=dx*dx+dy*dy;
@@ -80,7 +108,8 @@ export function hitDrawingPart(drawings:ChartDrawing[],chart:IChartApi,series:IS
   for(const d of ordered){
     const s=drawingShape(d,m);if(!s)continue;
     if(s.handles.some(h=>Math.hypot(h.x-point.x,h.y-point.y)<=radius)||s.lines.some(l=>distance(point,l)<stroke))return {id:d.id,handle:null};
-    if(s.labels?.some(({point:p,text})=>point.x>=p.x-5&&point.x<=p.x+Math.min(250,text.length*7)&&Math.abs(point.y-p.y)<15))return {id:d.id,handle:null};
+    // Geometry and regions are authoritative hit targets. Label badges may
+    // collapse/reposition with collisions; never intercept empty plot space.
     if([...(s.zones??[]),...(s.fill?[s.fill]:[])].some(z=>point.x>=z.x&&point.x<=z.x+z.w&&point.y>=z.y&&point.y<=z.y+z.h))return {id:d.id,handle:null};
   }
   return null;
@@ -93,18 +122,24 @@ export function drawingPrimitive(chart:IChartApi,series:ISeriesApi<'Candlestick'
   const renderer:IPrimitivePaneRenderer={draw(target){target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
     const m=mapper(chart,series,mediaSize.width,mediaSize.height);
     ctx.save();ctx.beginPath();ctx.rect(0,0,mediaSize.width,mediaSize.height);ctx.clip();
-    for(const d of [...drawings.filter(d=>d.id!==preview?.id),...(preview?[preview]:[])]){
+    const visible=[...drawings.filter(d=>d.id!==preview?.id),...(preview?[preview]:[])];
+    const labels:{label:Label;drawing:ChartDrawing}[]=[],handles:{shape:Shape;drawing:ChartDrawing}[]=[];
+    for(const d of visible){
       const s=drawingShape(d,m);if(!s)continue;
       ctx.strokeStyle=d.style.color;ctx.fillStyle=d.style.color;ctx.lineWidth=d.style.width;
       ctx.setLineDash(d.id===preview?.id?[5,3]:d.style.dash==='dashed'?[6,4]:d.style.dash==='dotted'?[2,4]:[]);
-      for(const zone of s.zones??[]){ctx.fillStyle=zone.color;ctx.globalAlpha=.18;ctx.fillRect(zone.x,zone.y,zone.w,zone.h);ctx.globalAlpha=1;}
+      for(const zone of s.zones??[]){ctx.fillStyle=zone.color;ctx.globalAlpha=.14;ctx.fillRect(zone.x,zone.y,zone.w,zone.h);ctx.globalAlpha=1;}
       ctx.fillStyle=d.style.color;
-      if(s.fill){ctx.globalAlpha=.13;ctx.fillRect(s.fill.x,s.fill.y,s.fill.w,s.fill.h);ctx.globalAlpha=1;}
-      for(const l of s.lines){ctx.beginPath();ctx.moveTo(l.a.x,l.a.y);ctx.lineTo(l.b.x,l.b.y);ctx.stroke();}
-      ctx.setLineDash([]);ctx.font='12px sans-serif';
-      for(const l of s.labels??[]){ctx.fillStyle=l.color??d.style.color;ctx.fillText(l.text,l.point.x,l.point.y);}
-      if(selected===d.id)for(const p of s.handles){ctx.beginPath();ctx.arc(p.x,p.y,6,0,2*Math.PI);ctx.fillStyle=d.locked?'#94a3b8':'#0f172a';ctx.fill();ctx.strokeStyle='#e2e8f0';ctx.lineWidth=1.5;ctx.stroke();}
+      if(s.fill){ctx.globalAlpha=.09;ctx.fillRect(s.fill.x,s.fill.y,s.fill.w,s.fill.h);ctx.globalAlpha=1;}
+      for(const l of s.lines){ctx.strokeStyle=l.color??d.style.color;ctx.globalAlpha=l.opacity??1;ctx.lineWidth=positionTool(d.type)?1.5:d.style.width;ctx.beginPath();ctx.moveTo(l.a.x,l.a.y);ctx.lineTo(l.b.x,l.b.y);ctx.stroke();ctx.globalAlpha=1;}
+      for(const label of s.labels??[])labels.push({label,drawing:d});
+      if(selected===d.id)handles.push({shape:s,drawing:d});
     }
+    ctx.setLineDash([]);ctx.font='500 11px system-ui, sans-serif';
+    const occupied:LabelBox[]=[];
+    labels.sort((a,b)=>Number(b.drawing.id===selected)-Number(a.drawing.id===selected)||(b.label.priority??0)-(a.label.priority??0));
+    for(const {label,drawing} of labels)drawLabel(ctx,label,drawing,m,occupied);
+    for(const {shape,drawing} of handles)for(const p of shape.handles){ctx.beginPath();ctx.arc(p.x,p.y,6,0,2*Math.PI);ctx.fillStyle=drawing.locked?'#94a3b8':'#0f172a';ctx.fill();ctx.strokeStyle='#e2e8f0';ctx.lineWidth=1.5;ctx.stroke();}
     for(const anchor of pending){const x=m.x(anchor.time),y=m.y(anchor.price);if(x!=null&&y!=null){ctx.strokeStyle='#f8fafc';ctx.lineWidth=2;ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.stroke();}}
     ctx.restore();
   });}};
