@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
+import { PaperActivityMonitor } from '../components/PaperActivityMonitor';
 import type { FnoAccount, FnoCandidate, FnoContract, FnoEvent, FnoPosition, FnoStatus } from '../types/fno';
 
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -193,6 +194,8 @@ export function FnoSignalsPage() {
   const [statusUnavailable, setStatusUnavailable] = useState(false);
   const [lastStatusRead, setLastStatusRead] = useState<string | null>(null);
   const [chart, setChart] = useState<FnoChartSelection | null>(null);
+  const [monitorRefresh, setMonitorRefresh] = useState(0);
+  const [monitorAvailable, setMonitorAvailable] = useState(false);
   const openEventChart = (event: FnoEvent) => {
     if (!hasEventIdentity(event)) return;
     setChart({symbol: `NIFTY ${title(event.contract)}`, context: {
@@ -253,7 +256,7 @@ export function FnoSignalsPage() {
     } catch (err) {
       setStatusUnavailable(true);
       setError((err instanceof Error ? err.message : 'Paper evaluation could not be confirmed.') + ' Refresh paper status before requesting another evaluation.');
-    } finally { setRunning(false); }
+    } finally { setRunning(false); setMonitorRefresh(n => n + 1); }
   };
 
   const accounts = data?.strategy_accounts || data?.accounts || [];
@@ -270,11 +273,12 @@ export function FnoSignalsPage() {
       </div>
       <div className="flex gap-2 items-center flex-wrap">
         <Link to="/strategy-lab?market=fno" className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 min-h-[44px] inline-flex items-center text-xs font-semibold text-slate-200 hover:bg-slate-800">Manage strategies in Strategy Lab</Link>
-        <button type="button" onClick={() => void load()} disabled={loading || running} className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 min-h-[44px] inline-flex text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40 items-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh record</button>
+        <button type="button" onClick={() => { void load(); setMonitorRefresh(n => n + 1); }} disabled={loading || running} className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 min-h-[44px] inline-flex text-xs font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40 items-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh record</button>
         <button type="button" onClick={() => void run()} disabled={loading || running || statusUnavailable || data?.run_allowed !== true} className="rounded-lg bg-indigo-600 px-4 py-2 min-h-[44px] text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40 flex items-center gap-1.5">{running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />} Evaluate paper signals</button>
       </div>
     </header>
 
+    <PaperActivityMonitor mode="fno" refreshKey={monitorRefresh} onAvailable={setMonitorAvailable} />
     <div className="flex items-start gap-3 rounded-xl border border-indigo-800/50 bg-indigo-950/25 p-4"><ShieldCheck className="w-5 h-5 text-indigo-300 flex-shrink-0" /><div><p className="text-sm font-semibold text-indigo-200">Paper only — no broker orders or real funds</p><p className="text-xs text-slate-400 mt-1 leading-relaxed">The module uses read-only market observations and separate virtual accounts. It will reject stale data or contracts beyond the risk budget, and never replace missing prices with synthetic fills. A no-signal session is a valid outcome.</p></div></div>
     {error && <div role="alert" className="rounded-lg border border-red-800/60 bg-red-950/30 text-sm text-red-300 p-3">{error === 'Not Found' ? 'F&O API is not available on this backend version. Update or restart the local backend, or open the deployed app.' : error}</div>}
     {statusUnavailable && data && <div role="status" data-testid="fno-stale-records" className="rounded-lg border border-amber-800 bg-amber-950/40 p-3 text-xs text-amber-200">
@@ -283,6 +287,8 @@ export function FnoSignalsPage() {
     {runResult && <div role="status" className="rounded-lg border border-slate-700 bg-slate-900/60 p-3 flex items-start gap-3"><StatusBadge status={runResult.status} /><div className="text-xs text-slate-300"><b>Requested paper evaluation</b>{runResult.reason && <p className="text-slate-400 mt-1">{runResult.reason}</p>}</div></div>}
     {loading && !data && <div className="py-10 text-center text-sm text-slate-400"><Loader2 className="w-5 h-5 animate-spin mx-auto mb-2" /> Loading persisted F&O data…</div>}
 
+    <details open={!monitorAvailable} className="rounded-xl border border-slate-800 bg-slate-900/40">
+      <summary className="cursor-pointer min-h-[44px] px-4 py-3 text-sm text-slate-300 font-semibold">Market and data diagnostics</summary>
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3" aria-label="F&O market and provider status">
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-white flex items-center gap-2"><Clock3 className="w-4 h-4 text-indigo-400" /> Market & data status</h2><StatusBadge status={statusUnavailable ? (data ? 'STALE_RECORDS' : 'API_UNAVAILABLE') : data?.status || 'LOADING'} /></div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
@@ -312,6 +318,8 @@ export function FnoSignalsPage() {
       {data && !statusUnavailable && !data.calendar_open && <p className="text-xs text-slate-500">No evaluation requests outside the verified 09:15–15:30 IST research window.</p>}
       <p className="text-[11px] text-slate-500">Scheduled evaluations are 15-minute research checks during the 09:15–15:30 IST research window on NSE weekdays. Free scheduler timing may be delayed or missed; this is not a real-time execution feed.</p>
     </section>
+
+    </details>
 
     {!data && statusUnavailable && <p className="rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">Paper accounts, contract assessments and event history are unavailable until a successful status read. No empty account or no-signal result is implied.</p>}
     {data && <>

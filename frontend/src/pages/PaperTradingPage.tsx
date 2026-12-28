@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { API_BASE, fetchJson } from '../api/client';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
+import { PaperActivityMonitor } from '../components/PaperActivityMonitor';
 import { VIRTUAL_CAPITAL_INR, formatVirtualCapital } from '../constants/virtualCapital';
 
 interface StudySummary {
@@ -393,6 +394,7 @@ export const PaperTradingPage: React.FC = () => {
         </div>
         <button type="button" onClick={() => setRefresh(n => n + 1)} disabled={loading} className="inline-flex items-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-2 min-h-[44px] text-sm text-slate-200"><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Refresh records</button>
       </div>
+      <PaperActivityMonitor mode="swing" refreshKey={refresh} />
       <div className="flex flex-wrap gap-2 items-center">
         <Link to="/strategy-lab" className="inline-flex gap-1.5 items-center rounded-lg bg-indigo-950/50 hover:bg-indigo-900/50 border border-indigo-800 px-3 py-2 min-h-[44px] text-indigo-200 text-xs font-medium">Manage swing strategies <ArrowRight className="w-3.5 h-3.5" /></Link>
         <Link to="/strategy-lab?tab=paper" className="inline-flex gap-1.5 items-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 min-h-[44px] px-3 py-2 text-slate-200 text-xs font-medium">Review swing paper performance <ArrowRight className="w-3.5 h-3.5" /></Link>
