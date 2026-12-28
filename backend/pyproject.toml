@@ -21,6 +21,7 @@ dependencies = [
     "pyotp>=2.9.0",
     "logzero>=1.7.0",
     "websocket-client>=1.7.0",
+    "protobuf>=5.28,<8",
     "requests>=2.31.0",
     "curl_cffi>=0.7.0",
     "smartapi-python>=1.4.8",
