@@ -16,12 +16,13 @@ import logging
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.db import check_db_health, get_db
 from app.engine.calendars import is_daily_finalization_pending
 from app.settings import settings
+from app.paper_monitor import IST, require_monitor_owner
 
 logger = logging.getLogger(__name__)
 
@@ -43,15 +44,46 @@ def _require_lab_paper():
 
 # ─── Trigger evaluation ───────────────────────────────────────────────────────
 
+def _with_swing_monitor_audit(operation, call, study_id=None):
+    """Best-effort independent telemetry; never commit caller's evaluation session."""
+    from app.db import SessionLocal
+    from app.lab.monitor import record_swing_attempt
+    started = datetime.datetime.now(datetime.timezone.utc)
+
+    def audit(result):
+        try:
+            with SessionLocal() as audit_db:
+                return record_swing_attempt(audit_db, operation, started,
+                                             datetime.datetime.now(datetime.timezone.utc), result)
+        except Exception:
+            logger.warning("Swing paper monitor audit session unavailable")
+            return {"status": "UNAVAILABLE", "reason": "Attempt audit failed; paper outcome unchanged"}
+
+    try:
+        result = call()
+    except HTTPException as exc:
+        audit({"status": "DISABLED" if exc.status_code == 503 else
+                         "ALREADY_RUNNING" if exc.status_code == 409 else "ERROR",
+               "reason": str(exc.detail), "study_id": study_id})
+        raise
+    except Exception as exc:
+        audit({"status": "ERROR", "reason": type(exc).__name__, "study_id": study_id})
+        raise
+    outcome = audit({**result, "study_id": study_id or result.get("study_id")})
+    return {**result, "monitor_audit_status": outcome["status"], "monitor_audit_reason": outcome["reason"]}
+
+
 @router.post("/study/{study_id}/evaluate")
 def trigger_evaluate(study_id: str, db: Session = Depends(get_db)):
-    _require_lab_paper()
-    if not _evaluation_lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="Another paper evaluation is running")
-    try:
-        return _trigger_evaluate(study_id, db)
-    finally:
-        _evaluation_lock.release()
+    def evaluate():
+        _require_lab_paper()
+        if not _evaluation_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Another paper evaluation is running")
+        try:
+            return _trigger_evaluate(study_id, db)
+        finally:
+            _evaluation_lock.release()
+    return _with_swing_monitor_audit("manual", evaluate, study_id)
 
 
 def _trigger_evaluate(study_id: str, db: Session):
@@ -391,16 +423,31 @@ def get_job_readiness(study_id: Optional[str] = None, db: Session = Depends(get_
     return {**result, "status": "READY", "reason": None}
 
 
+@router.get("/monitor", dependencies=[Depends(require_monitor_owner)])
+def swing_paper_monitor(response: Response, day: Optional[datetime.date] = None, db: Session = Depends(get_db)):
+    from app.lab.monitor import monitor_summary
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    today = now.astimezone(IST).date()
+    day = day or today
+    if day > today or day < today - datetime.timedelta(days=90):
+        raise HTTPException(status_code=422, detail="Select a date within the last 90 days.")
+    return monitor_summary(db, day, now, get_job_readiness(db=db))
+
+
 @router.post("/jobs/nightly")
 def run_nightly_evaluation(db: Session = Depends(get_db), study_id: Optional[str] = None):
-    _require_lab_paper()
-    if not _evaluation_lock.acquire(blocking=False):
-        return {"status": "ALREADY_RUNNING", "evaluated": 0, "successful": 0,
-                "reason": "Another paper evaluation is running", "results": []}
-    try:
-        return _run_nightly_evaluation(db, study_id)
-    finally:
-        _evaluation_lock.release()
+    def evaluate():
+        _require_lab_paper()
+        if not _evaluation_lock.acquire(blocking=False):
+            return {"status": "ALREADY_RUNNING", "evaluated": 0, "successful": 0,
+                    "reason": "Another paper evaluation is running", "results": []}
+        try:
+            return _run_nightly_evaluation(db, study_id)
+        finally:
+            _evaluation_lock.release()
+    return _with_swing_monitor_audit("nightly", evaluate, study_id)
 
 
 def _run_nightly_evaluation(db: Session, study_id: Optional[str] = None):

@@ -165,11 +165,37 @@ def paper_status(response: Response, db: Session = Depends(get_db)) -> Dict[str,
     return _augment(result, now, observed_only=True)
 
 
+@router.get("/monitor")
+def paper_monitor(response: Response, day: Optional[dt.date] = None, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Owner-only read-only monitoring of actual paper activity."""
+    from app.fno.monitor import monitor_summary
+    _no_cache(response)
+    now = _now()
+    today = now.astimezone(ZoneInfo("Asia/Kolkata")).date()
+    day = day or today
+    if day > today or day < today - dt.timedelta(days=90):
+        raise HTTPException(status_code=422, detail="Select a date within the last 90 days.")
+    return monitor_summary(db, day, now, readiness(response, db))
+
+
 @router.post("/run")
 def run_paper(response: Response, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Evaluate the current completed candle using server time, not client inputs."""
+    from app.fno.monitor import record_attempt
     _no_cache(response)
-    now = _now()
+    started = _now()
+    result = _run_paper_impl(started, db)
+    try:
+        # The paper service commits independently. Best-effort telemetry cannot change its outcome.
+        from app.db import SessionLocal
+        with SessionLocal() as audit_db:
+            audit = record_attempt(audit_db, started, _now(), result)
+    except Exception:
+        audit = {"status": "UNAVAILABLE", "reason": "Attempt audit failed; paper outcome unchanged"}
+    return {**result, "monitor_audit_status": audit["status"], "monitor_audit_reason": audit["reason"]}
+
+
+def _run_paper_impl(now: dt.datetime, db: Session) -> Dict[str, Any]:
     data = _metadata(now)
     if not data["calendar_verified"]:
         return {**data, "status": "DATA_UNAVAILABLE", "reason": "CALENDAR_UNVERIFIED"}
