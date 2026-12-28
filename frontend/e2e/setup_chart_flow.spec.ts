@@ -10,7 +10,7 @@ test('Setup Ready opens the exact plan in a focused modal; monitoring stock does
   await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
   await page.route(url=>url.pathname.startsWith('/api/'),route=>{
     const path=new URL(route.request().url()).pathname;
-    if(path==='/api/plan')return route.fulfill({json:{market:'IN',regime,session_date:'2026-12-24',signals:[],shadow_signals:[],candidate_opportunities:[qualified,monitoring],pre_breakout_watchlist:[],data_warnings:[],universe_size:2,passed_filters:2}});
+    if(path==='/api/plan')return route.fulfill({json:{market:'IN',regime,session_date:'2026-12-24',latest_completed_session:'2026-12-24',scan_freshness:'RECENT_SCAN',signals:[],shadow_signals:[],candidate_opportunities:[qualified,monitoring],pre_breakout_watchlist:[],data_warnings:[],universe_size:2,passed_filters:2}});
     if(path==='/api/regime')return route.fulfill({json:regime});
     if(path.includes('/bars/'))return route.fulfill({json:{symbol:path.split('/').pop(),market:'IN',provider:'upstox',feed_status:'DELAYED',market_open:false,bars,history:{source:'upstox',price_basis:'raw',status:'READY',has_more:false},strategy_overlay:{...monitoring,levels_valid:false}}});
     if(path==='/api/stream')return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});

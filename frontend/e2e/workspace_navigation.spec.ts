@@ -12,7 +12,7 @@ async function mockWorkspace(page: Page) {
     if (url.pathname === '/api/plan') {
       if (market === 'US') await new Promise<void>(resolve => { meeting = resolve; setTimeout(resolve, 1500); });
       if (planFailure) return route.fulfill({ status: 503, json: { detail: 'Unavailable' } });
-      return route.fulfill({ json: { market, regime, session_date: '2026-12-24', signals: [], shadow_signals: [], candidate_opportunities: [], pre_breakout_watchlist: [], data_warnings: [], universe_size: market === 'IN' ? 66 : 0, passed_filters: 0 } });
+      return route.fulfill({ json: { market, regime, session_date: '2026-12-24', latest_completed_session:'2026-12-24',scan_freshness:'RECENT_SCAN', signals: [], shadow_signals: [], candidate_opportunities: [], pre_breakout_watchlist: [], data_warnings: [], universe_size: market === 'IN' ? 66 : 0, passed_filters: 0 } });
     }
     if (url.pathname === '/api/regime') return route.fulfill({ json: regime });
     if (url.pathname === '/api/value-radar') return radarFailure ? route.fulfill({ status: 503, json: { detail: 'Unavailable' } }) : route.fulfill({ json: { ideas: [], summary: {}, explanation: 'No stored fixtures met criteria.' } });

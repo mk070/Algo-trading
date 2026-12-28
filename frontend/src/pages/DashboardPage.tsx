@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiClient, type StrategyOverlay } from '../api/client';
+import { LocalResearchSummary } from '../components/LocalResearchSummary';
 import { AiResearchCard } from '../components/AiResearchCard';
 import { ChartModal } from '../components/ChartModal';
 import { OpportunityRadar, type RadarFilter } from '../components/OpportunityRadar';
@@ -203,10 +204,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
   };
 
   const historicalScan = plan?.scan_freshness === 'HISTORICAL';
-  const actionableSignals = (historicalScan ? [] : plan?.signals || []).filter(
+  const currentVerifiedScan = plan?.scan_freshness === 'RECENT_SCAN';
+  const actionableSignals = (currentVerifiedScan ? plan?.signals || [] : []).filter(
     (s) => s.state !== 'NO_SETUP' && s.state !== 'BLOCKED' && (s.trigger || 0) > 0 && s.setup !== 'MONITORING'
   );
   const candidates = plan?.candidate_opportunities || [];
+  const hasStoredScan = !!plan?.session_date && plan.scan_freshness !== 'PENDING';
+  const recordedCandidates = Array.from(new Map([...candidates, ...(plan?.signals || []), ...(plan?.shadow_signals || [])].map(row => [row.id ?? row.symbol, row])).values());
+  const radarItems = currentVerifiedScan ? candidates : recordedCandidates;
+  const downstreamEvaluated = currentVerifiedScan && (plan?.passed_filters ?? 0) > 0;
   const funnel = (plan?.funnel && plan.funnel.length > 0) ? plan.funnel : [
     { key: 'ALL', label: 'Scanned', count: plan?.passed_filters ?? null, denominator: plan?.universe_size ?? null, tooltip: 'Passed data, liquidity ADV, price floor and volatility cap' },
     { key: 'TREND', label: 'Trend OK', count: null, denominator: plan?.passed_filters ?? null, tooltip: 'Minervini Stage 2 Trend Template pass' },
@@ -239,7 +245,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="text-xs uppercase font-bold tracking-wider text-slate-400">
-              {currentMarket === 'IN' ? 'NSE Nifty 50 Regime' : 'US S&P 500 Regime'}
+              {currentMarket === 'IN' ? 'NSE Nifty 50' : 'US S&P 500'} {historicalScan ? 'Recorded regime' : 'Regime'}
             </span>
             <span
               className={`px-2 py-0.5 rounded text-xs font-bold ${
@@ -254,7 +260,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
             </span>
           </div>
           <p className="text-sm text-slate-300 font-medium">
-            {plan?.regime.detail || (loading ? 'Evaluating market trend conditions...' : 'Market regime could not be verified.')}
+            {historicalScan && <span className="text-amber-300">Historical {plan?.session_date}: </span>}{plan?.regime.detail || (loading ? 'Checking stored market regime...' : 'Market regime could not be verified.')}
           </p>
           {plan?.regime && (
             <div className="flex flex-wrap items-center gap-2 sm:gap-4 text-xs font-mono text-slate-400 mt-2">
@@ -268,14 +274,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         <div className="flex flex-wrap items-center gap-2">
           {lastUpdated && (
             <span className="text-[11px] text-slate-400 font-mono">
-              Updated: {lastUpdated.toLocaleTimeString()}
+              Fetched: {lastUpdated.toLocaleTimeString()}
             </span>
           )}
           <button
             onClick={() => fetchPlan(false)}
             disabled={loading}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition"
-            title="Refresh Trade Plan"
+            title="Refresh stored Trade Plan"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -286,19 +292,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
             className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs shadow-md transition-all"
           >
             <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
-            {scanning ? 'Running Universe Scan...' : 'Run Scan Now'}
+            {scanning ? 'Running Operational Scan...' : 'Run Operational Scan'}
           </button>
         </div>
       </div>
 
-      {historicalScan && <div role="alert" className="rounded-xl border border-amber-800 bg-amber-950/40 p-4 text-sm text-amber-200"><strong>Historical scan only.</strong> Recorded {plan?.session_date}; latest completed session {plan?.latest_completed_session ?? 'unknown'}. These are not current entry signals. Refresh the scan when data is available.</div>}
+      {historicalScan && <div role="alert" className="rounded-xl border border-amber-800 bg-amber-950/40 p-4 text-sm text-amber-200"><strong>Historical scan only.</strong> Recorded {plan?.session_date}; latest completed session {plan?.latest_completed_session ?? 'unknown'}. No current operational evaluation or ranked entry signal is available. Refreshing stored data is not a new scan.</div>}
       {scanError && <div role="alert" className="rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-xs text-amber-300">{scanError}</div>}
       {/* Warnings Banner if any */}
       {plan?.data_warnings && plan.data_warnings.length > 0 && (
         <div className="bg-amber-950/40 border border-amber-800/80 rounded-xl p-4 text-xs text-amber-300 flex items-start gap-3">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="flex flex-col gap-1">
-            <span className="font-bold">Data & Filter Warnings:</span>
+            <span className="font-bold">{historicalScan ? "Recorded data and filter warnings (historical):" : "Data & Filter Warnings:"}</span>
             <ul className="list-disc pl-4 space-y-0.5">
               {plan.data_warnings.slice(0, 3).map((w, i) => (
                 <li key={i}>{w}</li>
@@ -323,26 +329,34 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
 
       {/* Primary Section: Today's Ranked Trade Plan */}
       <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
-        <div className="mb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">Research funnel · click a stage to filter candidates</div>
+        <h2 className="text-sm font-semibold text-white">Operational research funnel {historicalScan && <span className="ml-1 text-xs text-amber-300">HISTORICAL</span>}</h2>
+        <p className="mt-1 mb-3 text-xs text-slate-400">Last recorded operational scan: {hasStoredScan ? plan?.session_date : 'Unavailable'} · Latest completed session: {plan?.latest_completed_session ?? 'Unavailable'}. This is the legacy setup/watchlist scan, not the full NSE research census.</p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-3">
+          {[['Planned operational universe',hasStoredScan ? plan?.universe_size : null],['Recorded candidates (includes watchlists)',hasStoredScan ? recordedCandidates.length : null],['Passed operational filters',hasStoredScan ? plan?.passed_filters : null]].map(([label,value])=><div key={String(label)} className="rounded-lg border border-slate-800 bg-slate-950/40 p-2.5"><div className="text-xs text-slate-400">{label}</div><div className="mt-1 text-lg font-semibold text-white">{value ?? 'Unavailable'}</div></div>)}
+        </div>
+        {!downstreamEvaluated && <p className="mb-2 text-xs text-amber-300">{currentVerifiedScan ? 'No first-stage eligible candidates; downstream stages are not established.' : 'No latest-session evaluation. Downstream current-stage counts are not evaluated, rather than zero.'}</p>}
         <div className="flex flex-wrap items-center gap-2">
-          {funnel.map((item: any, index: number) => <React.Fragment key={item.key}>
+          {funnel.filter(item=>item.key!=='ALL').map((item: any, index: number) => <React.Fragment key={item.key}>
             {index > 0 && <span className="text-slate-600">›</span>}
             <button
+              disabled={!downstreamEvaluated}
               onClick={() => setOppFilter(item.key === 'SETUPS' ? 'PATTERNS' : item.key as RadarFilter)}
-              title={item.tooltip}
+              title={downstreamEvaluated ? item.tooltip : 'Not evaluated for the latest completed session'}
               className={`rounded-lg border px-3 py-2 text-left transition-all ${
                 oppFilter === (item.key === 'SETUPS' ? 'PATTERNS' : item.key) ? 'border-indigo-500 bg-indigo-950/50 ring-1 ring-indigo-500/50' : 'border-slate-800 bg-slate-950/40 hover:border-slate-600'
               }`}
             >
               <span className="block text-[10px] text-slate-400 font-medium">{item.key === 'SETUPS' ? 'Patterns found (including blocked)' : item.label}</span>
               <div className="flex items-baseline gap-1 mt-0.5">
-                <span className="font-mono text-sm font-bold text-slate-100">{item.count ?? '—'}</span>
-                {item.denominator != null && <span className="font-mono text-[10px] text-slate-500">/ {item.denominator}</span>}
+                <span className="font-mono text-sm font-bold text-slate-100">{downstreamEvaluated ? item.count ?? 'Unavailable' : 'Not evaluated'}</span>
+                {downstreamEvaluated && item.denominator != null && <span className="font-mono text-[10px] text-slate-500">/ {item.denominator}</span>}
               </div>
             </button>
           </React.Fragment>)}
         </div>
       </div>
+
+      {currentMarket === 'IN' && <LocalResearchSummary />}
 
       <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400" aria-label="Signal state legend">
         <span className="font-bold uppercase tracking-wide text-slate-500">State legend</span>
@@ -409,10 +423,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
           <div>
             <h2 className="text-lg font-bold text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-indigo-400" />
-              Ranked Trade Plan {plan ? `(${actionableSignals.length} setups)` : ''}
+              Ranked Trade Plan {currentVerifiedScan ? `(${actionableSignals.length} setups)` : ''}
             </h2>
             <p className="text-xs text-slate-400">
-              Screened from {plan?.universe_size ?? 'unknown'} constituents ({plan?.passed_filters ?? 'unknown'} passed liquidity & data filters).
+              {currentVerifiedScan ? `Operational universe: ${plan?.universe_size ?? 'unknown'}; ${plan?.passed_filters ?? 'unknown'} passed filters.` : 'Current ranked trade plan not evaluated. Historical records are shown separately.'}
             </p>
           </div>
           <span className="text-xs text-slate-500 font-mono">
@@ -428,6 +442,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
           </div>
         ) : planError || !plan ? (
           <div role="alert" className="rounded-xl border border-amber-800/70 bg-amber-950/20 p-4 text-sm text-amber-300">{planError || 'Trade plan unavailable.'} <button onClick={() => void fetchPlan(false)} className="min-h-[44px] px-2 underline">Retry trade plan</button></div>
+        ) : !currentVerifiedScan ? (
+          <div role="status" className="rounded-xl border border-amber-800/70 bg-amber-950/20 p-5 text-sm text-amber-300">
+            No current ranked trade plan. {historicalScan ? `The last operational scan was ${plan?.session_date} and is historical.` : 'Current evaluation is pending or unverified.'} No actionable entry is inferred from the private research census.
+          </div>
         ) : actionableSignals.length === 0 ? (
           <div className="bg-slate-900/60 border border-slate-800/80 rounded-xl p-8 text-center flex flex-col items-center justify-center gap-2">
             <Shield className="w-9 h-9 text-amber-500/80 mb-1" />
@@ -478,7 +496,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         )}
       </div>
 
-      {!historicalScan && plan?.pre_breakout_watchlist && plan.pre_breakout_watchlist.length > 0 && (
+      {currentVerifiedScan && plan?.pre_breakout_watchlist && plan.pre_breakout_watchlist.length > 0 && (
         <section className="overflow-hidden rounded-xl border border-amber-800/70 bg-slate-900">
           <div className="border-b border-slate-800 p-4"><h3 className="text-sm font-bold text-amber-200">Pre-breakout watchlist ({plan.pre_breakout_watchlist.length})</h3><p className="mt-1 text-xs text-slate-400">Valid VCP base below its pivot. Trigger, stop and planned quantity are shown for review before a breakout.</p></div>
           <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead className="bg-slate-950 text-slate-400"><tr><th className="p-3">Symbol</th><th className="p-3">State</th><th className="p-3">Trigger</th><th className="p-3">Stop</th><th className="p-3">Qty</th><th className="p-3">Reason</th><th className="p-3">Chart</th></tr></thead><tbody className="divide-y divide-slate-800">{plan.pre_breakout_watchlist.map((item) => <tr key={item.id || item.symbol}><td className="p-3 font-semibold text-slate-100">{item.symbol}</td><td className="p-3 text-amber-300">PRE-BREAKOUT</td><td className="p-3 font-mono">{currentMarket === 'IN' ? '₹' : '$'}{item.trigger.toFixed(2)}</td><td className="p-3 font-mono text-rose-300">{currentMarket === 'IN' ? '₹' : '$'}{item.stop.toFixed(2)}</td><td className="p-3 font-mono">{item.qty || '—'}</td><td className="p-3 text-slate-400">{item.reasons?.[0] || 'Contraction and volume dry-up checks passed'}</td><td className="p-3"><button aria-label={`Open ${item.symbol} pre-breakout chart`} className="min-h-[44px] px-3 rounded bg-slate-800 text-indigo-200" onClick={()=>handleOpenChart(item.symbol,item)}>Chart</button></td></tr>)}</tbody></table></div>
@@ -486,10 +504,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
       )}
 
       {/* Decisions and patterns are separate; no blocked candidate is promoted. */}
-      {!!plan?.candidate_opportunities?.length && <OpportunityRadar items={plan.candidate_opportunities} filter={oppFilter} onFilterChange={setOppFilter} session={plan.session_date} historical={historicalScan} market={currentMarket} onChart={c=>handleOpenChart(c.symbol,historicalScan?undefined:c)} />}
+      {!!radarItems.length && plan && <OpportunityRadar items={radarItems} filter={oppFilter} onFilterChange={setOppFilter} session={plan.session_date} historical={!currentVerifiedScan} market={currentMarket} onChart={c=>handleOpenChart(c.symbol,currentVerifiedScan?c:undefined)} />}
 
       {/* Experimental / Shadow Mode Setups (Setup P) */}
-      {!historicalScan && plan?.shadow_signals && plan.shadow_signals.length > 0 && (
+      {currentVerifiedScan && plan?.shadow_signals && plan.shadow_signals.length > 0 && (
         <div className="pt-4 border-t border-slate-800">
           <div className="mb-3">
             <h3 className="text-sm font-bold text-slate-300 flex items-center gap-2">
@@ -523,4 +541,3 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
     </div>
   );
 };
-

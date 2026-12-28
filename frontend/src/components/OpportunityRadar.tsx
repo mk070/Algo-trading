@@ -4,7 +4,7 @@ import { Layers, ChevronDown, LineChart } from 'lucide-react';
 import type { Signal } from '../types';
 import { validPlannedSetup } from './chartTradeOverlay';
 
-export type RadarFilter = 'ALL' | 'SETUPS' | 'APPROACHING' | 'BLOCKED' | 'HELD' | 'TREND' | 'FUNDAMENTALS' | 'NEWS' | 'RISK' | 'PASS' | 'PRE_BREAKOUT' | 'PATTERNS';
+export type RadarFilter = 'ALL' | 'SETUPS' | 'NO_SETUP' | 'APPROACHING' | 'BLOCKED' | 'HELD' | 'TREND' | 'FUNDAMENTALS' | 'NEWS' | 'RISK' | 'PASS' | 'PRE_BREAKOUT' | 'PATTERNS';
 type Decision = 'READY' | 'WATCH' | 'BLOCKED' | 'HELD' | 'MONITOR';
 const labels: Record<Decision,string> = {READY:'Ready for review',WATCH:'Watch / wait',BLOCKED:'No entry - blocked',HELD:'Already held',MONITOR:'No setup'};
 const tones: Record<Decision,string> = {READY:'border-emerald-800 bg-emerald-950/50 text-emerald-300',WATCH:'border-amber-800 bg-amber-950/40 text-amber-300',BLOCKED:'border-rose-800 bg-rose-950/50 text-rose-300',HELD:'border-blue-800 bg-blue-950/50 text-blue-300',MONITOR:'border-slate-700 text-slate-400'};
@@ -46,6 +46,7 @@ function matches(c:Signal,f:RadarFilter,historical=false):boolean {
   const d=decision(c,historical);
   switch(f){
     case 'SETUPS':return d==='READY';
+    case 'NO_SETUP':return d==='MONITOR';
     case 'PATTERNS':return !!c.setup&&c.setup!=='MONITORING';
     case 'APPROACHING':return d==='WATCH';
     case 'BLOCKED':return d==='BLOCKED';
@@ -61,17 +62,18 @@ function matches(c:Signal,f:RadarFilter,historical=false):boolean {
 }
 export function OpportunityRadar({items,filter,onFilterChange,session,historical=false,market,onChart}:{items:Signal[];filter:RadarFilter;onFilterChange:(f:RadarFilter)=>void;session?:string;historical?:boolean;market:'IN'|'US';onChart:(s:Signal)=>void}){
   const [limit,setLimit]=useState(20);
-  const tabs:[RadarFilter,string][]=[['SETUPS','Ready'],['APPROACHING','Watching'],['BLOCKED','Blocked'],['HELD','Held'],['ALL','All']];
+  const tabs:[RadarFilter,string][]=[...(historical?[]:[['SETUPS','Ready'] as [RadarFilter,string]]),['APPROACHING','Watching'],['BLOCKED','Blocked'],['NO_SETUP','No setup'],['HELD','Held'],['ALL','All']];
   const counts=Object.fromEntries(tabs.map(([key])=>[key,items.filter(c=>matches(c,key,historical)).length]));
   const order:Record<Decision,number>={READY:0,WATCH:1,BLOCKED:2,HELD:3,MONITOR:4};
-  const visible=items.filter(c=>matches(c,filter,historical)).sort((a,b)=>order[decision(a,historical)]-order[decision(b,historical)]);
+  const actualFilter=historical&&filter==='SETUPS'?'ALL':filter;
+  const visible=items.filter(c=>matches(c,actualFilter,historical)).sort((a,b)=>order[decision(a,historical)]-order[decision(b,historical)]);
   const currency=market==='IN'?'₹':'$';
   return <section aria-label="Candidate Opportunity Radar" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900 overflow-hidden">
     <header className="p-4 border-b border-slate-800 space-y-3">
       <div><h3 className="text-sm font-semibold text-white flex gap-2 items-center"><Layers className="h-4 w-4 text-cyan-400"/>Candidate Opportunity Radar</h3><p className="text-xs text-slate-400 mt-1">{items.length} stocks in this recorded scan{session?` · ${session}`:''}. A chart pattern does not mean an approved entry.</p></div>
-      {counts.SETUPS===0&&<p className="text-xs rounded-lg border border-amber-800/60 bg-amber-950/30 text-amber-200 p-2.5">No setups ready for review in this scan. Blocked patterns are not entry signals.</p>}
-      <div aria-label="Radar filters" className="flex flex-wrap gap-1.5 text-xs">{tabs.map(([key,label])=><button key={key} type="button" aria-pressed={filter===key} onClick={()=>{setLimit(20);onFilterChange(key)}} className={`min-h-[40px] rounded-lg px-3 font-semibold ${filter===key?'bg-indigo-600 text-white':'bg-slate-950 text-slate-300 border border-slate-800'}`}>{label} ({counts[key]})</button>)}</div>
-      {!tabs.some(([key])=>filter===key)&&<div className="text-xs text-slate-400">Diagnostic filter: {filter.toLowerCase().replace(/_/g,' ')}. A passed stage does not override a blocked decision. <button className="text-indigo-300" onClick={()=>onFilterChange('ALL')}>Clear filter</button></div>}
+      {historical?<p className="text-xs rounded-lg border border-amber-800/60 bg-amber-950/30 text-amber-200 p-2.5"><strong>Historical records only.</strong> Current ready count not evaluated. {counts.NO_SETUP} recorded no-setup, {counts.BLOCKED} blocked. A historical pattern is not a current entry.</p>:counts.SETUPS===0&&<p className="text-xs rounded-lg border border-amber-800/60 bg-amber-950/30 text-amber-200 p-2.5">No setups ready for review in this scan. Blocked patterns are not entry signals.</p>}
+      <div aria-label="Radar filters" className="flex flex-wrap gap-1.5 text-xs">{tabs.map(([key,label])=><button key={key} type="button" aria-pressed={actualFilter===key} onClick={()=>{setLimit(20);onFilterChange(key)}} className={`min-h-[40px] rounded-lg px-3 font-semibold ${actualFilter===key?'bg-indigo-600 text-white':'bg-slate-950 text-slate-300 border border-slate-800'}`}>{label} ({counts[key]})</button>)}</div>
+      {!tabs.some(([key])=>actualFilter===key)&&<div className="text-xs text-slate-400">Diagnostic filter: {filter.toLowerCase().replace(/_/g,' ')}. A passed stage does not override a blocked decision. <button className="text-indigo-300" onClick={()=>onFilterChange('ALL')}>Clear filter</button></div>}
     </header>
     <div className="divide-y divide-slate-800">{visible.slice(0,limit).map(c=>{const d=decision(c,historical),b=c.blocked_reason;
       const risk=c.decision_stages?.find(s=>s.stage_name==='Risk Validator')?.status;

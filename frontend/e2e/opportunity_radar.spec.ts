@@ -38,7 +38,8 @@ test('blocked patterns are not counted as ready; risk pass cannot override marke
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
  historical=true; await page.reload();
  await expect(page.getByRole('alert').filter({hasText:'Historical scan only.'})).toBeVisible();
- await expect(radar.getByRole('button',{name:'Ready (0)'})).toBeVisible();
+ await expect(radar.getByRole('button',{name:'Ready (0)'})).toHaveCount(0);
+ await expect(radar.getByText('Current ready count not evaluated.',{exact:false})).toBeVisible();
  await expect(radar.getByTestId('radar-OLDSETUP')).toContainText('Historical observation');
  await expect(radar.getByText('Planned trigger',{exact:false})).toHaveCount(0);
 });

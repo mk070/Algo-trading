@@ -1,15 +1,33 @@
 import io
+import hmac
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Request
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.settings import settings
 from app.engine.universe import universe_manager
 from app.engine.corporate_actions import verify_corporate_action_adjustments_sample
 from app.providers.manager import provider_manager
 from app.providers.angelone_provider import AngelOneProvider
 
 router = APIRouter(prefix="/universe", tags=["Universe"])
+
+
+@router.get("/local-research-summary")
+def get_local_research_summary(request: Request, response: Response):
+    """Owner-authenticated local aggregate only; deliberately disabled when hosted."""
+    env=(settings.env or "").strip().lower()
+    if settings.is_production or env not in ("development","dev","test") or not request.client or request.client.host not in ("127.0.0.1","::1"):
+        raise HTTPException(status_code=404,detail="Private local research summary is not available on this workspace")
+    configured=(settings.app_token or "").strip()
+    parts=request.headers.get("authorization","").split()
+    if (not configured or configured=="demo-token-change-in-prod" or len(parts)!=2 or parts[0].lower()!="bearer"
+            or not hmac.compare_digest(parts[1].encode(),configured.encode())):
+        raise HTTPException(status_code=401,detail="Private local research summary requires the configured workspace token")
+    response.headers["Cache-Control"]="private, no-store"
+    from app.engine.local_research_summary import local_research_summary
+    return local_research_summary()
 
 
 @router.get("/coverage")
@@ -81,4 +99,3 @@ def audit_split_adjustments(
     bars_dict = provider_manager.get_daily_bars(syms, start, end, market="IN", db=db)
     audit_res = verify_corporate_action_adjustments_sample(bars_dict, sample_symbols=syms)
     return audit_res
-
