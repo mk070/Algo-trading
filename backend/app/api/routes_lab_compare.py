@@ -70,6 +70,6 @@ def get(ident:str,request:Request,response:Response):
     response.headers["Cache-Control"]="private, no-store"
     result=comparison.comparisons.get(ident)
     if result is None:
-        raise HTTPException(status_code=404,detail="Comparison not found (local in-memory results may expire on restart).",
+        raise HTTPException(status_code=404,detail="Comparison not found, incomplete, or local saved evidence failed integrity validation.",
                             headers={"Cache-Control":"private, no-store"})
     return result

@@ -3,7 +3,7 @@
 Exact reviewed derived cohort, same three-calendar-year retrospective window,
 252 completed-session warmup, same frozen registry and execution assumptions.
 Returns only aggregate metrics; never writes research, paper, or production DB,
-never contacts a provider. In-memory results expire/restart; no auto promotion.
+never contacts a provider. Completed reconciled aggregate results persist locally; no auto promotion.
 """
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ from app.engine.nse_deep_history import DeepCache, DeepWindow
 from app.engine.nse_discovery import digest
 from app.engine.nse_discovery_store import discovery_path
 from app.lab import engine, runner
+from app.lab.comparison_history import ComparisonHistory
+from app.settings import DATA_DIR
 from app.lab.registry import load_registry_yaml
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
 
@@ -54,7 +56,7 @@ WARNING = (
     "Overall net P&L, portfolio PF and drawdown include modeled terminal marks. "
     "Historical rank is by natural base win % among complete comparable reconciled rows, not profit ranking or eligibility. Paper-review shortlist is separately restricted to base and stress historical gate passers. "
     "No active study or real-money permission is created; independent prospective data, execution and risk evidence remain missing. "
-    "This comparison is local/in-memory and does not survive a server restart."
+    "Completed reconciled comparisons may be reopened by ID on this owner-local workspace; unfinished results do not survive a restart."
 )
 
 
@@ -297,7 +299,7 @@ class Comparisons:
     """At most one local batch, four retained aggregate results, no queue/DB."""
 
     def __init__(self,compute=_compute,availability_fn=availability,execution_lock=None,*,
-                 max_jobs=MAX_JOBS,thread_factory=threading.Thread):
+                 max_jobs=MAX_JOBS,thread_factory=threading.Thread,history=None):
         self._jobs={}
         self._mutex=threading.Lock()
         self._execution_lock=execution_lock if execution_lock is not None else runner.backtest_execution_lock
@@ -305,6 +307,7 @@ class Comparisons:
         self._availability=availability_fn
         self._max_jobs=max_jobs
         self._thread_factory=thread_factory
+        self._history=history
 
     def submit(self,ids):
         if not 1<=len(ids)<=MAX_STRATEGIES or len(set(ids))!=len(ids):
@@ -368,6 +371,12 @@ class Comparisons:
                         row["qualification"]="BLOCKED"
                         row["rankable"]=False
                         row["reasons"].append("INCOMPLETE_COMPARISON_BATCH")
+                elif self._history is not None:
+                    try:
+                        self._history.save(job)
+                    except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError) as exc:
+                        logger.warning('Private comparison aggregate persistence unavailable (%s).',type(exc).__name__)
+                        job["warning"] += " This result was not saved; it is available only until local restart or eviction."
         except BaseException as exc:
             logger.warning('Private comparison batch failed (%s).',type(exc).__name__)
             with self._mutex:
@@ -390,7 +399,11 @@ class Comparisons:
 
     def get(self,ident):
         with self._mutex:
-            return copy.deepcopy(self._jobs.get(ident))
+            item=copy.deepcopy(self._jobs.get(ident))
+        if item is not None:
+            return item
+        return self._history.get(ident) if self._history is not None else None
 
 
-comparisons=Comparisons()
+history=ComparisonHistory(DATA_DIR / "nse_discovery" / "comparison_history",SETTINGS,_rank,WARNING,TARGET)
+comparisons=Comparisons(history=history)
