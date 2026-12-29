@@ -37,6 +37,8 @@ _job_queue: queue.Queue = queue.Queue()
 _worker_thread: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
 _submission_lock = threading.Lock()
+# Local comparison shares the same serial CPU/memory execution lane.
+backtest_execution_lock = threading.Lock()
 _current_running_job_id: Optional[str] = None
 
 
@@ -71,24 +73,25 @@ def _worker_loop():
             if job_spec is None:
                 break
             run_id = job_spec["run_id"]
-            _current_running_job_id = run_id
-            try:
-                _execute_job(
-                    run_id=run_id,
-                    strategy_id=job_spec["strategy_id"],
-                    holding_days=job_spec["holding_days"],
-                    params=job_spec["params"],
-                    capital=job_spec["capital"],
-                    risk_pct=job_spec["risk_pct"],
-                    max_positions=job_spec["max_positions"],
-                    config_hash=job_spec["config_hash"],
-                    data_window=job_spec.get("data_window", "frozen"),
-                )
-            except Exception as e:
-                logger.exception(f"[Lab] Unhandled error executing job {run_id}: {e}")
-            finally:
-                _current_running_job_id = None
-                _job_queue.task_done()
+            with backtest_execution_lock:
+                _current_running_job_id = run_id
+                try:
+                    _execute_job(
+                        run_id=run_id,
+                        strategy_id=job_spec["strategy_id"],
+                        holding_days=job_spec["holding_days"],
+                        params=job_spec["params"],
+                        capital=job_spec["capital"],
+                        risk_pct=job_spec["risk_pct"],
+                        max_positions=job_spec["max_positions"],
+                        config_hash=job_spec["config_hash"],
+                        data_window=job_spec.get("data_window", "frozen"),
+                    )
+                except Exception as e:
+                    logger.exception(f"[Lab] Unhandled error executing job {run_id}: {e}")
+                finally:
+                    _current_running_job_id = None
+                    _job_queue.task_done()
         except Exception as e:
             logger.exception(f"[Lab] Queue worker error: {e}")
 

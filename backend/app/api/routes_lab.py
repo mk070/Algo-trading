@@ -807,3 +807,8 @@ def _plan_item_to_dict(i) -> Dict:
         "notes": i.notes,
         "created_at": i.created_at.isoformat() if i.created_at else None,
     }
+
+
+# Separate private local evidence comparison; never a study/order action.
+from app.api.routes_lab_compare import router as comparison_router
+router.include_router(comparison_router)
