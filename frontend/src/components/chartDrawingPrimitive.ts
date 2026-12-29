@@ -1,5 +1,5 @@
 import type { IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer, Time } from 'lightweight-charts';
-import { positionTool, visualPositionRatio, type ChartDrawing, type DrawingAnchor } from './chartDrawingModel';
+import { positionTool, visualPositionRatio, visualPriceText, type ChartDrawing, type DrawingAnchor } from './chartDrawingModel';
 type Point={x:number;y:number}; type Segment={a:Point;b:Point;color?:string;opacity?:number};
 type Label={point:Point;text:string;color?:string;priority?:number;alternate?:string;maxWidth?:number;right?:boolean;center?:boolean};
 type Shape={lines:Segment[];fill?:{x:number;y:number;w:number;h:number};labels?:Label[];zones?:{x:number;y:number;w:number;h:number;color:string}[];handles:Point[]};
@@ -19,16 +19,16 @@ export function drawingShape(d:ChartDrawing,m:Mapper):Shape|null{
   if(!b)return null;
   if(positionTool(d.type)){
     const ratio=visualPositionRatio(d),c=d.anchors[2];if(ratio===null||!c)return null;
-    const targetX=m.x(c.time),targetY=m.y(c.price),stopY=m.y(b.price),stopX=m.x(b.time);
+    const targetX=m.x(c.time),targetY=m.y(c.price),stopY=m.y(b.price);
     if(targetX==null||targetY==null||stopY==null||targetX<=x)return null;
     const width=targetX-x;
-    return {...base,handles:[p,{x:stopX??x,y:stopY},{x:targetX,y:targetY}],
+    return {...base,handles:[p,{x:targetX,y:stopY},{x:targetX,y:targetY}],
       zones:[{x,y:Math.min(y,stopY),w:width,h:Math.abs(y-stopY),color:'#f43f5e'},
              {x,y:Math.min(y,targetY),w:width,h:Math.abs(y-targetY),color:'#10b981'}],
-      lines:[{a:p,b:{x:targetX,y},color:'#94a3b8'},{a:{x,y:stopY},b:{x:targetX,y:stopY},color:'#fb7185'},{a:{x,y:targetY},b:{x:targetX,y:targetY},color:'#34d399'}],
-      labels:[{point:{x:x+width/2,y:y-3},text:(d.type==='long_position'?'Long':'Short')+' · '+priceText(a.price)+' · '+ratio.toFixed(2)+' R',alternate:(d.type==='long_position'?'Long':'Short')+' · '+ratio.toFixed(2)+' R',center:true,maxWidth:width-8,color:'#e2e8f0',priority:4},
-        {point:{x:x+5,y:stopY-3},text:'Stop '+priceText(b.price),alternate:'Stop',maxWidth:width-9,color:'#fb7185',priority:2},
-        {point:{x:x+5,y:targetY-3},text:'Target '+priceText(c.price),alternate:'Target',maxWidth:width-9,color:'#34d399',priority:2}]};
+      lines:[{a:p,b:{x:targetX,y},color:d.style.color},{a:{x,y:stopY},b:{x:targetX,y:stopY},color:'#fb7185'},{a:{x,y:targetY},b:{x:targetX,y:targetY},color:'#34d399'}],
+      labels:[{point:{x:x+width/2,y:y-3},text:(d.type==='long_position'?'Long':'Short')+' · '+visualPriceText(a.price)+' · '+ratio.toFixed(2)+' R',alternate:(d.type==='long_position'?'Long':'Short')+' · '+ratio.toFixed(2)+' R',center:true,maxWidth:width-8,color:d.style.color,priority:4},
+        {point:{x:x+5,y:stopY-3},text:'Stop '+visualPriceText(b.price),alternate:'Stop',maxWidth:width-9,color:'#fb7185',priority:2},
+        {point:{x:x+5,y:targetY-3},text:'Target '+visualPriceText(c.price),alternate:'Target',maxWidth:width-9,color:'#34d399',priority:2}]};
   }
   const x2=m.x(b.time),y2=m.y(b.price);
   if(x2==null||y2==null)return null;

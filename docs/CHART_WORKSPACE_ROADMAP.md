@@ -54,3 +54,12 @@ of an empty planning point displays no OHLC. Actual observed-value bar counts
 and trade audit series remain unchanged. Full position details are contextual,
 while plot badges and Fibonacci labels avoid collisions, preserve legibility
 near the chart edges, and give key levels precedence when space is narrow.
+
+Contextual properties are now available for all seven creation tools without
+adding another permanent toolbar tool: double-click an unlocked drawing, or
+select it and use Edit on desktop or touch. Exact typed prices and valid
+exchange-calendar times map to native positions, and the four color choices
+are persisted in the existing drawing style. Apply is one atomic undoable
+change; Cancel leaves every existing anchor and style untouched. Stop and
+target position handles share the right-side edge, and the stop handle changes
+only stop price. Existing saved drawings are not migrated or rewritten.

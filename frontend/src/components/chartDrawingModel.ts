@@ -21,6 +21,12 @@ export function validVisualPosition(type:DrawingType,anchors:DrawingAnchor[]):bo
   if(typeof entry.time!==typeof target.time||target.time<=entry.time)return false;
   return type==='long_position'?stop.price<entry.price&&entry.price<target.price:target.price<entry.price&&entry.price<stop.price;
 }
+/** Preserve the exact numeric precision shown in a position editor/label. */
+export function visualPriceText(price:number):string {
+  const text=String(price);if(/[eE]/.test(text))return text;
+  const [integer,fraction='']=text.split('.');
+  return Number(integer).toLocaleString('en-IN')+'.'+fraction.padEnd(2,'0');
+}
 export function visualPositionRatio(d:ChartDrawing):number|null {
   if(!positionTool(d.type)||!validVisualPosition(d.type,d.anchors))return null;
   const [e,s,t]=d.anchors;return Math.abs(t.price-e.price)/Math.abs(e.price-s.price);

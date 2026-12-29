@@ -70,3 +70,16 @@ inside the chart only (the rest of the page retains browser zoom). Two-finger
 navigation cancels an unfinished drag without saving it. Position and Fibonacci
 labels are compact contextual badges with semantic colors and collision handling;
 selected drawings retain full entry/stop/target and risk/reward details.
+
+Contextual drawing properties: double-click a visible unlocked drawing or select
+it and choose Edit (including touch). The seven primary tools support precise
+prices, exchange-local chart times where applicable, and red/green/yellow/blue
+style selection. A changed time must exist on the observed or scheduled
+time-only chart timeline; no nearest-candle remapping or synthetic price.
+Long/short positions expose entry and target times plus exact entry, stop-loss
+and target prices. The stop and target handles align to the same right edge;
+stop dragging changes price only, and older stored stop timestamps are retained.
+Risk/target zones keep semantic red/green colors; the chosen style colors the
+entry line. Apply commits the entire valid edit once (one undo, device auto-save),
+Cancel or Escape does not mutate. Existing cloud schema 1 and explicit revision-
+checked Sync remain unchanged. These are user annotations, never broker orders.

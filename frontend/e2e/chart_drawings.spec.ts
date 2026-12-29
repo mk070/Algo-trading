@@ -3,6 +3,7 @@ import {createDrawing,drawingReducer,emptyHistory,validateDrawings,validTime,sco
 import {drawingShape} from '../src/components/chartDrawingPrimitive';
 import {drawingScope} from '../src/components/chartDrawingScope';
 import {planningTimes,planningWhitespace} from '../src/components/chartFutureTimeline';
+import {editedDrawingProperties,propertiesDraft,propertyFields,parsePropertyTime,propertyTimeText,DRAWING_COLORS} from '../src/components/chartDrawingProperties';
 const source={source:'upstox',price_basis:'provider_reported_ohlc',status:'READY'};
 const point={time:'2026-12-24',price:100};
 test('drawing identities separate source/basis, exchange, timeframe and exact option contract',()=>{
@@ -422,4 +423,132 @@ test('fixture visual composition at desktop uses compact selected and unselected
   await expect.poll(async()=>(await stored(page)).length).toBe(6);
   expect((await stored(page)).at(-1).anchors.every((a:any)=>a.time>fixtureBars.at(-1)!.time)).toBeTruthy();
   await tools.getByRole('button',{name:'Cursor / select and pan'}).click();await page.screenshot({path:info.outputPath('drawing-future-position-fixture.png')});
+});
+
+
+test('exact properties validate seven types, local intraday time, price precision, ordering and locks',()=>{
+  const scope=cloudScope,allowed=(time:string|number)=>time==='2026-12-28'||time==='2026-12-30';
+  for(const tool of ['hline','vline','trendline','rect','long_position','short_position','fib'] as const){
+    const position=tool==='long_position'||tool==='short_position';
+    const anchors=position?[{time:'2026-12-22',price:110},{time:'2026-12-22',price:tool==='long_position'?100:120},{time:'2026-12-24',price:tool==='long_position'?125:95}]:['hline','vline'].includes(tool)?[{time:'2026-12-22',price:110}]:[{time:'2026-12-22',price:110},{time:'2026-12-24',price:125}];
+    const original=createDrawing(tool,anchors),draft=propertiesDraft(original,scope);
+    draft.color=DRAWING_COLORS[0].value;
+    for(const f of propertyFields(tool)){
+      if(f.kind==='time')draft.times[f.index]=f.index===0?'2026-12-28':'2026-12-30';
+      else draft.prices[f.index]=position?(tool==='long_position'?['112.12567','106.3756','124.6254']:['118.23456','125.4567','105.8765'])[f.index]:['114.12345','121.56789'][f.index];
+    }
+    const edited=editedDrawingProperties(original,scope,draft,allowed);
+    expect(edited.error).toBeNull();expect(edited.drawing?.style.color).toBe('#ef4444');
+    expect(edited.drawing?.id).toBe(original.id);expect(original.anchors).toEqual(anchors);
+    expect(editedDrawingProperties({...original,locked:true},scope,draft,allowed).drawing).toBeNull();
+    if(position)expect(edited.drawing?.anchors[1].time).toBe(original.anchors[1].time); // legacy stop timestamp preserved
+    const bad=propertiesDraft(original,scope);if(tool==='vline'){bad.times[0]='2026-12-25';expect(editedDrawingProperties(original,scope,bad,allowed).drawing).toBeNull();}else{bad.prices[0]='Infinity';expect(editedDrawingProperties(original,scope,bad,allowed).drawing).toBeNull();}
+  }
+  const in5={...scope,scope:'5m'},timestamp=Date.parse('2026-12-28T03:45:00Z')/1000;
+  expect(propertyTimeText(timestamp,in5)).toBe('2026-12-28T09:15');expect(parsePropertyTime('2026-12-28T09:15',in5)).toBe(timestamp);
+  const us5={instrument:'LOCAL:US:AAPL:market',basis:'provider_reported_ohlc@yfinance',scope:'5m'};
+  expect(parsePropertyTime('2027-03-15T09:30',us5)).toBe(Date.parse('2027-03-15T13:30:00Z')/1000);
+  expect(parsePropertyTime('2027-03-14T02:30',us5)).toBeNull(); // DST skipped time
+});
+
+async function canvasStroke(page:Page,hex:string){
+  return page.getByTestId('chart-ready').first().locator('canvas').filter({visible:true}).evaluateAll((cs,hex)=>{
+    const wanted=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));let best:null|{rows:number[];minX:number;maxX:number;count:number}=null;
+    for(const c of cs as HTMLCanvasElement[]){
+      const r=c.getBoundingClientRect();if(r.width<120||r.height<150)continue;const ctx=c.getContext('2d');if(!ctx)continue;
+      const px=ctx.getImageData(0,0,c.width,c.height).data,sx=c.width/r.width,sy=c.height/r.height;
+      let n=0,minX=Infinity,maxX=-Infinity;const rows:number[]=[];
+      for(let y=0;y<c.height;y++){let row=0;for(let x=0;x<c.width;x++){const i=(y*c.width+x)*4;if(px[i+3]<210||wanted.some((v,j)=>Math.abs(px[i+j]-v)>13))continue;row++;n++;minX=Math.min(minX,r.x+x/sx);maxX=Math.max(maxX,r.x+x/sx);}
+        if(row>=Math.max(9,Math.floor(10*sx)))rows.push(Math.round(r.y+y/sy));}
+      if(!best||n>best.count)best={rows,minX,maxX,count:n};
+    }return best;
+  },hex);
+}
+async function allSevenVisible(tools:ReturnType<Page['getByTestId']>){
+  const bar=tools.getByRole('toolbar',{name:'Drawing tools'});
+  for(const name of drawingTools){const b=bar.getByRole('button',{name,exact:true});await expect(b).toBeVisible();await expect(b).toBeInViewport();await expect(b).toHaveAttribute('title',name);}
+}
+
+test('double-click all seven real drawings: exact price/time and color edit, atomic undo, no accidental trade or cloud write',async({page},info)=>{
+  test.setTimeout(150000);await page.setViewportSize({width:1280,height:900});const {tools,modal,cloud}=await openChart(page);
+  await allSevenVisible(tools);
+  await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});
+  await modal.getByRole('button',{name:'Maximize chart'}).click();await allSevenVisible(tools);
+  for(const [i,name] of drawingTools.entries()){
+    await tools.getByRole('button',{name,exact:true}).click();const a=await plotPoint(page,.30,.45),b=await plotPoint(page,.62,name==='Short position'?.64:.25);
+    if(i<2)await page.mouse.click(a.x,a.y);else await drag(page,a,b);
+    await expect.poll(async()=>(await stored(page)).length).toBe(1);
+    const before=(await stored(page))[0] as any;
+    let hit=await handleAt(page,a);
+    if(i===0||i===1)hit=await handleAt(page,a);
+    await page.mouse.dblclick(hit.x,hit.y,{delay:70});
+    const editor=page.getByRole('dialog',{name:/^Edit /});await expect(editor).toBeVisible();
+    const color=DRAWING_COLORS[i%DRAWING_COLORS.length],expected=JSON.parse(JSON.stringify(before));expected.style.color=color.value;
+    if(i===0){await editor.getByRole('textbox',{name:'Price',exact:true}).fill('114.12345');expected.anchors[0].price=114.12345;}
+    else if(i===1){await editor.getByLabel('Time',{exact:true}).fill('2026-12-29');expected.anchors[0].time='2026-12-29';}
+    else if(i===4||i===5){
+      await editor.getByLabel('Entry time',{exact:true}).fill('2026-12-28');await editor.getByLabel('Target time',{exact:true}).fill('2026-12-30');expected.anchors[0].time='2026-12-28';expected.anchors[2].time='2026-12-30';
+      const prices=i===4?['113.12567','107.3756','121.6254']:['118.23456','124.4567','106.8765'];
+      for(const [j,label] of ['Entry price','Stop-loss price','Target price'].entries()){await editor.getByLabel(label,{exact:true}).fill(prices[j]);expected.anchors[j].price=Number(prices[j]);}
+    }else{
+      await editor.getByLabel('Anchor 1 time',{exact:true}).fill('2026-12-28');await editor.getByLabel('Anchor 2 time',{exact:true}).fill('2026-12-30');expected.anchors[0].time='2026-12-28';expected.anchors[1].time='2026-12-30';
+      await editor.getByLabel('Anchor 1 price',{exact:true}).fill('110.12345');await editor.getByLabel('Anchor 2 price',{exact:true}).fill('121.56789');expected.anchors[0].price=110.12345;expected.anchors[1].price=121.56789;
+    }
+    // No document mutation before the explicit Apply click.
+    await editor.getByRole('button',{name:color.name+' color',exact:true}).click();expect(await stored(page)).toEqual([before]);
+    await editor.getByRole('button',{name:'Apply changes'}).click();await expect(editor).toHaveCount(0);
+    await expect.poll(()=>stored(page)).toEqual([expected]);
+    await expect.poll(async()=> (await canvasStroke(page,color.value))?.count??0).toBeGreaterThan(15);
+    if(i>=1){const fp=await futurePoints(page);await expect.poll(async()=> (await canvasStroke(page,color.value))?.maxX??0).toBeGreaterThan(fp.last+3);}
+    if(i===4){await page.screenshot({path:info.outputPath('exact-position-properties-applied.png')});}
+    await tools.getByRole('button',{name:'Undo'}).click();await expect.poll(()=>stored(page)).toEqual([before]);
+    await tools.getByRole('button',{name:'Redo'}).click();await expect.poll(()=>stored(page)).toEqual([expected]);
+    // Undo creation separately clears it, ensuring the edit was one history step.
+    await tools.getByRole('button',{name:'Undo'}).click();await tools.getByRole('button',{name:'Undo'}).click();await expect.poll(()=>stored(page)).toEqual([]);
+  }
+  expect(cloud.reads).toBe(0);expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
+});
+
+test('position stop and target handles align on the right edge and stop drag never changes entry/target, historical and future',async({page})=>{
+  test.setTimeout(100000);await page.setViewportSize({width:1280,height:900});const {tools,modal}=await openChart(page);
+  await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});await modal.getByRole('button',{name:'Maximize chart'}).click();
+  for(const name of ['Long position','Short position'] as const){for(const future of [false,true]){
+    const fp=await futurePoints(page),a=future?fp.from:await plotPoint(page,.25,.46),b=future?{...fp.to,y:fp.box.y+fp.box.height*(name==='Long position'?.28:.64)}:await plotPoint(page,.55,name==='Long position'?.28:.64);
+    await tools.getByRole('button',{name,exact:true}).click();await drag(page,a,b);await expect.poll(async()=>(await stored(page)).length).toBe(1);const before=(await stored(page))[0];
+    const stopStroke=await canvasStroke(page,'#fb7185'),targetStroke=await canvasStroke(page,'#34d399');
+    expect(stopStroke?.rows.length).toBeGreaterThan(0);expect(targetStroke?.rows.length).toBeGreaterThan(0);
+    const ys=stopStroke!.rows[Math.floor(stopStroke!.rows.length/2)],yt=targetStroke!.rows[Math.floor(targetStroke!.rows.length/2)];
+    const stopHandle=await handleAt(page,{x:b.x,y:ys}),targetHandle=await handleAt(page,{x:b.x,y:yt});
+    expect(Math.abs(stopHandle.x-targetHandle.x)).toBeLessThanOrEqual(3);
+    await drag(page,stopHandle,{x:stopHandle.x-10,y:stopHandle.y+(name==='Long position'?20:-20)});
+    await expect.poll(async()=>(await stored(page))[0].anchors[1].price).not.toBe(before.anchors[1].price);
+    const after=(await stored(page))[0];expect(after.anchors[0]).toEqual(before.anchors[0]);expect(after.anchors[2]).toEqual(before.anchors[2]);expect(after.anchors[1].time).toBe(before.anchors[1].time);
+    await tools.getByRole('button',{name:'Delete drawing'}).click();await expect.poll(()=>stored(page)).toEqual([]);
+  }}
+});
+
+test('invalid properties, Cancel, Escape and locked drawings leave saved anchors/colors unchanged',async({page})=>{
+  test.setTimeout(90000);await page.setViewportSize({width:1280,height:900});const {tools}=await openChart(page);
+  await tools.getByRole('button',{name:'Long position',exact:true}).click();await drag(page,await plotPoint(page,.28,.45),await plotPoint(page,.58,.30));await expect.poll(async()=>(await stored(page)).length).toBe(1);const initial=(await stored(page))[0];
+  const edit=tools.getByRole('button',{name:'Edit drawing properties'});await edit.click();const editor=page.getByRole('dialog',{name:'Edit long position'});
+  await editor.getByLabel('Stop-loss price',{exact:true}).fill('999');await expect(editor.getByRole('alert')).toContainText('Stop-loss < Entry < Target');await expect(editor.getByRole('button',{name:'Apply changes'})).toBeDisabled();
+  await editor.getByLabel('Stop-loss price',{exact:true}).fill('105.125');await editor.getByLabel('Entry time',{exact:true}).fill('2027-01-26');await expect(editor.getByRole('alert')).toContainText('timeline');await expect(editor.getByRole('button',{name:'Apply changes'})).toBeDisabled();
+  await editor.getByRole('button',{name:'Red color'}).click();await editor.getByRole('button',{name:'Cancel'}).click();expect(await stored(page)).toEqual([initial]);
+  await edit.click();await editor.getByLabel('Entry price',{exact:true}).fill('112.12345');await page.keyboard.press('Escape');await expect(editor).toHaveCount(0);await expect(page.getByTestId('chart-ready')).toBeVisible();expect(await stored(page)).toEqual([initial]);
+  await page.evaluate(([key,draw])=>localStorage.setItem(key,JSON.stringify([{...draw,locked:true}])),[localKey,initial] as const);
+  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();await expect(page.getByTestId('chart-ready')).toBeVisible();
+  const a=await plotPoint(page,.40,.43);await page.mouse.dblclick(a.x,a.y);await expect(page.getByRole('dialog',{name:'Edit long position'})).toHaveCount(0);await expect(page.getByRole('button',{name:'Edit drawing properties'})).toHaveCount(0);expect((await stored(page))[0]).toEqual({...initial,locked:true});
+});
+
+test('mobile normal and fullscreen retain all seven icons; touch-selected drawing presents contextual editor without overflow',async({browser},info)=>{
+  test.setTimeout(90000);const mobile=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});try{
+    const page=await mobile.newPage(),{tools,modal}=await openChart(page);await allSevenVisible(tools);
+    await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('native fullscreen denied'));};});await modal.getByRole('button',{name:'Maximize chart'}).tap();await allSevenVisible(tools);
+    await tools.getByRole('button',{name:'Short position',exact:true}).tap();const a=await plotPoint(page,.25,.37),b=await plotPoint(page,.60,.63),cdp=await mobile.newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:a.x,y:a.y}]});for(let i=1;i<=6;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:a.x+(b.x-a.x)*i/6,y:a.y+(b.y-a.y)*i/6}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await expect.poll(async()=>(await stored(page)).length).toBe(1);
+    const original=(await stored(page))[0];await tools.getByRole('button',{name:'Edit drawing properties'}).tap();const editor=page.getByRole('dialog',{name:'Edit short position'});await expect(editor).toBeVisible();
+    await editor.getByLabel('Entry price',{exact:true}).fill('119.225');await editor.getByLabel('Stop-loss price',{exact:true}).fill('126.375');await editor.getByLabel('Target price',{exact:true}).fill('107.875');await editor.getByRole('button',{name:'Yellow color'}).tap();await page.screenshot({path:info.outputPath('mobile-drawing-properties-fixture.png')});
+    await editor.getByRole('button',{name:'Apply changes'}).tap();await expect(editor).toHaveCount(0);const expected={...original,anchors:original.anchors.map((a:any,i:number)=>({...a,price:[119.225,126.375,107.875][i]})),style:{...original.style,color:'#fbbf24'}};await expect.poll(()=>stored(page)).toEqual([expected]);
+    await allSevenVisible(tools);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+  }finally{await mobile.close();}
 });
