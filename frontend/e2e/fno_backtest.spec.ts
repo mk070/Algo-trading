@@ -39,7 +39,7 @@ test('Swing latest dataset run uses the explicit research window and never shows
     if(p==='/api/stream') return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
     return r.fulfill({json:[]});
   });
-  await page.goto('/backtests');
+  await page.goto('/backtests?tool=custom');
   await expect(page.getByRole('tablist',{name:'Backtest strategy type'}).getByRole('tab')).toHaveCount(2);
   await expect(page.getByRole('button',{name:'Legacy VCP / pullback'})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Swing scenario lab'})).toHaveCount(0);

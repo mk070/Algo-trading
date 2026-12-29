@@ -48,7 +48,7 @@ test('backtest polling continues past the first refresh and reports completion',
     if (url.pathname === '/api/stream') return route.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"CONNECTED"}\n\n' });
     return route.fulfill({ json: [] });
   });
-  await page.goto('/backtests');
+  await page.goto('/backtests?tool=custom');
   await page.getByTestId('run-S01-7').click();
   await expect(page.getByRole('button', {name:'Backtests running'})).toBeDisabled();
   expect(registryReads).toBe(1); expect(resultReads).toBe(1);

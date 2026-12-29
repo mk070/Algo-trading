@@ -9,7 +9,8 @@ import { fetchJson, API_BASE } from '../api/client';
 import { TradeCardList } from '../components/TradeCardList';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
 import { FnoStrategyLab } from './FnoStrategyLab';
-import { SwingFineTune, SwingVariantResults, type SwingParameterSpec } from '../components/SwingFineTune';
+import { SwingVariantResults, type SwingParameterSpec } from '../components/SwingFineTune';
+import { SwingStrategyCatalog } from './SwingStrategyCatalog';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -522,14 +523,8 @@ const RankTab: React.FC = () => {
       const data = await fetchJson<{ ranked: RankedResult[]; disclaimer: string; legacy_results_count?: number }>(`${API_BASE}/lab/rank`);
       setRanked(data.ranked || []);
       setDisclaimer("Backtests may contain survivorship bias. Rankings screen ideas; forward paper results provide prospective evidence.");
-      // Auto-select top-5
-      const best = new Map<string, RankedResult>();
-      for (const r of (data.ranked || []).filter(r => r.auto_selected && r.sample_ok)) {
-        const current = best.get(r.strategy_id);
-        if (!current || (r.median_net_expectancy ?? r.expectancy_r ?? -Infinity) > (current.median_net_expectancy ?? current.expectancy_r ?? -Infinity)) best.set(r.strategy_id, r);
-      }
-      const autoIds = new Set([...best.values()].slice(0, 5).map(r => `${r.strategy_id}-${r.holding_days}`));
-      setSelected(autoIds);
+      // Saved rankings never pre-select a paper study. The owner chooses manually.
+      setSelected(new Set());
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -598,6 +593,7 @@ const RankTab: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap justify-between items-center gap-2 rounded-lg border border-slate-800 p-3"><div><h2 className="font-semibold text-white">Saved research rankings</h2><p className="text-xs text-slate-400">These are existing separate runs, not the new 3-year comparison.</p></div><Link to="/backtests" className="rounded-lg bg-teal-600 px-3 py-2 text-xs font-semibold text-white">Compare same dataset</Link></div>
       <DisclaimerBanner />
       {error && <div className="px-4 py-3 rounded-lg bg-red-950/40 border border-red-800/40 text-red-300 text-sm">{error}</div>}
       {sent && <div className="px-4 py-3 rounded-lg bg-emerald-950/40 border border-emerald-800/40 text-emerald-300 text-sm flex items-center gap-2"><CheckCircle2 className="w-4 h-4" /> Paper study created successfully. View it in the Paper tab.</div>}
@@ -1054,32 +1050,12 @@ const PaperTab: React.FC = () => {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-function SwingStrategyCatalog() {
-  const [strategies, setStrategies] = useState<LabStrategy[]>([]);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchJson<LabStrategy[]>(`${API_BASE}/lab/strategies`, {signal: controller.signal}).then(data => { if (!controller.signal.aborted) setStrategies(data); }).catch(e => { if (!controller.signal.aborted) setError(e.message || 'Unable to load strategies'); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, []);
-  return <section className="space-y-4" aria-label="Swing strategy catalog">
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 flex flex-wrap justify-between items-start gap-4">
-      <div><h2 className="text-lg font-semibold text-white">Swing strategy catalog</h2><p className="mt-1 text-sm text-slate-400">Review the strategy rules and minimum history. Historical execution uses next-session open and ATR stops (S04: time exit only); S08 uses positive 63-day return as a relative-strength proxy. Research eligibility does not mean a strategy is active in paper trading.</p></div>
-      <Link to="/backtests" className="rounded-lg bg-indigo-600 px-4 py-3 min-h-[44px] text-sm font-semibold text-white">Open Swing backtests</Link>
-    </div>
-    {loading && <p role="status" className="text-sm text-slate-400">Loading strategy catalog…</p>}
-    {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-    {!loading && !error && !strategies.length && <p className="text-sm text-slate-400">No strategy definitions found.</p>}
-    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{strategies.map(s => <article key={s.id} className="min-w-0 rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"><div className="flex flex-wrap justify-between gap-2"><div><span className="text-xs text-indigo-300">{s.id}</span><h3 className="text-base font-semibold text-white">{s.name}</h3></div><span className="text-xs text-slate-300">{s.enabled ? 'Available for research' : 'Disabled'}</span></div><p className="text-sm text-slate-400">{s.description}</p><p className="text-xs text-slate-400">Minimum history: {s.min_history_bars} candles</p><details className="text-sm text-slate-300"><summary className="cursor-pointer">Rule parameters</summary><dl className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">{Object.entries(s.parameters || {}).map(([key,value]) => <div key={key} className="min-w-0 rounded bg-slate-950 p-2 break-words"><dt className="text-xs text-slate-400">{key.replace(/_/g,' ')}{!s.parameter_specs?.some(p=>p.key===key)&&<span className="ml-1 text-slate-500">· fixed/reference</span>}</dt><dd>{typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></details><SwingFineTune strategy={s}/></article>)}</div>
-  </section>;
-}
 
 type TabId = 'catalog' | 'rank' | 'paper' | 'cards';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
   { id: 'catalog', label: 'Strategies', icon: <FlaskConical className="w-4 h-4" /> },
-  { id: 'rank', label: 'Rank & Send to Paper', icon: <ArrowUpDown className="w-4 h-4" /> },
+  { id: 'rank', label: 'Saved rankings', icon: <ArrowUpDown className="w-4 h-4" /> },
   { id: 'paper', label: 'Paper performance', icon: <FlaskConical className="w-4 h-4" /> },
   { id: 'cards', label: 'Trade Cards', icon: <LayoutList className="w-4 h-4" /> },
 ];
@@ -1096,10 +1072,10 @@ export const StrategyLabPage: React.FC = () => {
       <div>
         <h1 className="text-2xl font-bold text-white flex items-center gap-2">
           <FlaskConical className="w-6 h-6 text-indigo-400" />
-          Strategy Lab
+          {fno ? "F&O Strategy Master" : "Swing Strategy Master"}
         </h1>
         <p className="text-sm text-slate-400 mt-1">
-          {fno ? 'Configure and test Indian F&O strategies. Activate saved rules for paper signals; no broker execution.' : <>Review Swing strategy definitions, select a paper study, and review forward evidence. Run historical comparisons in Backtests. New runs and studies use {formatVirtualCapital(DEFAULT_CAPITAL)} virtual starting capital independently for each strategy.</>}
+          {fno ? 'Configure and test Indian F&O strategies. Activate saved rules for paper signals; no broker execution.' : <>Review rules, saved rankings and forward paper evidence. Run historical comparisons in Backtests.</>}
         </p>
       </div>
 

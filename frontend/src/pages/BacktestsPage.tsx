@@ -7,6 +7,7 @@ import { VIRTUAL_CAPITAL_INR } from '../constants/virtualCapital';
 import { ChartModal } from '../components/ChartModal';
 import { FnoBacktestPanel } from './FnoBacktestPanel';
 import { BacktestTab } from './StrategyLabPage';
+import { SwingBatchComparison } from './SwingBatchComparison';
 
 interface BacktestsPageProps {
   currentMarket: 'IN' | 'US';
@@ -21,6 +22,7 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
   const module = params.get('market') === 'fno' ? 'FNO' : 'SWING';
   const setModule = (value: 'SWING' | 'FNO') => setParams(old => {const next=new URLSearchParams(old); if(value==='FNO')next.set('market','fno'); else next.delete('market'); return next;});
   const tool = params.get('tool');
+  const customSwing = tool === 'custom' || params.has('variant');
   const advanced: ResearchTool | null = tool === 'legacy' ? 'BACKTEST' : tool === 'scenario' ? 'SCENARIO_LAB' : tool === 'coverage' ? 'DATA_COVERAGE' : null;
   // Keep existing research tools/data accessible via explicit diagnostic links,
   // but never clutter the main India strategy backtest workspace.
@@ -31,7 +33,7 @@ export const BacktestsPage: React.FC<BacktestsPageProps> = ({ currentMarket }) =
       <button role="tab" aria-selected={module === 'FNO'} onClick={() => setModule('FNO')} className={`min-h-[44px] rounded-lg px-3 text-sm font-semibold ${module === 'FNO' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}>F&amp;O backtest</button>
     </div>
     <section role="tabpanel" aria-label={module === 'SWING' ? 'Swing strategies' : 'F&O backtest'} className="min-w-0">
-      {module === 'SWING' ? <div className="space-y-3"><header><h1 className="text-lg font-semibold text-white">Swing strategy backtests</h1><p className="text-sm text-slate-400">Choose a dataset and holding period, then run one strategy or all. Results do not change your paper study.</p></header><BacktestTab defaultDataWindow="latest" /></div> : <FnoBacktestPanel />}
+      {module === 'SWING' ? <div className="space-y-4 min-w-0">{customSwing?<><header className="flex flex-wrap items-center justify-between gap-2"><div><h1 className="text-xl font-semibold text-white">Individual research backtests</h1><p className="text-sm text-slate-400">Custom holding periods, latest/frozen datasets and fine-tuned drafts. Separate from the 3-year comparison.</p></div><Link to="/backtests" className="rounded-lg bg-teal-600 px-3 py-2 text-sm font-semibold text-white">3-year batch comparison</Link></header><BacktestTab defaultDataWindow="latest" /></>:<><SwingBatchComparison/><div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800 text-xs"><Link className="rounded-md border border-slate-700 px-3 py-2 text-slate-300 hover:text-white" to="/backtests?tool=custom">Individual runs &amp; saved results</Link><Link className="rounded-md border border-slate-700 px-3 py-2 text-slate-300 hover:text-white" to="/backtests?tool=coverage">Data coverage</Link><Link className="rounded-md border border-slate-700 px-3 py-2 text-slate-300 hover:text-white" to="/backtests?tool=scenario">Scenario research</Link></div></>}</div> : <FnoBacktestPanel />}
     </section>
   </div>;
 };

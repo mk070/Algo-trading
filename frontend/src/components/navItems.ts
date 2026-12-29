@@ -39,7 +39,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     group: 'Swing trading',
     items: [
-      { to: '/strategy-lab', label: 'Swing strategies', icon: FlaskConical, description: 'Configure, backtest and activate swing strategies' },
+      { to: '/strategy-lab', label: 'Swing strategies', icon: FlaskConical, description: 'Review Swing strategy definitions and paper evidence' },
       { to: '/paper-trading', label: 'Swing paper trading', icon: LineChart, description: 'Paper balances, fills and performance' },
     ],
   },
@@ -54,7 +54,7 @@ export const NAV_GROUPS: NavGroup[] = [
     group: 'Review & portfolio',
     items: [
       { to: '/journal', label: 'Trade journal', icon: BookOpen },
-      { to: '/backtests', label: 'Backtest results', icon: Activity },
+      { to: '/backtests', label: 'Backtest results', icon: Activity, description: 'Compare Swing historical evidence and F&O backtests' },
       { to: '/positions', label: 'Broker portfolio', icon: BarChart2 },
     ],
   },
