@@ -1,0 +1,52 @@
+import { expect,test } from '@playwright/test';
+
+for(const width of [390,1440]) test(`Overview distinguishes benchmark from stored scan and opens Nifty 50 chart at ${width}px`,async({page})=>{
+  await page.setViewportSize({width,height:900});
+  await page.clock.setFixedTime(new Date('2026-12-29T05:00:00Z'));
+  await page.route(u=>!['localhost','127.0.0.1'].includes(u.hostname),r=>r.abort());
+  const benchmark={market:'IN',status:'BULLISH',index_symbol:'^NSEI',last_close:25000,sma50:24000,sma200:23500,allows_entries:true,detail:'Benchmark fixture'};
+  const scan={...benchmark,status:'WEAK',last_close:23000,allows_entries:false,detail:'Historical fixture'};
+  const stamp='2026-12-29T04:59:58Z';
+  const quote={market:'IN',provider:'upstox',exchange_ts:stamp,realtime:true,freshness:'FRESH',market_session_open:true};
+  const requested:string[][]=[];
+  const bars=[{time:'2026-12-24',open:25200,high:25500,low:25100,close:25300,volume:1000},{time:'2026-12-28',open:25300,high:25500,low:25200,close:25400,volume:1000}];
+  await page.route(u=>u.pathname.startsWith('/api/'),r=>{
+    const u=new URL(r.request().url());
+    if(u.pathname==='/api/regime')return r.fulfill({json:benchmark});
+    if(u.pathname==='/api/plan')return r.fulfill({json:{market:'IN',regime:scan,session_date:'2026-11-06',latest_completed_session:'2026-12-28',scan_freshness:'HISTORICAL',signals:[],shadow_signals:[],candidate_opportunities:[],pre_breakout_watchlist:[],data_warnings:[],universe_size:0,passed_filters:0}});
+    if(u.pathname==='/api/quotes'){const symbols=(u.searchParams.get('symbols')||'').split(',');requested.push(symbols);return r.fulfill({json:{NIFTY50:{...quote,price:25411.25,change_pct:0.2},SENSEX:{...quote,price:82611.1},HDFCBANK:{...quote,price:950.12}}});}
+    if(u.pathname.startsWith('/api/bars/'))return r.fulfill({json:{symbol:decodeURIComponent(u.pathname.split('/').pop()!),market:'IN',provider:'upstox',feed_status:'DELAYED',market_open:false,history:{source:'upstox',price_basis:'raw',status:'READY',has_more:false},bars}});
+    if(u.pathname.endsWith('/stream')||u.pathname.endsWith('-stream'))return r.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
+    return r.fulfill({json:u.pathname.includes('value-radar')?{ideas:[],summary:{}}:[]});
+  });
+  await page.goto('/');
+  const stored=page.getByTestId('recorded-scan-regime');
+  await expect(stored).toContainText('Recorded scan regime');
+  await expect(stored).toContainText('WEAK');
+  await expect(stored).toContainText('2026-11-06');
+  await expect(stored).toContainText('Source: stored trade plan');
+  await expect(stored).toContainText('Not the current benchmark regime or an entry signal.');
+  const status=page.getByRole('button',{name:/^Market status:/});
+  await expect(status).toHaveAccessibleName(/BULLISH, benchmark regime/);
+  await status.click();
+  const details=page.getByRole('region',{name:'Market status details'});
+  await expect(details).toContainText('Benchmark regime: BULLISH');
+  await expect(details).toContainText('Benchmark session date not supplied');
+  await page.keyboard.press('Escape');
+  const all=page.locator('[data-testid^="market-pulse-"][role="button"]');
+  await expect(all).toHaveCount(4);
+  expect(await all.evaluateAll(els=>els.map(el=>el.getAttribute('data-live-quote-symbol')))).toEqual(['SENSEX','NIFTY50','RELIANCE','TCS']);
+  const nifty=page.getByTestId('market-pulse-NIFTY50');
+  await nifty.scrollIntoViewIfNeeded();
+  await expect(nifty).toContainText('Nifty 50');
+  await expect(nifty).toContainText('25,411.25');
+  expect(await page.getByTestId('market-pulse-HDFCBANK').count()).toBe(0);
+  await expect(page.getByTestId('market-quote-row-HDFCBANK')).toHaveCount(1);
+  expect(requested.some(s=>s.includes('NIFTY50'))).toBeTruthy();
+  expect(requested.every(s=>s.length<=40&&new Set(s).size===s.length&&!s.includes('NIFTY'))).toBeTruthy();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+  await nifty.click();
+  const chart=page.getByRole('dialog');
+  await expect(chart.getByTestId('chart-ready')).toBeVisible();
+  await expect(chart.getByRole('link',{name:'Open in TradingView'})).toHaveAttribute('href','https://www.tradingview.com/chart/?symbol=NSE%3ANIFTY');
+});

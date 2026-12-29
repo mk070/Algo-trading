@@ -241,11 +241,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
         </Link>)}
       </nav>
       {/* Top Banner: Market Regime & Overview */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div data-testid="recorded-scan-regime" className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
+          <div className="flex flex-wrap items-center gap-2 mb-1">
             <span className="text-xs uppercase font-bold tracking-wider text-slate-400">
-              {currentMarket === 'IN' ? 'NSE Nifty 50' : 'US S&P 500'} {historicalScan ? 'Recorded regime' : 'Regime'}
+              {currentMarket === 'IN' ? 'NSE Nifty 50' : 'US S&P 500'} · {hasStoredScan ? 'Recorded scan regime' : 'Scan regime'}
             </span>
             <span
               className={`px-2 py-0.5 rounded text-xs font-bold ${
@@ -260,7 +260,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ currentMarket, onM
             </span>
           </div>
           <p className="text-sm text-slate-300 font-medium">
-            {historicalScan && <span className="text-amber-300">Historical {plan?.session_date}: </span>}{plan?.regime.detail || (loading ? 'Checking stored market regime...' : 'Market regime could not be verified.')}
+            {plan?.regime.detail || (loading ? 'Checking stored market regime...' : 'Market regime could not be verified.')}
+          </p>
+          <p className="mt-1 text-xs leading-snug text-slate-400">
+            {hasStoredScan ? <><span className={historicalScan ? 'text-amber-300' : 'text-slate-300'}>{historicalScan ? 'Historical scan' : 'Recorded scan'} - {plan?.session_date}</span> - Source: stored trade plan. {historicalScan ? 'Not the current benchmark regime or an entry signal.' : 'Not a live benchmark reading or entry signal.'}</> : 'No stored scan date available. This is not the current benchmark regime or an entry signal.'}
           </p>
           {plan?.regime && (
             <div className="flex flex-wrap items-center gap-2 sm:gap-4 text-xs font-mono text-slate-400 mt-2">

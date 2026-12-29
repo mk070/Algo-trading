@@ -56,8 +56,9 @@ test('terminal preserves actual quotes and timestamps, leaves OHLC gaps and labe
   await expect(reliance).toContainText('10:29 IST');
   await expect(page.getByTestId('market-pulse-TCS')).toContainText('STALE');
   await expect(page.getByTestId('market-pulse-TCS')).toContainText('987.65');
-  await expect(page.getByTestId('market-pulse-HDFCBANK')).toContainText('UNAVAILABLE');
-  await expect(page.getByTestId('market-pulse-HDFCBANK')).not.toContainText('444.44');
+  await page.getByTestId('market-quote-row-HDFCBANK').scrollIntoViewIfNeeded();
+  await expect(page.getByTestId('market-quote-row-HDFCBANK')).toContainText('UNAVAILABLE');
+  await expect(page.getByTestId('market-quote-row-HDFCBANK')).not.toContainText('444.44');
   await expect(page.getByTestId('pinned-quote-status-TMPV')).toHaveText('UNAVAILABLE');
   await page.getByRole('button', { name: 'Quotes Table' }).click();
   await expect(page.getByTestId('market-quote-open-TCS')).toHaveText('—');

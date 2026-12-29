@@ -34,9 +34,9 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
 
   const inPulse = [
     { name: 'SENSEX', ticker: 'SENSEX' },
+    { name: 'Nifty 50', ticker: 'NIFTY50' },
     { name: 'RELIANCE', ticker: 'RELIANCE' },
     { name: 'TCS', ticker: 'TCS' },
-    { name: 'HDFCBANK', ticker: 'HDFCBANK' },
   ];
   const usPulse = [
     { name: 'S&P 500', ticker: 'SPY' },

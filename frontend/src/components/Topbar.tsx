@@ -52,11 +52,11 @@ export const Topbar: React.FC<TopbarProps> = ({
   const moreRef=useRef<HTMLButtonElement>(null);
   const [open,setOpen]=useState<'status'|'actions'|null>(null);
   const statusId=useId(), actionsId=useId();
-  // Preserve the existing visible NIFTY header target (priority 2, xl only).
+  // Preserve the existing visible NIFTY50 header target (same symbol as core pulse) (priority 2, xl only).
   // Other widths may read an existing observation but never acquire another target.
   const quoteScope=useId();
-  useVisibleQuoteTargets(quoteScope,currentMarket,'NIFTY',2);
-  const visible=useVisibleQuoteForSymbol('NIFTY',currentMarket);
+  useVisibleQuoteTargets(quoteScope,currentMarket,'NIFTY50',2);
+  const visible=useVisibleQuoteForSymbol('NIFTY50',currentMarket);
   const quote=readDisplayQuote(currentMarket==='IN'?visible.raw:undefined,'IN',visible.now,visible.failed);
   const selectedRegime=regime?.market===currentMarket?regime:null;
   const close=finiteQuoteNumber(selectedRegime?.last_close,true);
@@ -103,18 +103,18 @@ export const Topbar: React.FC<TopbarProps> = ({
         {(['IN','US'] as const).map(m=>{const name=m==='IN'?'India':'United States';return <button key={m} type="button" title={name} aria-label={name} aria-pressed={currentMarket===m} onClick={()=>onMarketChange(m)} className={`inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md border lg:min-h-[32px] lg:min-w-[36px] ${focus} ${currentMarket===m?'border-indigo-600 bg-indigo-950/80 shadow-sm':'border-transparent hover:bg-slate-800'}`}><CountryFlag market={m}/><span className="sr-only">{name}</span></button>})}
       </div>
       <div className="shrink-0 lg:relative" data-testid="topbar-regime">
-        <button ref={statusRef} type="button" aria-label={`Market status: ${regimeStatus}${currentMarket==='IN'?', NIFTY '+quote.statusLabel:''}`} title="Market status and quote details" aria-expanded={open==='status'} aria-controls={statusId} onClick={()=>setOpen(open==='status'?null:'status')} className={iconButton+' gap-1 px-1.5 sm:px-2 '+statusClass}>
-          <Activity className="h-4 w-4 shrink-0"/><span className="hidden sm:inline text-[11px] font-semibold">{regimeStatus}</span>
-          {currentMarket==='IN'&&<span data-live-quote-scope={quoteScope} data-live-quote-symbol="NIFTY" data-testid="observed-ltp-NIFTY" className={'hidden xl:inline-flex items-center gap-1 border-l border-slate-700 pl-1.5 text-[10px] font-medium '+quoteTone(quote.statusLabel)}><span className="h-1.5 w-1.5 rounded-full bg-current"/>{quote.statusLabel}</span>}
+        <button ref={statusRef} type="button" aria-label={`Market status: ${regimeStatus}, benchmark regime${currentMarket==='IN'?', NIFTY '+quote.statusLabel:''}`} title="Benchmark regime and observed quote details" aria-expanded={open==='status'} aria-controls={statusId} onClick={()=>setOpen(open==='status'?null:'status')} className={iconButton+' gap-1 px-1.5 sm:px-2 '+statusClass}>
+          <Activity className="h-4 w-4 shrink-0"/><span className="hidden sm:inline text-[11px] font-semibold">Benchmark: {regimeStatus}</span>
+          {currentMarket==='IN'&&<span data-live-quote-scope={quoteScope} data-live-quote-symbol="NIFTY50" data-testid="observed-ltp-NIFTY" className={'hidden xl:inline-flex items-center gap-1 border-l border-slate-700 pl-1.5 text-[10px] font-medium '+quoteTone(quote.statusLabel)}><span className="h-1.5 w-1.5 rounded-full bg-current"/>{quote.statusLabel}</span>}
           <ChevronDown className="hidden sm:block h-3 w-3 text-slate-500"/>
         </button>
         <span className="sr-only">{indexClose}</span>
         {open==='status'&&<section id={statusId} aria-label="Market status details" className="absolute inset-x-2 top-full z-50 mt-1 max-w-[calc(100vw-1rem)] rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-300 shadow-xl lg:inset-x-auto lg:right-0 lg:w-72" >
           <h2 className="mb-2 text-sm font-semibold text-white">{currentMarket==='IN'?'India':'United States'} market</h2>
-          <p className={'font-semibold '+statusClass}>Regime: {regimeStatus}</p><p className="mt-1 text-slate-400">{indexClose}</p>
+          <p className={'font-semibold '+statusClass}>Benchmark regime: {regimeStatus}</p><p className="mt-1 text-slate-400">{indexClose}</p><p className="mt-1 text-slate-400">Source: latest benchmark response. Benchmark session date not supplied; this is not a live quote or entry signal.</p>
           {selectedRegime?.detail&&<p className="mt-1 break-words text-slate-400">{selectedRegime.detail}</p>}
           {typeof selectedRegime?.allows_entries==='boolean'&&<p className="mt-2">Regime gate: {selectedRegime.allows_entries?'Allows entry review; other rules still apply':'Blocks new entries'}</p>}
-          {currentMarket==='IN'&&<div className="mt-3 space-y-1 border-t border-slate-700 pt-2"><p className="text-slate-200">NIFTY observed LTP: {quote.price===null?'Unavailable':'₹'+quoteNumber(quote.price,'IN')}</p><p className={'font-semibold '+quoteTone(quote.statusLabel)}>{quote.statusLabel}</p>{quote.provider&&<p className="break-words text-slate-400">{quote.provider} · {quote.asOf}</p>}</div>}
+          {currentMarket==='IN'&&<div className="mt-3 space-y-1 border-t border-slate-700 pt-2"><p className="text-slate-200">Nifty 50 observed LTP: {quote.price===null?'Unavailable':'₹'+quoteNumber(quote.price,'IN')}</p><p className={'font-semibold '+quoteTone(quote.statusLabel)}>{quote.statusLabel}</p>{quote.provider&&<p className="break-words text-slate-400">{quote.provider} · {quote.asOf}</p>}</div>}
           <p className="mt-2 text-slate-400">Workspace stream: {isStreaming?'connected':'not connected'} (not a guarantee of fresh quotes).</p>
         </section>}
       </div>
