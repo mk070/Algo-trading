@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from app.engine.calendars import (
     get_expected_trading_days, get_last_completed_trading_session, get_session_hours,
 )
-from app.lab.models_lab import LabEvaluation, LabPaperDaily, LabPaperTrade, LabStudy, LabStudyStrategy, LabTomorrowOrder
+from app.lab.models_lab import LabEvaluation, LabPaperDaily, LabPaperTrade, LabStudy, LabStudyStrategy, LabTomorrowOrder, LabStrategy
 from app.lab.paper_watchlist import lifecycle, setup_reason_text
 from app.lab.paper_target_display import paper_target_display, time_exit_text
 from app.models import Alert
@@ -88,6 +88,68 @@ def _signal(study_id, strategy_id, symbol, signal_date, session, kind, body, eva
                     "signal_date": str(signal_date), "market_session": str(session), "kind": kind,
                     "evaluation_id": evaluation_id, "paper_only": True, "delivery_status": "CLAIMED"},
     }
+
+
+_DIGEST_SECTIONS = (
+    ("BUY", "\U0001f7e2 PAPER BUY RECORDED"),
+    ("EXIT", "\U0001f535 PAPER EXIT RECORDED"),
+    ("ENTRY", "\U0001f7e1 WATCH ONLY"),
+    ("SKIPPED", "\u26aa PAPER SETUP SKIPPED"),
+    ("CANCELLED", "\u26aa PAPER SETUP CANCELLED"),
+    ("UNRESOLVED", "\u26a0 PAPER SETUP NOT VERIFIED"),
+)
+
+
+def _render_digest(claims, study_name, session, next_session, strategy_names, *, dashboard=False):
+    """HTML presentation only. Persisted signal identity and body stay unchanged."""
+    lines = [f"<b>\U0001f4ca NitiArc | PAPER ONLY</b>",
+             f"NSE EOD: {session.strftime('%d %b %Y')} | No live broker order.",
+             f"<i>{html.escape(study_name)}</i>"]
+    has_reference = False
+    for kind, label in _DIGEST_SECTIONS:
+        entries = [c for c in claims if c[2]["kind"] == kind]
+        if not entries:
+            continue
+        lines.extend(["", f"<b>{label} ({len(entries)})</b>"])
+        if kind == "ENTRY":
+            lines.append(f"Next NSE: {next_session.strftime('%d %b %Y')} | No buy yet. Await next EOD check.")
+        for _, body, payload in entries:
+            title, _, details = body.partition("\n")
+            symbol = title.partition(" | ")[2] or title
+            name = strategy_names.get(payload["strategy_id"])
+            lines.append(f"<b>{html.escape(symbol)}</b>")
+            if name:
+                lines.append(f"<i>{html.escape(name)}</i>")
+            for detail in details.splitlines():
+                if kind == "ENTRY" and (detail.startswith("Next NSE:") or detail == "Await next EOD check; no buy yet."):
+                    continue
+                if detail.startswith("2R reference target ") and detail.endswith(" (not model exit; no fixed target)"):
+                    has_reference = True
+                    detail = detail.removesuffix(" (not model exit; no fixed target)")
+                lines.append(html.escape(detail))
+            lines.append("")
+        lines.pop()
+    if has_reference:
+        lines.extend(["", "<i>2R reference targets are guides only (not model exit; no fixed target).</i>"])
+    if dashboard:
+        lines.extend(["", '<a href="https://algo-trading-xi-opal.vercel.app/paper-trading">Open paper performance</a>'])
+    return "\n".join(lines)
+
+
+def _digest_batches(claimed, study_name, session, next_session, strategy_names, *, dashboard=False):
+    """Bound rendered HTML, with complete cards and headings repeated per batch."""
+    ordered = sorted(claimed, key=lambda c: next(i for i, (kind, _) in enumerate(_DIGEST_SECTIONS) if kind == c[2]["kind"]))
+    group = []
+    for claim in ordered:
+        candidate = group + [claim]
+        message = _render_digest(candidate, study_name, session, next_session, strategy_names, dashboard=dashboard)
+        if group and len(message.encode("utf-16-le")) // 2 > _MAX_MESSAGE:
+            yield group, _render_digest(group, study_name, session, next_session, strategy_names, dashboard=dashboard)
+            group = [claim]
+        else:
+            group = candidate
+    if group:
+        yield group, _render_digest(group, study_name, session, next_session, strategy_names, dashboard=dashboard)
 
 
 def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: dt.datetime) -> Dict[str, Any]:
@@ -247,28 +309,17 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
     db.flush()
     # Read IDs before commit, after which SQLAlchemy may expire these objects.
     claimed = [(row.id, body, payload) for row, body, payload in claims]
+    strategy_names = {
+        sid: str(name)[:100]
+        for sid, name in db.query(LabStrategy.id, LabStrategy.name)
+        .filter(LabStrategy.id.in_(sorted(required))).all()
+    }
     db.commit()
 
-    # Bundle signals from this study into bounded messages rather than sending
-    # a separate chat ping for each symbol. Each component still has a durable
-    # per-signal claim, including when a session is re-evaluated.
-    header = (f"<b>Strategy Lab | PAPER ONLY</b>\nStudy: {html.escape(study_name)}\n"
-              f"NSE EOD: {session} | No live broker order.\n\n")
-    groups = []
-    group, size = [], len(header)
-    for claim in claimed:
-        block = html.escape(claim[1])
-        if group and size + len(block) + 2 > _MAX_MESSAGE:
-            groups.append(group)
-            group, size = [], len(header)
-        group.append(claim)
-        size += len(block) + 2
-    if group:
-        groups.append(group)
-
+    # Bundling changes only the outgoing presentation, not durable claims.
     delivered_count = 0
-    for batch in groups:
-        message = header + "\n\n".join(html.escape(c[1]) for c in batch)
+    for batch, message in _digest_batches(claimed, study_name, session, next_session, strategy_names,
+                                          dashboard=settings.is_production):
         sent = False
         try:
             if _enabled():

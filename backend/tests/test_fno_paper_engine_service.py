@@ -178,6 +178,8 @@ def test_telegram_claim_after_commit_and_dedup_across_repeated_run(mem_db, enabl
         attempts = [json.loads(r.value_json) for r in mem_db.query(SettingKV).filter(SettingKV.key.like(service.EVENT_PREFIX+"%")).all()]
         assert any(e["telegram_status"] == "ATTEMPTED" for e in attempts)
         assert "PAPER RESEARCH ONLY" in text and "No real order placed" in text
+        assert "WATCH ONLY" in text and "Estimated premium (not filled)" in text
+        assert "Simulated fill" not in text
         sent.append(text)
         return True
     monkeypatch.setattr(service.telegram_notifier, "send_message", fake_send)
@@ -332,3 +334,20 @@ def test_bounded_workflow_followup_observes_once_without_invented_fills(mem_db, 
     later = at + dt.timedelta(minutes=15)
     result = service.run_paper_signals(mem_db, _snapshot(later), later)
     assert sum(e["event_type"] == "ENTRY" for e in result["events"]) == (2 if fresh_later_quote else 0)
+
+
+
+def test_fno_telegram_card_distinguishes_estimate_fill_exit_review():
+    base = {"strategy_id": "S-fixture", "strategy_name": "Rule <test>", "reason": "Untrusted <text>",
+            "contract": {"strike": 25000, "option_type": "CE", "expiry": "2026-12-29"},
+            "observed_at": BASE.isoformat(), "quantity": 65, "price": 20, "total_risk": 1320}
+    signal = service._event_body({**base, "event_type": "SIGNAL"})
+    assert "Estimated premium (not filled)" in signal and "Simulated fill" not in signal
+    entry = service._event_body({**base, "event_type": "ENTRY", "stop_price": 15, "planned_exit_at": BASE.isoformat()})
+    assert "PAPER BUY RECORDED" in entry and "Simulated fill" in entry and "Model stop" in entry
+    exit = service._event_body({**base, "event_type": "EXIT", "net_pnl": -25})
+    assert "PAPER EXIT RECORDED" in exit and "Simulated net P&amp;L after fees" in exit
+    review = service._event_body({**base, "event_type": "REVIEW_REQUIRED", "price": None})
+    assert "No verified exit" in review and "Simulated fill" not in review
+    assert "Rule &lt;test&gt;" in entry and "Untrusted &lt;text&gt;" in entry
+    assert "No real order placed" in signal and "No real order placed" in entry

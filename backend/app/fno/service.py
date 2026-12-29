@@ -327,17 +327,40 @@ def _event_id(strategy: str, kind: str, signal_key: str) -> str:
 
 
 def _event_body(event: dict) -> str:
+    """Display the existing paper event, never promote a signal into a fill."""
     contract = event.get("contract") or {}
+    kind = event["event_type"]
     label = f"NIFTY {contract.get('strike', '')} {contract.get('option_type', '')} {contract.get('expiry', '')}".strip()
-    lines = [f"<b>F&O PAPER RESEARCH ONLY: {html.escape(event['event_type'])}</b>",
-             html.escape(str(event.get("strategy_name") or event["strategy_id"])), html.escape(label), html.escape(str(event.get("reason", "")))]
+    status = {
+        "SIGNAL": "\U0001f7e1 WATCH ONLY | Awaiting paper entry quote",
+        "ENTRY": "\U0001f7e2 PAPER BUY RECORDED",
+        "EXIT": "\U0001f535 PAPER EXIT RECORDED",
+        "REVIEW_REQUIRED": "\u26a0 REVIEW REQUIRED | No verified exit",
+        "CANCEL": "\u26aa SETUP CANCELLED",
+        "REJECTED": "\u26aa SETUP REJECTED",
+    }.get(kind, kind)
+    strategy = str(event.get("strategy_name") or event["strategy_id"])
+    lines = ["<b>\U0001f4ca NitiArc | F&amp;O PAPER RESEARCH ONLY</b>",
+             f"<b>{html.escape(status)}</b>",
+             f"<b>{html.escape(label)}</b>",
+             f"<i>{html.escape(strategy)} ({html.escape(str(event['strategy_id']))})</i>"]
+    if event.get("observed_at"):
+        lines.append("Observed: " + aware_time(event["observed_at"]).astimezone(IST).strftime("%d %b %Y %H:%M IST"))
     if event.get("quantity") and event.get("price") is not None:
-        lines.append(f"Simulated {int(event['quantity'])} option units at observed/adverse estimate INR {float(event['price']):.2f} per unit")
+        price_label = "Estimated premium (not filled)" if kind in ("SIGNAL", "REJECTED") else "Simulated fill"
+        lines.append(f"{price_label}: \u20b9{float(event['price']):,.2f} | Qty {int(event['quantity'])} option units")
+    if kind == "ENTRY" and event.get("stop_price") is not None:
+        lines.append(f"Model stop: \u20b9{float(event['stop_price']):,.2f}")
+    if kind == "ENTRY" and event.get("planned_exit_at"):
+        lines.append("Planned time exit: " + aware_time(event["planned_exit_at"]).astimezone(IST).strftime("%H:%M IST"))
     if event.get("total_risk") is not None:
-        lines.append(f"Estimated full premium + fees at risk: INR {float(event['total_risk']):.2f}; virtual account INR 20,000")
+        lines.append(f"Full premium + fees at risk: \u20b9{float(event['total_risk']):,.2f} | Virtual capital \u20b920,000")
     if event.get("net_pnl") is not None:
-        lines.append(f"Simulated net P&L after fees: INR {float(event['net_pnl']):.2f}")
-    lines.append("No real order placed. No instruction to place a broker order.")
+        lines.append(f"Simulated net P&amp;L after fees: \u20b9{float(event['net_pnl']):,.2f}")
+    lines.extend(["", html.escape(str(event.get("reason", ""))),
+                  "<i>No real order placed. No instruction to place a broker order.</i>"])
+    if settings.is_production:
+        lines.append('<a href="https://algo-trading-xi-opal.vercel.app/fno-signals">Open F&amp;O paper signals</a>')
     return "\n".join(lines)
 
 

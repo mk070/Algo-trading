@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from app.lab.models_lab import LabEvaluation, LabPaperDaily, LabPaperTrade, LabStudy, LabStudyStrategy, LabTomorrowOrder
+from app.lab.models_lab import LabEvaluation, LabPaperDaily, LabPaperTrade, LabStudy, LabStudyStrategy, LabTomorrowOrder, LabStrategy
 from app.main import app
 from app.models import Alert
 from app.notify import lab_signals
@@ -81,6 +81,7 @@ def test_default_gate_is_off_and_no_database_access(monkeypatch):
 
 def test_paper_signal_and_exit_delivered_once_after_persistent_claim(bot, mem_db):
     _seed(mem_db)
+    mem_db.add(LabStrategy(id='S01', name='Trend Pullback <20 EMA>', parameters_json='{}', config_hash='fixture'))
     mem_db.add(LabPaperTrade(study_id=STUDY, strategy_id="S01", symbol="CLOSED", side="SELL", qty=5,
                            exec_date=SESSION, fill_price=99, gross_turnover=495, net_cash_delta=10,
                            signal_date=SESSION - dt.timedelta(days=7), data_through_date=SESSION,
@@ -94,13 +95,17 @@ def test_paper_signal_and_exit_delivered_once_after_persistent_claim(bot, mem_db
         assert len(claimed) == 2
         assert all(json.loads(r.payload_json)["delivery_status"] == "CLAIMED" for r in claimed)
         assert "PAPER ONLY" in message and "No live broker order" in message
-        assert "WATCH ONLY" in message and "PAPER EXIT RECORDED" in message
+        assert "WATCH ONLY (1)" in message and "PAPER EXIT RECORDED (1)" in message
+        assert message.index("PAPER EXIT RECORDED") < message.index("WATCH ONLY")
+        assert "No buy yet. Await next EOD check." in message
+        assert message.count("not model exit; no fixed target") == 1
         assert "Ref ₹100.00" in message and "SL ₹90.00" in message and "Qty 10" in message
         assert "Est. stop risk ₹100.00 before fees/gaps" in message
-        assert "2R reference target ₹120.00 (not model exit; no fixed target)" in message
+        assert "2R reference target ₹120.00" in message
         assert "Model exit: stop or time exit" in message
         assert "HISTORICAL" not in message
         assert "Fixture &lt;Study&gt;" in message and "test &lt;signal&gt;" in message
+        assert "Trend Pullback &lt;20 EMA&gt;" in message
         return True
     bot.send_message.side_effect = confirm
     result = _deliver(mem_db)
@@ -291,7 +296,7 @@ def test_confirmed_published_setup_lifecycle_alerts_only_at_eod_and_deduped(bot,
     message=bot.send_message.call_args.args[0]
     assert "PAPER BUY RECORDED" in message and "confirmed in EOD evaluation" in message
     assert "Model fill ₹101.25 | Qty 3 | SL ₹95.00" in message
-    assert "2R reference target ₹113.75 (not model exit; no fixed target)" in message
+    assert "2R reference target ₹113.75" in message
     assert "2R reference target ₹120.00" not in message
     assert "PAPER SETUP SKIPPED" in message and "Modeled round-trip costs exceed 25% of risk" in message
     assert "PAPER SETUP NOT VERIFIED" in message and "No actual entry-session bar" in message
@@ -326,10 +331,37 @@ def test_two_asof_reference_prices_and_no_stop_unavailable(bot, mem_db):
     mem_db.commit()
     assert _deliver(mem_db)["delivered"]==3
     message=bot.send_message.call_args.args[0]
-    assert "2R reference target ₹88.07 (not model exit; no fixed target)" in message
-    assert "2R reference target ₹2,453.64 (not model exit; no fixed target)" in message
+    assert "2R reference target ₹88.07" in message
+    assert "2R reference target ₹2,453.64" in message
     assert "Reference target unavailable; no fixed target" in message
     assert "Model exit: stop or time exit (7 sessions)" in message
     assert "Model exit: time exit (7 sessions)" in message
     assert _deliver(mem_db)["status"]=="DEDUPLICATED"
     bot.send_message.assert_called_once()
+
+
+def test_digest_layout_and_chunking_preserve_all_claims():
+    claims = []
+    for i in range(40):
+        kind = "ENTRY" if i % 2 else "BUY"
+        title = "WATCH ONLY" if kind == "ENTRY" else "PAPER BUY RECORDED"
+        body = (f"{title} | SYMBOL{i} (S01)\n"
+                "2R reference target 120 (not model exit; no fixed target)\n"
+                "Model exit: stop or time exit (7 sessions)\n"
+                "Reason: <untrusted & text>")
+        claims.append((i, body, {"kind": kind, "strategy_id": "S01"}))
+    batches = list(lab_signals._digest_batches(
+        claims, "Fixture <Study>", SESSION, SESSION + dt.timedelta(days=1),
+        {"S01": "Trend pullback <test>"}, dashboard=True))
+    assert len(batches) > 1
+    assert sorted(c[0] for batch, _ in batches for c in batch) == list(range(40))
+    for batch, message in batches:
+        assert len(message.encode("utf-16-le")) // 2 <= lab_signals._MAX_MESSAGE
+        assert message.count("not model exit; no fixed target") == 1
+        assert "Fixture &lt;Study&gt;" in message
+        assert "Trend pullback &lt;test&gt;" in message
+        assert "Reason: &lt;untrusted &amp; text&gt;" in message
+        assert '<a href="https://algo-trading-xi-opal.vercel.app/paper-trading">' in message
+        assert "PAPER ONLY" in message
+    assert "PAPER BUY RECORDED" in batches[0][1]
+    assert "WATCH ONLY" in batches[-1][1]
