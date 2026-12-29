@@ -271,6 +271,8 @@ class AppSettings(BaseSettings):
 
     # Strategy Lab forward paper evaluation gate (default disabled; set LAB_PAPER_ENABLED=true to activate)
     lab_paper_enabled: bool = Field(default=False, alias="LAB_PAPER_ENABLED")
+    # Development-only, explicit bounded price evidence; no scheduler or fills.
+    swing_shadow_observer_enabled: bool = Field(default=False, alias="SWING_SHADOW_OBSERVER_ENABLED")
     # Separate research-only NIFTY options virtual accounts; never order execution.
     fno_paper_enabled: bool = Field(default=False, alias="FNO_PAPER_ENABLED")
     fno_telegram_enabled: bool = Field(default=False, alias="FNO_TELEGRAM_ENABLED")

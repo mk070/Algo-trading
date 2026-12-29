@@ -17,6 +17,7 @@ import { API_BASE, fetchJson } from '../api/client';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
 import { PaperActivityMonitor } from '../components/PaperActivityMonitor';
 import { SwingPaperWatchlist } from '../components/SwingPaperWatchlist';
+import { SwingShadowObserver } from '../components/SwingShadowObserver';
 import { VIRTUAL_CAPITAL_INR, formatVirtualCapital } from '../constants/virtualCapital';
 
 interface StudySummary {
@@ -462,6 +463,7 @@ export const PaperTradingPage: React.FC = () => {
           {detail ? <StudyDashboard key={detail.study.id} detail={detail} names={names} showLegacySignals={!watchlistAvailable} /> : !error && <div className="rounded-xl border border-slate-800 bg-slate-900/60 py-10 px-4 text-center text-slate-400"><FlaskConical className="w-8 h-8 mx-auto mb-2 text-slate-600" /><h2 className="font-medium text-slate-200">No active {formatVirtualCapital(VIRTUAL_CAPITAL_INR)} study found</h2><p className="text-sm mt-1">Create a study through the Swing Strategy Lab. No paper account or performance records have been invented.</p></div>}
         </>
       )}
+      {detail&&<SwingShadowObserver key={detail.study.id} studyId={detail.study.id} refreshKey={refresh}/>}
       <div id="swing-paper-watchlist" className="scroll-mt-20"><SwingPaperWatchlist refreshKey={refresh} names={names} onActivity={openActivity} onAvailable={setWatchlistAvailable}/></div>
       <div id="swing-paper-activity" className="scroll-mt-20"><PaperActivityMonitor mode="swing" refreshKey={refresh} requestedDay={activityRequest}/></div>
     </div>

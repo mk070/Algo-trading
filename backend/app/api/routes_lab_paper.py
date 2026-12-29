@@ -16,7 +16,7 @@ import logging
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Request, Query
 from sqlalchemy.orm import Session
 
 from app.db import check_db_health, get_db
@@ -443,6 +443,38 @@ def swing_paper_monitor(response: Response, day: Optional[datetime.date] = None,
     if day > today or day < today - datetime.timedelta(days=90):
         raise HTTPException(status_code=422, detail="Select a date within the last 90 days.")
     return monitor_summary(db, day, now, get_job_readiness(db=db))
+
+
+def _shadow_available(request: Request) -> bool:
+    # Owner authentication does not grant activation on a hosted deployment.
+    return (settings.swing_shadow_observer_enabled and not settings.is_production
+            and settings.env.strip().lower() in ("development", "test")
+            and request.client is not None and request.client.host in ("127.0.0.1", "::1"))
+
+
+def _shadow_envelope(result, *, enabled):
+    return {**result, "enabled":enabled, "observation_only":True, "durable":False,
+            "automated":False, "candidate_validation":"NOT_EVALUATED", "risk_validation":"NOT_EVALUATED"}
+
+
+@router.get("/swing-shadow/status", dependencies=[Depends(require_monitor_owner)])
+def swing_shadow_status(request: Request, response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    """Read memory-only evidence, never demand a provider connection."""
+    response.headers["Cache-Control"]="private, no-store"
+    if not _shadow_available(request):
+        return _shadow_envelope({"status":"DISABLED","study_id":study_id,"records":[]}, enabled=False)
+    from app.lab.swing_shadow import observer
+    return _shadow_envelope(observer.status(study_id), enabled=True)
+
+
+@router.post("/swing-shadow/sample", dependencies=[Depends(require_monitor_owner)])
+async def swing_shadow_sample(request: Request, response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    """Explicit development-only bounded observation; never evaluates or executes."""
+    response.headers["Cache-Control"]="private, no-store"
+    if not _shadow_available(request):
+        raise HTTPException(status_code=403, detail="Local shadow observer is disabled.")
+    from app.lab.swing_shadow import observer
+    return _shadow_envelope(await observer.sample(study_id), enabled=True)
 
 
 @router.post("/jobs/nightly")
