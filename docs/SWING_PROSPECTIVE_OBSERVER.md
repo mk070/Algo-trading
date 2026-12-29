@@ -109,3 +109,7 @@ Tests use synthetic source events and isolated DB fixtures. They verify scope,
 freshness, clocks, no duplicate subscription, unavailable states and local access
 gates. They do not prove actual provider delivery, quote coverage, execution,
 strategy profitability, scheduler timing or unattended readiness.
+
+## Explicit local shadow session runner
+
+Owner-authenticated local start/stop extends the diagnostic to the regular NSE session. No startup task, browser subscription, provider polling from UI, production activation, scheduler, or ledger change. The backend process alone owns at most one session and excludes the manual sampler until stopped. It revalidates the published scope each minute, accepts a slot no more than five seconds late, and leases at most twenty seconds of LTPC demand; missed windows are counted and never replayed. The 375 regular-session minute slots end at 15:30 IST. A running laptop and backend are required; stop, clock failure, cutoff, flag revocation or process shutdown end observation. Only latest window and aggregate attempted/all/partial/unavailable/missed counts reside in memory; restart loses the record. Browser close does not stop a backend session; no claim of reliable uninterrupted or executable coverage. Status reads are explicit and do not initiate market demand.

@@ -6,7 +6,7 @@ const common={study_id:study.id,observation_only:true,durable:false,automated:fa
 const observation={price:102,source:'UPSTOX_LTPC_DISPLAY',price_kind:'LAST_TRADED_PRICE_NOT_EXECUTABLE',instrument_key:'NSE_EQ|INE002A01018',exchange_ts:'2026-12-29T04:21:00Z',provider_ts:'2026-12-29T04:21:00Z',received_ts:'2026-12-29T04:21:00Z',observed_at:'2026-12-29T04:21:01Z',entry_relation:'AT_OR_ABOVE_ENTRY_REFERENCE',stop_relation:'ABOVE_STOP_REFERENCE'};
 const target={strategy_id:'S01',kind:'PENDING_SETUP',recorded_paper_state:'PENDING',reference_entry:100,stop_price:95,qty:2};
 async function fixture(page:Page,enabled:boolean){
-  const requests:string[]=[],marketRequests:string[]=[];
+  const requests:string[]=[],marketRequests:string[]=[]; let sessionStatus="NOT_STARTED";
   await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
   await page.route(url=>url.pathname.startsWith('/api/'),r=>{
     const path=new URL(r.request().url()).pathname;
@@ -16,6 +16,9 @@ async function fixture(page:Page,enabled:boolean){
       case '/api/lab/study':return r.fulfill({json:[study]});
       case '/api/lab/study/shadow-study-fixture/paper':return r.fulfill({json:detail});
       case '/api/lab/strategies':return r.fulfill({json:[{id:'S01',name:'Fixture strategy'}]});
+      case '/api/lab/swing-shadow/session/start': sessionStatus='RUNNING'; return r.fulfill({json:{...common,enabled:true,status:sessionStatus,records:[],slots_total:375,attempted:1,observed_windows:0,unavailable_windows:1,missed_windows:45}});
+      case '/api/lab/swing-shadow/session/stop': sessionStatus='STOPPED'; return r.fulfill({json:{...common,enabled:true,status:sessionStatus,records:[]}});
+      case '/api/lab/swing-shadow/session/status': return r.fulfill({json:{...common,enabled:true,status:sessionStatus,records:[]}});
       case '/api/lab/swing-shadow/status':return r.fulfill({json:{...common,enabled,status:enabled?'NO_SAMPLE':'DISABLED',records:[]}});
       case '/api/lab/swing-shadow/sample':return r.fulfill({json:{...common,enabled:true,status:'SAMPLE_FINISHED',session_date:'2026-12-29',data_through_date:'2026-12-28',started_at:'2026-12-29T04:21:00Z',finished_at:'2026-12-29T04:21:20Z',coverage:'PARTIAL_TARGET_SAMPLE',target_count:2,observed_target_count:1,excluded_count:0,records:[
           {...target,target_id:'observed-fixture',symbol:'OBSERVED_FIXTURE',state:'PRICE_OBSERVED',reason:null,sample_count:1,last:observation},
@@ -62,3 +65,18 @@ for(const width of [390,1280]){
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
   });
 }
+
+test('local shadow session explicitly starts and stops without chart subscription',async({page})=>{
+  const {requests,marketRequests}=await fixture(page,true);
+  await page.goto('/paper-trading');
+  const panel=page.getByLabel('Local shadow session');
+  await expect(panel.getByText('Not started',{exact:true})).toBeVisible();
+  expect(requests.filter(c=>c.startsWith('POST '))).toEqual([]);
+  await panel.getByRole('button',{name:'Start local shadow session'}).click();
+  await expect(panel.getByText('Running',{exact:true})).toBeVisible();
+  await expect(panel.getByText(/Missed 45/)).toBeVisible();
+  await panel.getByRole('button',{name:'Stop local shadow session'}).click();
+  await expect(panel.getByText('Stopped',{exact:true})).toBeVisible();
+  expect(requests.filter(c=>c.startsWith('POST '))).toEqual(['POST /api/lab/swing-shadow/session/start','POST /api/lab/swing-shadow/session/stop']);
+  expect(marketRequests.filter(c=>/OBSERVED_FIXTURE|MISSING_FIXTURE/.test(c))).toEqual([]);
+});

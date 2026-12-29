@@ -477,6 +477,33 @@ async def swing_shadow_sample(request: Request, response: Response, study_id: st
     return _shadow_envelope(await observer.sample(study_id), enabled=True)
 
 
+@router.get("/swing-shadow/session/status", dependencies=[Depends(require_monitor_owner)])
+def swing_shadow_session_status(request: Request, response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    response.headers["Cache-Control"]="private, no-store"
+    if not _shadow_available(request):
+        return _shadow_envelope({"status":"DISABLED","study_id":study_id,"records":[]}, enabled=False)
+    from app.lab.swing_shadow_session import session
+    return _shadow_envelope(session.status(study_id), enabled=True)
+
+
+@router.post("/swing-shadow/session/start", dependencies=[Depends(require_monitor_owner)])
+async def swing_shadow_session_start(request: Request, response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    response.headers["Cache-Control"]="private, no-store"
+    if not _shadow_available(request):
+        raise HTTPException(status_code=403, detail="Local shadow observer is disabled.")
+    from app.lab.swing_shadow_session import session
+    return _shadow_envelope(session.start(study_id, enabled=lambda: _shadow_available(request)), enabled=True)
+
+
+@router.post("/swing-shadow/session/stop", dependencies=[Depends(require_monitor_owner)])
+async def swing_shadow_session_stop(request: Request, response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    response.headers["Cache-Control"]="private, no-store"
+    if not _shadow_available(request):
+        raise HTTPException(status_code=403, detail="Local shadow observer is disabled.")
+    from app.lab.swing_shadow_session import session
+    return _shadow_envelope(await session.stop(study_id), enabled=True)
+
+
 @router.post("/jobs/nightly")
 def run_nightly_evaluation(db: Session = Depends(get_db), study_id: Optional[str] = None):
     def evaluate():
