@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">NitiArc</title>
+  <desc id="desc">An original N monogram whose two vertical strokes are connected by a curved market path.</desc>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#092820" stroke="#19594B" stroke-width="2"/>
+  <path d="M17 46V18M47 18V46" fill="none" stroke="#E3F8EE" stroke-width="6" stroke-linecap="round"/>
+  <path d="M17 18C31 18 33 46 47 46" fill="none" stroke="#2DD4BF" stroke-width="6" stroke-linecap="round"/>
+</svg>

@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
+import { BrandIdentity, BRAND_NAME } from './components/BrandIdentity';
 import { Topbar, WorkspaceTab } from './components/Topbar';
 import { ALL_NAV_ITEMS, matchesNavItem, workspaceTabId } from './components/navItems';
 import { API_BASE, apiClient, apiFetch, isLoopbackHost } from './api/client';
@@ -77,15 +78,18 @@ export const AppContent: React.FC = () => {
   // Do not mount protected page loaders or the stream behind the login form.
   // Mounting afresh after authentication also reloads every page's initial data.
   if (authRequired && !apiToken) return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950 p-5">
-      <form onSubmit={saveApiToken} className="w-full max-w-sm rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
-        <ShieldAlert className="mb-3 h-6 w-6 text-amber-400" />
-        <h1 className="text-base font-bold text-slate-100">Private workspace access</h1>
+    <div className="nitiarc-auth-shell fixed inset-0 z-[100] flex items-center justify-center bg-slate-950 overflow-y-auto p-4 sm:p-5">
+      <form onSubmit={saveApiToken} className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 p-5 sm:p-6 shadow-2xl">
+        <BrandIdentity large subtitle="Private paper research"/>
+        <div className="nitiarc-auth-divider mt-5 mb-4 border-t border-slate-800"/>
+        <span className="inline-flex items-center gap-1.5 mb-2 rounded-full border border-teal-900 bg-teal-950/50 px-2 py-1 text-[10px] font-semibold text-teal-200"><ShieldAlert className="h-3.5 w-3.5"/> Owner access</span>
+        <h1 className="text-lg font-bold text-slate-100">Private workspace access</h1>
         <p className="mt-2 text-xs leading-relaxed text-slate-400">Enter the owner API token. It is held only for this browser session and is never included in the frontend build.</p>
         {authError && <p role="alert" className="mt-2 text-xs text-amber-400">The API requires a valid token. Enter your owner token to retry.</p>}
         <label className="mt-4 block text-xs font-medium text-slate-300" htmlFor="api-token">API token</label>
-        <input id="api-token" type="password" autoComplete="current-password" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-400" required />
-        <button type="submit" className="mt-4 w-full rounded-lg bg-indigo-500 px-3 py-2 text-xs font-bold text-slate-950">Unlock workspace</button>
+        <input id="api-token" type="password" autoComplete="current-password" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} className="mt-1 min-h-[44px] w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400" required />
+        <button type="submit" className="mt-4 min-h-[44px] w-full rounded-lg bg-indigo-500 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-indigo-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-400">Unlock workspace</button>
+        <p className="nitiarc-auth-note mt-4 text-[11px] leading-relaxed text-slate-400">Rules-based research and simulated paper activity. No broker order is placed by this workspace.</p>
       </form>
     </div>
   );
@@ -404,7 +408,7 @@ const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) =
         {/* Persistent Institutional Risk Disclaimer Footer */}
         <footer className="border-t border-slate-900 bg-slate-950 px-4 py-3.5 text-center text-[11px] text-slate-500">
           <div className="max-w-[1600px] mx-auto">
-            <strong>Mandatory Legal & Risk Disclaimer:</strong> Signals are rules-based decision support, not financial advice. All orders are manually placed by the owner at their broker. Past and backtested performance does not guarantee future results.
+            <span className="font-semibold text-teal-300/80">{BRAND_NAME}</span> · <strong>Mandatory Legal & Risk Disclaimer:</strong> Signals are rules-based decision support, not financial advice. All orders are manually placed by the owner at their broker. Past and backtested performance does not guarantee future results.
           </div>
         </footer>
       </div>

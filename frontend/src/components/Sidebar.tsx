@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { matchesNavItem, NAV_GROUPS } from './navItems';
+import { BrandIdentity } from './BrandIdentity';
 import { apiClient } from '../api/client';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 import { useVisibleQuotes } from '../hooks/useVisibleQuotes';
@@ -214,19 +215,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-4">
         {/* Brand Header */}
         <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500 flex items-center justify-center font-black text-slate-950 text-base shadow-sm shrink-0">
-              S
-            </div>
-            <div>
-              <span className="font-extrabold text-sm tracking-tight text-white block leading-tight">
-                SWING INTEL
-              </span>
-              <span className="text-[10px] text-slate-400 font-medium block">
-                OpenStock Terminal
-              </span>
-            </div>
-          </div>
+          <BrandIdentity/>
           {onCloseMobile && (
             <button
               onClick={onCloseMobile}

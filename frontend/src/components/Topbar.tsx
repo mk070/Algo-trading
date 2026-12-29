@@ -3,6 +3,7 @@ import { Activity, Bell, ChevronDown, Ellipsis, Menu, LockKeyhole, RefreshCw, Se
 import { RegimeResult } from '../types';
 import { finiteQuoteNumber, quoteNumber, readDisplayQuote } from './Sidebar';
 import { useVisibleQuoteForSymbol, useVisibleQuoteTargets } from '../hooks/useVisibleQuotes';
+import { BrandMark } from './BrandIdentity';
 
 export interface WorkspaceTab {
   id: string;
@@ -90,7 +91,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   ];
 
   return <header ref={headerRef} className="sticky top-0 z-40 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1 gap-y-1 border-b border-slate-800 bg-slate-950/95 px-2 py-1.5 backdrop-blur lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-x-2 lg:px-3">
-    {onToggleMobileMenu&&<button type="button" onClick={()=>{setOpen(null);onToggleMobileMenu();}} aria-label="Toggle Navigation Drawer" aria-expanded={isMobileMenuOpen} className={iconButton+' col-start-1 row-start-1 lg:hidden'}><Menu className="h-5 w-5"/></button>}
+    {onToggleMobileMenu&&<div className="col-start-1 row-start-1 flex shrink-0 items-center gap-0.5 lg:hidden"><button type="button" onClick={()=>{setOpen(null);onToggleMobileMenu();}} aria-label="Toggle Navigation Drawer" aria-expanded={isMobileMenuOpen} className={iconButton}><Menu className="h-5 w-5"/></button><BrandMark className="h-6 w-6"/><span className="hidden min-[390px]:inline text-xs font-extrabold tracking-tight text-slate-50" data-testid="nitiarc-mobile-wordmark" aria-hidden="true">Niti<span className="text-teal-300">Arc</span></span></div>}
     <div ref={tabsRef} aria-label="Open workspaces" className="col-span-2 row-start-2 flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain scrollbar-none border-t border-slate-800/70 pt-1 lg:col-span-1 lg:col-start-1 lg:row-start-1 lg:border-t-0 lg:pt-0">
       {activeTabs.map(tab=>{const active=activeTabId===tab.id;return <div key={tab.id} className={`flex shrink-0 items-center rounded-lg border ${active?'border-slate-700 bg-slate-800 text-white':'border-transparent text-slate-400 hover:bg-slate-900'}`}>
         <button type="button" onClick={()=>onSelectTab(tab.id)} aria-pressed={active} className={'flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-2 text-xs font-semibold '+focus}>{tab.id==='watchlist'&&<Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400"/>}{tab.label}</button>

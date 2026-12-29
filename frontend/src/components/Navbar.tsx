@@ -2,6 +2,7 @@ import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { Activity, BarChart2, Bell, BookOpen, Clock, Compass, FileText, Newspaper, RefreshCw, Search, Settings, ShieldCheck } from 'lucide-react';
 import { RegimeResult } from '../types';
+import { BrandIdentity } from './BrandIdentity';
 
 interface NavbarProps {
   currentMarket: 'IN' | 'US';
@@ -51,19 +52,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 flex-wrap">
         {/* Brand & Market Switcher */}
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center font-black text-white text-base shadow-indigo-500/20 shadow-md">
-              S
-            </div>
-            <div>
-              <span className="font-extrabold text-base tracking-tight text-white block leading-none">
-                SWING INTEL
-              </span>
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
-                Decision Support
-              </span>
-            </div>
-          </div>
+          <BrandIdentity/>
 
           {/* Market selector (IN / US) */}
           <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5 text-xs font-semibold">
