@@ -1,3 +1,4 @@
+import { HintPopover } from './HintPopover';
 import { Activity } from 'lucide-react';
 
 type Count = number|null|undefined;
@@ -25,7 +26,7 @@ export function OpportunityPipeline({mode,data,stale}:{mode:'swing'|'fno';data:E
     <p className="text-xs text-slate-300">{swing?'Swing scope: recorded EOD setups and open study holdings only. The local shadow observer does not scan the entire research universe.':'F&O scope: existing configured NIFTY paper rules and archived observation windows, not an all-contract opportunity scanner.'}</p>
     {stale&&<p className="text-xs text-amber-300">STALE — refresh failed; current evidence unavailable.</p>}
     {!stale&&data.storage_available!==true&&<p className="text-xs text-amber-300">UNAVAILABLE — storage not verified.</p>}
-    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">{cards.map(item=><article key={item.label} className="rounded-md border border-slate-800 p-2 min-w-0"><p className="text-[11px] text-slate-400">{item.label}</p><p className="text-sm font-semibold text-slate-200 break-words">{item.value}</p><p className="text-[11px] text-slate-400 mt-1">{item.note}</p></article>)}</div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">{cards.map(item=><article key={item.label} className="rounded-md border border-slate-800 p-2 min-w-0"><div className="flex items-center justify-between gap-1"><p className="text-[11px] text-slate-400">{item.label}</p><HintPopover label={item.label+' explanation'}>{item.note}</HintPopover></div><p className="text-sm font-semibold text-slate-200 break-words">{item.value}</p></article>)}</div>
     <p className="text-[11px] text-slate-400">NOT EVALUATED is not a no-signal result. A missed window or missing archive is not evidence of no entry. Check {swing?'local shadow session gaps and daily activity':'slot coverage and recorded strategy activity'}; do not infer fills from price observations.</p>
   </section>;
 }

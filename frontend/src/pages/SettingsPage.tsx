@@ -14,7 +14,7 @@ import {
   XCircle,
   AlertTriangle,
 } from 'lucide-react';
-import { apiClient } from '../api/client';
+import { apiClient, type SignalDeliveryStatus } from '../api/client';
 
 export const SettingsPage: React.FC = () => {
   const [settingsData, setSettingsData] = useState<any>(null);
@@ -22,6 +22,9 @@ export const SettingsPage: React.FC = () => {
   const [neonServices, setNeonServices] = useState<any>(null);
   const [telegramStatus, setTelegramStatus] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [delivery, setDelivery] = useState<SignalDeliveryStatus | null>(null);
+  const [deliveryError, setDeliveryError] = useState('');
+  const [savingDelivery, setSavingDelivery] = useState(false);
 
   // Telegram test state
   const [testingTelegram, setTestingTelegram] = useState(false);
@@ -58,7 +61,21 @@ export const SettingsPage: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    apiClient.getSignalDelivery().then(setDelivery).catch(() => setDeliveryError('Signal settings unavailable. Controls are locked.'));
   }, []);
+
+  const togglePaperAlerts = async () => {
+    if (!delivery || savingDelivery) return;
+    setSavingDelivery(true);
+    setDeliveryError('');
+    try {
+      setDelivery(await apiClient.setPaperAlerts(!delivery.paper_alerts));
+    } catch (e: any) {
+      setDeliveryError(e.message || 'Unable to change alert preference');
+    } finally {
+      setSavingDelivery(false);
+    }
+  };
 
   const handleConnectZerodha = async () => {
     try {
@@ -105,6 +122,30 @@ export const SettingsPage: React.FC = () => {
           Configure API credentials, Telegram notifications, risk sizing thresholds, and broker authentication sessions.
         </p>
       </div>
+
+      {/* Shared strategy engine. A user preference only controls Telegram delivery. */}
+      <section aria-label="Signal delivery" className="rounded-xl border border-slate-800 bg-slate-900 p-5 space-y-4">
+        <div className="flex items-center gap-2"><Radio className="w-5 h-5 text-emerald-400" /><h2 className="font-bold text-white">Signal delivery</h2></div>
+        <p className="text-xs text-slate-400">One strategy workflow for Swing and F&amp;O. Notification mode never changes the strategy rules or the paper account.</p>
+        <div className="flex items-center justify-between gap-4 flex-wrap border border-slate-700 rounded-lg p-3">
+          <div className="flex-1 min-w-[160px]"><h3 className="text-sm font-semibold text-white">Paper Telegram alerts</h3>
+            <p className="text-xs text-slate-400 mt-1">Mute new alerts only. Monitoring, open-position risk checks and paper records continue under the configured engine.</p>
+            {delivery && <div className="text-xs text-slate-300 mt-2">Swing: {delivery.swing_effective ? 'Alerts enabled' : 'Alerts muted / unavailable'} · F&amp;O: {delivery.fno_effective ? 'Alerts enabled' : 'Alerts muted / unavailable'}</div>}
+          </div>
+          <button type="button" role="switch" aria-label="Paper Telegram alerts" aria-checked={delivery?.paper_alerts ?? false}
+            disabled={!delivery || savingDelivery} onClick={togglePaperAlerts}
+            className={`flex items-center gap-2 rounded-full px-3 py-2 min-h-[44px] font-semibold text-xs disabled:opacity-50 ${delivery?.paper_alerts ? 'bg-emerald-900 text-emerald-200' : 'bg-slate-800 text-slate-300'}`}>
+            <span className={`h-5 w-9 rounded-full flex items-center p-0.5 ${delivery?.paper_alerts ? 'bg-emerald-500 justify-end' : 'bg-slate-600 justify-start'}`}><span className="rounded-full h-4 w-4 bg-white" /></span>
+            {savingDelivery ? 'Saving…' : delivery ? delivery.paper_alerts ? 'ON' : 'OFF' : 'Unavailable'}
+          </button>
+        </div>
+        <div className="flex items-center justify-between gap-4 flex-wrap border border-slate-700 rounded-lg p-3">
+          <div className="flex-1 min-w-[160px]"><h3 className="text-sm font-semibold text-white">Real-money signals</h3>
+            <p className="text-xs text-slate-400 mt-1">Locked until the selected strategy passes independent forward-paper, data, cost and operational checks. No broker order integration enabled.</p></div>
+          <button type="button" role="switch" aria-label="Real-money signals" aria-checked={false} disabled className="min-h-[44px] rounded-full bg-slate-800 px-3 py-2 text-xs font-semibold text-amber-300 flex items-center gap-2"><Lock className="w-4 h-4" /> OFF · Locked</button>
+        </div>
+        {deliveryError && <p role="alert" className="text-xs text-rose-300">{deliveryError}</p>}
+      </section>
 
       {/* Telegram Notifications Section */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-xl flex flex-col gap-4">

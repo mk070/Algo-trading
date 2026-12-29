@@ -410,6 +410,8 @@ def get_job_readiness(study_id: Optional[str] = None, db: Session = Depends(get_
     }
     if health.get("status") != "HEALTHY" or schema.get("status") != "READY":
         return {**result, "reason": "DATABASE_NOT_READY"}
+    from app.notify.signal_delivery import paper_alerts_enabled
+    result["lab_telegram_signals_enabled"] = bool(result["lab_telegram_signals_enabled"] and paper_alerts_enabled(db))
     if not settings.lab_paper_enabled:
         return {**result, "reason": "LAB_PAPER_DISABLED"}
     if settings.forward_paper_trading_enabled:

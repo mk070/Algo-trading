@@ -188,7 +188,9 @@ for(const width of [390,1280]){
     await expect(metric(trade,'Recorded entry')).toContainText('105.00');
     await expect(metric(trade,'Recorded exit')).toContainText('150.00');
     await expect(metric(trade,'Model target')).toContainText('No fixed target');
-    await expect(trade.getByText(/Exit reason: Time exit/)).toBeVisible();
+    await trade.getByRole('button',{name:'Trade reason for WIN_FIXTURE'}).click();
+    await expect(page.getByRole('dialog',{name:'Trade reason for WIN_FIXTURE'})).toContainText('Exit reason: Time exit');
+    await page.keyboard.press('Escape');
     await panel.getByTestId('paper-account-S01').screenshot({path:testInfo.outputPath('cohort-metric-card.png')});
     await trade.screenshot({path:testInfo.outputPath('recorded-trade-card.png')});
     const old=panel.getByTestId('paper-other-strategy-records');

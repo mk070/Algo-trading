@@ -80,7 +80,7 @@ export const AppContent: React.FC = () => {
   if (authRequired && !apiToken) return (
     <div className="nitiarc-auth-shell fixed inset-0 z-[100] flex items-center justify-center bg-slate-950 overflow-y-auto p-4 sm:p-5">
       <form onSubmit={saveApiToken} className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 p-5 sm:p-6 shadow-2xl">
-        <BrandIdentity large subtitle="Private paper research"/>
+        <BrandIdentity large subtitle="Algo Trading Workspace"/>
         <div className="nitiarc-auth-divider mt-5 mb-4 border-t border-slate-800"/>
         <span className="inline-flex items-center gap-1.5 mb-2 rounded-full border border-teal-900 bg-teal-950/50 px-2 py-1 text-[10px] font-semibold text-teal-200"><ShieldAlert className="h-3.5 w-3.5"/> Owner access</span>
         <h1 className="text-lg font-bold text-slate-100">Private workspace access</h1>
@@ -386,7 +386,7 @@ const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) =
         )}
 
         {/* Lab routes are India-only; the header market selector controls market data views. */}
-        {["/strategy-lab", "/paper-trading", "/fno-signals"].includes(location.pathname) && <div className="px-3 sm:px-4 lg:px-6 pt-3 text-xs text-slate-400"><span className="rounded-md bg-indigo-950/50 border border-indigo-900 px-2 py-1 text-indigo-200">India-only paper workspace</span></div>}
+        {["/strategy-lab", "/paper-trading", "/fno-signals"].includes(location.pathname) && <div className="px-3 sm:px-4 lg:px-6 pt-3 text-xs text-slate-400"><span className="rounded-md bg-indigo-950/50 border border-indigo-900 px-2 py-1 text-indigo-200">India-only | Paper mode</span></div>}
         {/* Primary Page Content Canvas */}
         <main id="workspace-content" tabIndex={-1} className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 lg:p-6 min-w-0">
           <WorkspaceErrorBoundary key={location.pathname}><Suspense fallback={<WorkspaceLoading />}><Routes>

@@ -22,7 +22,7 @@ async function checkMark(mark:ReturnType<Page['getByTestId']>){
 }
 test('NitiArc original vector favicon and wordmark on private desktop login and authenticated shell',async({page},info)=>{
   await page.setViewportSize({width:1440,height:900});const calls=await fixture(page);
-  await page.goto('/strategy-lab');await expect(page).toHaveTitle('NitiArc | Private Paper Research');
+  await page.goto('/strategy-lab');await expect(page).toHaveTitle('NitiArc | Algo Trading Workspace');
   const form=page.locator('form');await expect(form.getByRole('heading',{name:'Private workspace access'})).toBeVisible();
   await expect(form.getByTestId('nitiarc-wordmark')).toHaveText('NitiArc');await checkMark(form.getByTestId('nitiarc-mark'));
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href','/nitiarc.svg');
@@ -31,7 +31,7 @@ test('NitiArc original vector favicon and wordmark on private desktop login and 
   await form.getByLabel('API token').fill('fixture-nitiarc-owner');await form.getByRole('button',{name:'Unlock workspace'}).click();
   await expect(page.getByRole('heading',{name:fixtureRule.name,exact:true})).toBeVisible();const sidebar=page.getByRole('complementary').filter({has:page.getByRole('navigation',{name:'Trading workflows'})});
   await expect(sidebar.getByTestId('nitiarc-wordmark')).toHaveText('NitiArc');await checkMark(sidebar.getByTestId('nitiarc-mark'));
-  await expect(sidebar.getByText('Paper research workspace',{exact:true})).toBeVisible();
+  await expect(sidebar.getByText('Algo Trading Workspace',{exact:true})).toBeVisible();
   expect(calls.every(c=>c.authorization==='Bearer fixture-nitiarc-owner'&&['GET','HEAD'].includes(c.method))).toBeTruthy();
   await expect(page.getByText('OpenStock Terminal',{exact:true})).toHaveCount(0);await expect(page.getByText('SWING INTEL',{exact:true})).toHaveCount(0);
   await page.screenshot({path:info.outputPath('nitiarc-desktop-shell.png')});

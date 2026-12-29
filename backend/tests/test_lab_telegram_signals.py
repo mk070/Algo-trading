@@ -365,3 +365,38 @@ def test_digest_layout_and_chunking_preserve_all_claims():
         assert "PAPER ONLY" in message
     assert "PAPER BUY RECORDED" in batches[0][1]
     assert "WATCH ONLY" in batches[-1][1]
+
+
+
+def test_owner_mute_keeps_claim_and_does_not_replay_after_unmute(bot, mem_db):
+    from app.notify.signal_delivery import set_paper_alerts
+    _seed(mem_db)
+    set_paper_alerts(mem_db, False)
+    result = _deliver(mem_db)
+    assert result["status"] == "SUPPRESSED" and result["reason"] == "PAPER_ALERTS_MUTED"
+    row = mem_db.query(Alert).one()
+    assert json.loads(row.payload_json)["delivery_status"] == "SUPPRESSED_BY_OWNER"
+    assert not row.delivered_telegram
+    set_paper_alerts(mem_db, True)
+    assert _deliver(mem_db)["status"] == "DEDUPLICATED"
+    bot.send_message.assert_not_called()
+
+
+def test_signal_delivery_preferences_are_owner_only_and_live_locked(mem_db, monkeypatch):
+    from app.notify.signal_delivery import KEY, paper_alerts_enabled
+    from app.models import SettingKV
+    monkeypatch.setattr(settings, "app_token", "test-owner-private-signal-delivery-token")
+    client = TestClient(app)
+    endpoint = "/api/settings/signal-delivery"
+    headers = {"Authorization": "Bearer test-owner-private-signal-delivery-token"}
+    assert client.get(endpoint).status_code == 401
+    assert client.get(endpoint, headers=headers).json()["paper_alerts"] is True
+    assert mem_db.query(SettingKV).filter_by(key=KEY).count() == 0
+    assert client.put(endpoint, headers=headers, json={"live_signals": True, "paper_alerts": True}).status_code == 422
+    assert client.put(endpoint, headers=headers, json={"paper_alerts": "false"}).status_code == 422
+    res = client.put(endpoint, headers=headers, json={"paper_alerts": False})
+    assert res.status_code == 200 and res.json()["paper_alerts"] is False
+    assert res.json()["live_locked"] is True and res.json()["live_signals"] is False
+    assert paper_alerts_enabled(mem_db) is False
+    assert client.put(endpoint, headers=headers, json={"paper_alerts": True}).json()["paper_alerts"] is True
+    assert paper_alerts_enabled(mem_db) is True

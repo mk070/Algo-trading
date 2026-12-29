@@ -1,3 +1,4 @@
+import { HintPopover } from './HintPopover';
 import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Copy, Check, ExternalLink, GitCommit, LockKeyhole, ShieldAlert, Sparkles, TrendingUp, BookOpen, X, AlertTriangle, Info } from 'lucide-react';
@@ -18,7 +19,6 @@ export const SignalCard: React.FC<SignalCardProps> = ({
   onOpenChart,
   onTakeTrade,
 }) => {
-  const [expandedWhy, setExpandedWhy] = useState(false);
   const [expandedChecklist, setExpandedChecklist] = useState(false);
   const [expandedTrail, setExpandedTrail] = useState(false);
   const [auditData, setAuditData] = useState<DecisionAudit | null>(null);
@@ -257,9 +257,7 @@ export const SignalCard: React.FC<SignalCardProps> = ({
             </div>
           </div>
           {signal.factors.summary_rationale && (
-            <p className="text-[11px] text-slate-400 italic pt-0.5 leading-snug">
-              "{signal.factors.summary_rationale}"
-            </p>
+            <div className="flex items-center justify-end"><HintPopover label={'Factor explanation for '+signal.symbol}>{signal.factors.summary_rationale}</HintPopover></div>
           )}
         </div>
       )}
@@ -291,25 +289,9 @@ export const SignalCard: React.FC<SignalCardProps> = ({
         </div>
       )}
 
-      {/* Expandable Why section */}
-      <div>
-        <button
-          onClick={() => setExpandedWhy(!expandedWhy)}
-          className="flex items-center justify-between w-full text-xs text-slate-300 font-medium py-1 hover:text-indigo-400"
-        >
-          <span className="flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-            Signal Reasoning ({cleanReasons.length} factors)
-          </span>
-          {expandedWhy ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-        </button>
-        {expandedWhy && (
-          <ul className="mt-2 text-xs text-slate-300 space-y-1 pl-4 list-disc bg-slate-950/40 p-2.5 rounded border border-slate-800/60">
-            {cleanReasons.map((r, i) => (
-              <li key={i}>{r}</li>
-            ))}
-          </ul>
-        )}
+      <div className="flex items-center justify-between text-xs text-slate-300">
+        <span>Signal reasoning ({cleanReasons.length} factors)</span>
+        <HintPopover label={'Signal reasoning for '+signal.symbol}>{cleanReasons.length ? <ul className="list-disc pl-4 space-y-1">{cleanReasons.map((r,i)=><li key={i}>{r}</li>)}</ul> : 'No recorded reasoning.'}</HintPopover>
       </div>
 
       {/* Expandable Checklist */}

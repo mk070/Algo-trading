@@ -24,6 +24,7 @@ from app.lab.paper_watchlist import lifecycle, setup_reason_text
 from app.lab.paper_target_display import paper_target_display, time_exit_text
 from app.models import Alert
 from app.notify.telegram import telegram_notifier
+from app.notify.signal_delivery import paper_alerts_enabled
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -314,15 +315,20 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
         for sid, name in db.query(LabStrategy.id, LabStrategy.name)
         .filter(LabStrategy.id.in_(sorted(required))).all()
     }
+    allowed_at_claim = paper_alerts_enabled(db)
     db.commit()
 
     # Bundling changes only the outgoing presentation, not durable claims.
     delivered_count = 0
+    muted_count = 0
     for batch, message in _digest_batches(claimed, study_name, session, next_session, strategy_names,
                                           dashboard=settings.is_production):
         sent = False
+        muted = not allowed_at_claim or not paper_alerts_enabled(db)
+        if muted:
+            muted_count += len(batch)
         try:
-            if _enabled():
+            if _enabled() and not muted:
                 # No retry on unknown/failed delivery. An HTTP timeout can mean
                 # Telegram delivered the message, so retrying could duplicate it.
                 sent = bool(telegram_notifier.send_message(message))
@@ -334,13 +340,15 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
             by_id = {item[0]: item[2] for item in batch}
             for row in db.query(Alert).filter(Alert.id.in_(list(by_id))).all():
                 row.delivered_telegram = sent
-                row.payload_json = json.dumps({**by_id[row.id], "delivery_status": "DELIVERED" if sent else "UNCONFIRMED"})
+                row.payload_json = json.dumps({**by_id[row.id], "delivery_status": "DELIVERED" if sent else "SUPPRESSED_BY_OWNER" if muted else "UNCONFIRMED"})
             db.commit()
         except Exception as exc:
             # The claim was already committed, so even an audit-write failure
             # cannot trigger a duplicate message on the next run.
             db.rollback()
             logger.warning("Lab Telegram delivery audit update failed (%s)", type(exc).__name__)
+    if muted_count == len(claimed):
+        return _report("SUPPRESSED", "PAPER_ALERTS_MUTED", claimed=len(claimed), duplicates=duplicate_count)
     status = "DELIVERED" if delivered_count == len(claimed) else ("PARTIAL" if delivered_count else "UNCONFIRMED")
     return _report(status, claimed=len(claimed), delivered=delivered_count, duplicates=duplicate_count)
 

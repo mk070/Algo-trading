@@ -1,3 +1,14 @@
+export interface SignalDeliveryStatus {
+  paper_alerts: boolean;
+  swing_effective: boolean;
+  fno_effective: boolean;
+  swing_monitoring_enabled: boolean;
+  fno_monitoring_enabled: boolean;
+  live_signals: false;
+  live_locked: true;
+  live_reason: string;
+}
+
 import { BacktestMetrics, JournalEntry, OpportunityDossier, Position, Signal, TradePlan } from '../types';
 import type { FnoStatus } from '../types/fno';
 
@@ -371,6 +382,17 @@ export const apiClient = {
     } catch {
       return [];
     }
+  },
+
+  async getSignalDelivery() {
+    return fetchJson<SignalDeliveryStatus>(`${API_BASE}/settings/signal-delivery`);
+  },
+
+  async setPaperAlerts(enabled: boolean) {
+    return fetchJson<SignalDeliveryStatus>(`${API_BASE}/settings/signal-delivery`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paper_alerts: enabled }),
+    });
   },
 
   async getSettings() {

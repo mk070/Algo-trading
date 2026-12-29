@@ -17,7 +17,7 @@ export function SwingStrategyCatalog(){
   return <section className="space-y-3 min-w-0" aria-label="Swing strategy catalog">
     <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3 sm:p-4 flex flex-wrap justify-between items-center gap-3">
       <div className="min-w-0"><h2 className="text-lg font-semibold text-white flex items-center gap-2"><FlaskConical size={19} className="text-teal-300"/>Swing strategy catalog</h2><p className="mt-1 text-xs text-slate-400">Registered rules and research parameters. Compare the same 3-year dataset in Backtests.</p></div>
-      <Link to="/backtests" className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-3 py-2 min-h-[44px] text-sm font-semibold text-white"><BarChart3 size={17}/>Open Swing backtests</Link>
+      <Link to="/backtests" className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 min-h-[44px] text-sm font-semibold text-white"><BarChart3 size={17}/>Open Swing backtests</Link>
     </div>
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
       <div className="p-3 rounded-lg border border-slate-800 bg-slate-900/60"><span className="text-xs text-slate-400"><LayoutList size={14} className="inline mr-1"/>Registered rules</span><p className="mt-1 text-xl font-mono text-white">{loading||error?'—':strategies.length}</p></div>

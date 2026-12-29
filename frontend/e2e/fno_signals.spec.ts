@@ -72,7 +72,9 @@ test('full lot premium and actual paper fills are clearly separated from estimat
   await expect(page.getByTestId('fno-event-history').getByText('Simulated fill', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Evaluate paper signals' })).toBeEnabled();
   await page.getByRole('button', { name: 'Evaluate paper signals' }).click();
-  await expect(page.getByText('No affordable complete lot', { exact: true })).toBeVisible();
+  await candidate.getByRole('button',{name:'Why this candidate: FIXTURE_BREAKOUT'}).click();
+  await expect(page.getByRole('dialog',{name:'Why this candidate: FIXTURE_BREAKOUT'})).toContainText('No affordable complete lot');
+  await page.keyboard.press('Escape');
   await expect(candidate.getByText('₹1,500.00', { exact: true })).toHaveCount(0);
   expect(posts).toBe(1);
 });

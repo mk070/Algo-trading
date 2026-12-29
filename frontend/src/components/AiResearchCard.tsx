@@ -15,6 +15,7 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import { apiClient } from '../api/client';
+import { HintPopover } from './HintPopover';
 
 type ResearchStatus = 'WATCH' | 'MONITOR' | 'REJECT' | 'INSUFFICIENT_DATA';
 
@@ -54,6 +55,7 @@ type LoadState =
   | { kind: 'disabled'; reason: string }
   | { kind: 'quota_exhausted'; used_today: number; daily_limit: number }
   | { kind: 'not_analyzed' }
+  | { kind: 'partial'; stages: string[]; message: string }
   | { kind: 'error'; message: string }
   | {
       kind: 'ok';
@@ -124,12 +126,14 @@ export function AiResearchCard({
   const [state, setState] = useState<LoadState>({ kind: 'idle' });
   const [analyzing, setAnalyzing] = useState(false);
   const [canAnalyze, setCanAnalyze] = useState(false);
+  const [quota, setQuota] = useState<AiStatusPayload['quota']>();
 
   const load = useCallback(async () => {
     setState({ kind: 'loading' });
     try {
       const statusData = aiStatus ?? (await getSharedAiStatus().catch(() => ({ ai_agents_enabled: false, gemini_enabled: false } as AiStatusPayload)));
 
+      setQuota(statusData.quota);
       const enabled = statusData.ai_agents_enabled && statusData.gemini_enabled && statusData.provider_status?.gemini_configured !== false;
       const available = enabled && !statusData.quota?.quota_exhausted;
       setCanAnalyze(available);
@@ -172,6 +176,10 @@ export function AiResearchCard({
         return;
       }
 
+      if (data.status !== 'OK') {
+        setState({kind:'partial', stages:Object.keys(fullResp?.agents || {}),message:'No verified final research assessment is available. Recorded strategy rules are unchanged.'});
+        return;
+      }
       setState({
         kind: 'ok',
         data: {
@@ -202,7 +210,12 @@ export function AiResearchCard({
           ? await apiClient.analyzeAiNews(newsEventId)
           : await apiClient.analyzeAiResearch(symbol, market, newsEventId);
 
-      if (data.status === 'DISABLED') {
+      if (data.status === 'PARTIAL_RESEARCH' && !data.assessment_id) {
+        resetAiStatusCache();
+        const status = await getSharedAiStatus().catch(()=>null);
+        if (status) {setQuota(status.quota);setCanAnalyze(status.ai_agents_enabled && status.gemini_enabled && !status.quota?.quota_exhausted && status.provider_status?.gemini_configured!==false);}
+        setState({kind:'partial', stages:Array.isArray(data.agents_run)?data.agents_run:[], message:'Some research stages ran, but there is no verified final assessment. No trading conclusion.'});
+      } else if (data.status === 'DISABLED') {
         resetAiStatusCache();
         await load();
       } else if (data.status === 'QUOTA_EXHAUSTED') {
@@ -225,12 +238,12 @@ export function AiResearchCard({
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2 border-b border-slate-800/60">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded-full bg-violet-950/80 border border-violet-700/60 px-2 py-0.5 text-[11px] font-semibold text-violet-300">
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-950/60 border border-emerald-700/60 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
             AI Research
           </span>
           <span className="text-[11px] text-slate-400 font-mono">{symbol}</span>
         </div>
-        <span className="text-[10px] text-slate-500">Not a Trading Directive</span>
+        <span className="text-[10px] text-slate-400">Research only{quota? ` | ${quota.used_today}/${quota.daily_limit} quota used`: ''}</span>
       </div>
 
       {/* Body */}
@@ -260,16 +273,22 @@ export function AiResearchCard({
               Retry
             </button>
           </div>
+        ) : state.kind === 'partial' ? (
+          <div className="rounded-lg bg-slate-950/60 border border-slate-800 p-3 flex items-center justify-between gap-2 flex-wrap text-xs">
+            <div><p className="font-semibold text-amber-300">Partial research · no verified assessment</p><p className="text-slate-400">{state.stages.length} recorded stage(s)</p></div>
+            <HintPopover label={'AI research evidence for '+symbol}>{state.message}{state.stages.length>0&&<ul className="mt-2 list-disc pl-4">{state.stages.map(stage=><li key={stage}>{stage.replace(/_/g,' ')}</li>)}</ul>}</HintPopover>
+            <button onClick={triggerAnalysis} disabled={analyzing||!canAnalyze} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-white disabled:opacity-50">{analyzing?'Analyzing…':'Retry research'}</button>
+          </div>
         ) : state.kind === 'not_analyzed' ? (
           <div className="rounded-lg bg-slate-950/60 border border-slate-800 px-3 py-2.5 text-xs text-slate-400 flex items-center justify-between gap-3 flex-wrap">
             <div>
               <p className="font-medium text-slate-300">Not yet analyzed</p>
-              <p className="text-[11px] text-slate-500">No cached AI research for {symbol}.</p>
+              <p className="text-[11px] text-slate-500">On-demand only; no saved assessment for {symbol}. Research will not place a trade.</p>
             </div>
             <button
               onClick={triggerAnalysis}
               disabled={analyzing || !canAnalyze}
-              className="rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+              className="rounded-lg bg-emerald-700 hover:bg-emerald-600 px-3 min-h-[44px] py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
             >
               {analyzing ? 'Analyzing…' : 'Run AI Research'}
             </button>
@@ -298,9 +317,9 @@ export function AiResearchCard({
             {state.data.generated_at && <p className="text-[10px] text-slate-400">Historical research snapshot. Not a live signal.</p>}
             {/* Summary */}
             {variant === "news" && <p className="text-[11px] text-amber-300">Headline-level classification only; verify the linked original filing or article.</p>}
-            {state.data.summary && (
-              <p className="text-xs text-slate-300 leading-relaxed">{state.data.summary}</p>
-            )}
+            {state.data.summary ? (
+              <div className="flex items-center gap-1"><p className={`text-xs text-slate-300 leading-relaxed ${variant==='summary'?'line-clamp-2':''}`}>{state.data.summary}</p>{variant==='summary'&&<HintPopover label={'Research summary for '+symbol}>{state.data.summary}</HintPopover>}</div>
+            ) : <p className="text-xs text-slate-400">No verified summary available.</p>}
 
             {/* Latest stage outputs can be from different cached runs. */}
             {variant === 'full' && state.fullAgents && <p className="text-[10px] text-slate-500">Latest cached stages may have different timestamps.</p>}
@@ -415,7 +434,7 @@ export function AiResearchCard({
               <button
                 onClick={triggerAnalysis}
                 disabled={analyzing || !canAnalyze}
-                className="text-[11px] text-violet-300 hover:text-violet-200 underline disabled:opacity-50"
+                className="text-[11px] text-emerald-300 hover:text-violet-200 underline disabled:opacity-50"
               >
                 {analyzing ? 'Refreshing…' : 'Refresh'}
               </button>

@@ -9,7 +9,7 @@ export const BrandMark: React.FC<{className?:string;decorative?:boolean}> = ({cl
 );
 
 /** The accessible wordmark uses our existing local typeface; the original image mark is a static SVG. */
-export const BrandIdentity: React.FC<{large?:boolean;subtitle?:string;className?:string}> = ({large=false,subtitle='Paper research workspace',className=''}) => (
+export const BrandIdentity: React.FC<{large?:boolean;subtitle?:string;className?:string}> = ({large=false,subtitle='Algo Trading Workspace',className=''}) => (
   <div className={'flex min-w-0 items-center '+(large?'gap-3 ':'gap-2.5 ')+className} data-testid="nitiarc-identity">
     <BrandMark decorative className={large?'h-14 w-14':'h-9 w-9'}/>
     <div className="min-w-0 leading-tight">

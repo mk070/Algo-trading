@@ -110,6 +110,8 @@ def _snapshot_age(value: Any, now: dt.datetime) -> Optional[int]:
 def _augment(result: Dict[str, Any], now: dt.datetime, *, observed_only: bool = False) -> Dict[str, Any]:
     metadata = _metadata(now)
     out = {**result, **metadata}
+    if result.get("paper_alerts_preference") is False:
+        out["telegram_enabled"] = False
     out["provider_market_open"] = result.get("provider_market_open")
     out["snapshot_age_seconds"] = _snapshot_age(result.get("as_of"), now)
     out["snapshot_is_historical"] = observed_only
@@ -146,6 +148,8 @@ def readiness(response: Response, db: Session = Depends(get_db)) -> Dict[str, An
         return {**out, "schema_status": "UNAVAILABLE", "reason": "DATABASE_NOT_READY"}
     if not ready:
         return {**out, "schema_status": "NOT_READY", "reason": "DATABASE_SCHEMA_NOT_READY"}
+    from app.notify.signal_delivery import paper_alerts_enabled
+    out["telegram_enabled"] = bool(out["telegram_enabled"] and paper_alerts_enabled(db))
     return {**out, "status": "READY", "schema_status": "READY", "reason": None}
 
 
@@ -157,6 +161,8 @@ def paper_status(response: Response, db: Session = Depends(get_db)) -> Dict[str,
     try:
         from app.fno.service import get_paper_status
         result = get_paper_status(db, now=now)
+        from app.notify.signal_delivery import paper_alerts_enabled
+        result["paper_alerts_preference"] = paper_alerts_enabled(db)
     except Exception as exc:
         db.rollback()
         logger.warning("F&O paper status unavailable (%s)", type(exc).__name__)

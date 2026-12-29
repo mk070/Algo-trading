@@ -27,7 +27,7 @@ type Draft = { id?: string; name: string; template: string; parameters: Record<s
 const number = (n: number) => n.toLocaleString('en-IN');
 const paperCapital = '₹20,000';
 const field = 'rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white w-full focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50';
-const primary = 'rounded-lg bg-indigo-600 px-3 py-2 font-semibold text-sm text-white hover:bg-indigo-500 disabled:opacity-50';
+const primary = 'rounded-lg bg-emerald-700 px-3 py-2 font-semibold text-sm text-white hover:bg-emerald-600 disabled:opacity-50';
 const secondary = 'rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-40';
 const endpoint = API_BASE + '/fno/lab/strategies';
 const toDraft = (template: Template): Draft => ({ name: '', template: template.id, parameters: Object.fromEntries(template.parameters.map(p => [p.key, p.default])) });

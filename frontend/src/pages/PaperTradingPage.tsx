@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { API_BASE, fetchJson } from '../api/client';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
+import { HintPopover } from '../components/HintPopover';
 import { PaperActivityMonitor } from '../components/PaperActivityMonitor';
 import { SwingPaperWatchlist } from '../components/SwingPaperWatchlist';
 import { SwingShadowObserver } from '../components/SwingShadowObserver';
@@ -244,8 +245,7 @@ function TradeRecordCard({t,onOpen,configured}:{t:PaperTrade;onOpen:()=>void;con
       <TradeFact label={closed?'Exit date':'Execution date'} value={dateText(t.exec_date)}/><TradeFact label={closed?'Recorded exit':'Recorded fill'} value={currency(t.fill_price)}/><TradeFact label="Stop-loss" value={currency(t.stop_price)}/>
       <TradeFact label="Model target" value={targetText(t.target_price)}/><TradeFact label="Planned exit" value={dateText(t.planned_exit_date)}/><TradeFact label="Signal date" value={dateText(t.signal_date)}/>
     </div>
-    {closed&&<p className="text-xs text-slate-300 break-words"><span className="text-slate-400">Exit reason: </span>{readableReason(t.exit_reason)}</p>}
-    {t.reason_text&&<details className="text-xs text-slate-400" onClick={e=>e.stopPropagation()}><summary className="cursor-pointer min-h-[32px] flex items-center">Recorded trade reason</summary><p className="break-words">{t.reason_text}</p></details>}
+    {(closed||t.reason_text)&&<div className="flex items-center gap-1 text-xs text-slate-400"><HintPopover label={'Trade reason for '+t.symbol}>{closed&&<p>Exit reason: {readableReason(t.exit_reason)}</p>}{t.reason_text&&<p className="mt-1">{t.reason_text}</p>}</HintPopover></div>}
     {closed&&(finite(t.gross_pnl)||finite(t.r_multiple))&&<p className="text-[11px] text-slate-400">Gross P&amp;L {currency(t.gross_pnl)} · R {finite(t.r_multiple)?t.r_multiple.toFixed(2):'Not recorded'}</p>}
     <p className="text-[11px] text-slate-500">Simulated daily execution; exact time not recorded. {canChart?'Select the symbol to audit the saved chart.':'Chart identity unavailable.'}</p>
   </article>;

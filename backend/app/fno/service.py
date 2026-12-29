@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from app.models import Alert, SettingKV
 from app.settings import settings
 from app.notify.telegram import telegram_notifier
+from app.notify.signal_delivery import paper_alerts_enabled
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
 from app.fno.strategy_rules import (BASE_STRATEGIES, MAX_STRATEGIES, VARIANT_ID, default_parameters,
                                     template_catalog, validate_name, validate_parameters)
@@ -369,7 +370,7 @@ def _record_event(db: Session, event: dict) -> Optional[dict]:
     if db.query(SettingKV.key).filter(SettingKV.key == key).first() is not None:
         return None
     event = dict(event)
-    event["telegram_status"] = "PENDING" if event["event_type"] in NOTIFY_KINDS and _telegram_enabled() else "DISABLED_OR_NOT_APPLICABLE"
+    event["telegram_status"] = "PENDING" if event["event_type"] in NOTIFY_KINDS and _telegram_enabled() and paper_alerts_enabled(db) else "DISABLED_OR_NOT_APPLICABLE"
     if event["telegram_status"] == "PENDING":
         alert = Alert(ts=aware_time(event["observed_at"]), type="FNO_PAPER_" + event["event_type"], symbol="NIFTY", market="IN",
                       title=f"F&O paper {event['event_type']} {event['event_id'][:12]}", body=_event_body(event),
@@ -551,7 +552,7 @@ def _deliver_committed_events(db: Session, now: dt.datetime):
             db.commit()
             continue
         age = (now - aware_time(event["observed_at"])).total_seconds()
-        eligible = _telegram_enabled() and telegram_notifier.is_configured() and 0 <= age <= 300
+        eligible = _telegram_enabled() and paper_alerts_enabled(db) and telegram_notifier.is_configured() and 0 <= age <= 300
         event["telegram_status"] = "ATTEMPTED" if eligible else "EXPIRED_OR_DISABLED"
         row.value_json = _json(event)
         row.updated_at = now

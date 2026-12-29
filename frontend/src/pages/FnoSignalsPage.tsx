@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
+import { HintPopover } from '../components/HintPopover';
 import { PaperActivityMonitor } from '../components/PaperActivityMonitor';
 import type { FnoAccount, FnoCandidate, FnoContract, FnoEvent, FnoPosition, FnoStatus } from '../types/fno';
 
@@ -73,7 +74,7 @@ function AccountCard({ account, defaultCapital, events, onPositionChart, onEvent
   return <article className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4" data-testid={`fno-account-${account.strategy_id}`}>
     <div className="flex flex-wrap gap-2 items-center justify-between">
       <div><span className="text-xs font-mono text-indigo-400">{account.strategy_id}</span><h3 className="text-sm text-white font-semibold">{account.strategy_name || account.strategy_id}</h3></div>
-      <StatusBadge status={account.last_status || 'NOT_STARTED'} />
+      <div className="flex items-center gap-1"><StatusBadge status={account.last_status || 'NOT_STARTED'} /><HintPopover label={'Why this status: '+(account.strategy_name || account.strategy_id)}>{account.last_reason || 'No further recorded reason.'}</HintPopover></div>
     </div>
     <div className="grid grid-cols-2 gap-2">
       <Metric name="Starting virtual capital" value={money(account.initial_capital ?? defaultCapital)} hint="Independent paper account" />
@@ -81,7 +82,6 @@ function AccountCard({ account, defaultCapital, events, onPositionChart, onEvent
       <Metric name="Paper equity" value={money(account.equity)} hint={finite(account.equity) ? 'Last recorded paper mark' : 'Not verified / uninitialized'} />
       <Metric name="Realized paper P&L" value={money(account.realized_pnl)} hint="From simulated exits only" />
     </div>
-    {account.last_reason && <p className="text-xs text-slate-400 leading-relaxed">{account.last_reason}</p>}
     {account.pending_signal && <div className="rounded-lg border border-indigo-800/50 bg-indigo-950/20 p-3 text-xs text-indigo-200">
       Pending research setup: {title(account.pending_signal.contract)}. Awaiting a genuine observed executable quote; not a paper fill yet.
       {pendingEvent && <div className="mt-2"><FnoChartAction label={`View pending option signal chart for ${account.strategy_name || account.strategy_id}`} onClick={() => onEventChart(pendingEvent)} /></div>}
@@ -121,9 +121,8 @@ function CandidateCard({ candidate, budget, events, onEventChart }: {
   return <article className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3" data-testid={`fno-candidate-${candidate.strategy_id}`}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div><span className="text-[11px] text-indigo-400 font-mono">{candidate.strategy_id}</span><h3 className="font-semibold text-sm text-white">{candidate.strategy_name || candidate.strategy_id}</h3></div>
-      <StatusBadge status={status} />
+      <div className="flex items-center gap-1"><StatusBadge status={status} /><HintPopover label={'Why this candidate: '+(candidate.strategy_name || candidate.strategy_id)}>{candidate.reason || 'No further details supplied by the evaluation.'}</HintPopover></div>
     </div>
-    <p className="text-xs text-slate-300 leading-relaxed">{candidate.reason || 'No further details supplied by the evaluation.'}</p>
     {candidate.direction && <div className="text-[11px] text-slate-400">Research direction: {label(candidate.direction)}</div>}
     {c ? <>
       <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3">

@@ -6,6 +6,7 @@ import {
   CircleDot, FlaskConical, LayoutList, Loader2, Play, RefreshCw, Send, Trophy, XCircle,
 } from 'lucide-react';
 import { fetchJson, API_BASE } from '../api/client';
+import { HintPopover } from '../components/HintPopover';
 import { TradeCardList } from '../components/TradeCardList';
 import { ChartModal, type TradeChartContext } from '../components/ChartModal';
 import { FnoStrategyLab } from './FnoStrategyLab';
@@ -372,7 +373,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
               <button
                 key={hd}
                 onClick={() => setSelectedHolding(prev => prev.includes(hd) ? prev.filter(x => x !== hd) : [...prev, hd])}
-                className={`px-3 py-1.5 rounded text-sm font-medium transition-colors ${selectedHolding.includes(hd) ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                className={`px-3 py-1.5 rounded text-sm font-medium transition-colors ${selectedHolding.includes(hd) ? 'bg-emerald-700 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
               >{hd}d</button>
             ))}
           </div>
@@ -410,7 +411,7 @@ export const BacktestTab: React.FC<{ defaultDataWindow?: DataWindow }> = ({ defa
           <button onClick={syncRegistry} disabled={syncing} className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-sm">
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} /> Sync Registry
           </button>
-          <button onClick={runAll} disabled={loading || runningAll || !!runningId || hasActiveRuns || !validSettings || selectedHolding.length === 0 || !strategies.some(s => s.enabled)} className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">
+          <button onClick={runAll} disabled={loading || runningAll || !!runningId || hasActiveRuns || !validSettings || selectedHolding.length === 0 || !strategies.some(s => s.enabled)} className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-medium">
             {runningAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
             {hasActiveRuns ? 'Backtests running' : 'Run All'}
           </button>
@@ -508,13 +509,17 @@ const RankTab: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [studyName, setStudyName] = useState('');
-  const [duration, setDuration] = useState(90); // days
+  const [duration, setDuration] = useState(7); // calendar days for new forward research study
   const capital = DEFAULT_CAPITAL;
   const [riskPct, setRiskPct] = useState(DEFAULT_RISK);
   const [maxPos, setMaxPos] = useState(DEFAULT_MAX_POS);
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [sortField, setSortField] = useState<string>('rank');
+  const [strategyFilter,setStrategyFilter]=useState('all');
+  const [holdFilter,setHoldFilter]=useState('all');
+  const [sampleFilter,setSampleFilter]=useState('all');
+  const [strategyNames,setStrategyNames]=useState<Record<string,string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -522,6 +527,8 @@ const RankTab: React.FC = () => {
     try {
       const data = await fetchJson<{ ranked: RankedResult[]; disclaimer: string; legacy_results_count?: number }>(`${API_BASE}/lab/rank`);
       setRanked(data.ranked || []);
+      const catalog=await fetchJson<LabStrategy[]>(`${API_BASE}/lab/strategies`).catch(()=>[]);
+      setStrategyNames(Object.fromEntries((Array.isArray(catalog)?catalog:[]).map(r=>[r.id,r.name])));
       setDisclaimer("Backtests may contain survivorship bias. Rankings screen ideas; forward paper results provide prospective evidence.");
       // Saved rankings never pre-select a paper study. The owner chooses manually.
       setSelected(new Set());
@@ -552,6 +559,7 @@ const RankTab: React.FC = () => {
   const sendToPaper = async () => {
     if (!studyName.trim()) { setError('Enter a study name'); return; }
     if (selected.size === 0) { setError('Select at least 1 strategy'); return; }
+    if (!Number.isInteger(duration)||duration<1||duration>365) { setError('Choose 1–365 calendar days'); return; }
     setSending(true);
     setError(null);
     try {
@@ -560,7 +568,7 @@ const RankTab: React.FC = () => {
         return { strategy_id: sid, holding_days: parseInt(hd) };
       });
       const endDate = new Date();
-      endDate.setDate(endDate.getDate() + duration);
+      endDate.setDate(endDate.getDate() + duration - 1);
       await fetchJson(`${API_BASE}/lab/study`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -581,35 +589,44 @@ const RankTab: React.FC = () => {
     }
   };
 
-  const sortedRanked = [...ranked].sort((a, b) => {
-    if (sortField === 'rank') return (a.rank || 999) - (b.rank || 999);
-    if (sortField === 'expectancy') return (b.median_net_expectancy || 0) - (a.median_net_expectancy || 0);
-    if (sortField === 'trades') return (b.total_trades || 0) - (a.total_trades || 0);
-    if (sortField === 'cagr') return (b.cagr_pct || 0) - (a.cagr_pct || 0);
-    return 0;
+  const ids=[...new Set(ranked.map(r=>r.strategy_id))].sort();
+  const horizons=[...new Set(ranked.map(r=>r.holding_days))].sort((a,b)=>a-b);
+  const eligibleIds=new Set(ranked.filter(r=>r.sample_ok).map(r=>r.strategy_id));
+  const rankIds=new Set(ranked.filter(r=>r.rank!=null).map(r=>r.strategy_id));
+  const visible=ranked.filter(r=>(strategyFilter==='all'||r.strategy_id===strategyFilter)
+    &&(holdFilter==='all'||String(r.holding_days)===holdFilter)
+    &&(sampleFilter==='all'||(sampleFilter==='ranked'&&r.rank!=null)||(sampleFilter==='sample'&&r.sample_ok)||(sampleFilter==='insufficient'&&!r.sample_ok)));
+  const sortedRanked=[...visible].sort((a,b)=>{
+    if(sortField==='rank')return (a.rank??Infinity)-(b.rank??Infinity)||a.strategy_id.localeCompare(b.strategy_id)||a.holding_days-b.holding_days;
+    if(sortField==='drawdown')return (a.max_drawdown_pct==null?Infinity:Math.abs(a.max_drawdown_pct))-(b.max_drawdown_pct==null?Infinity:Math.abs(b.max_drawdown_pct))||a.strategy_id.localeCompare(b.strategy_id);
+    if(sortField==='hold')return a.holding_days-b.holding_days||a.strategy_id.localeCompare(b.strategy_id);
+    const metric=sortField==='expectancy'?'median_net_expectancy':sortField==='trades'?'total_trades':sortField==='win'?'win_rate':sortField==='pf'?'profit_factor':'cagr_pct';
+    return (b[metric]??-Infinity)-(a[metric]??-Infinity)||a.strategy_id.localeCompare(b.strategy_id)||a.holding_days-b.holding_days;
   });
 
   if (loading) return <div className="text-center py-10 text-slate-400"><Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" /> Loading rankings…</div>;
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap justify-between items-center gap-2 rounded-lg border border-slate-800 p-3"><div><h2 className="font-semibold text-white">Saved research rankings</h2><p className="text-xs text-slate-400">These are existing separate runs, not the new 3-year comparison.</p></div><Link to="/backtests" className="rounded-lg bg-teal-600 px-3 py-2 text-xs font-semibold text-white">Compare same dataset</Link></div>
+      <div className="flex flex-wrap justify-between items-center gap-2 rounded-lg border border-slate-800 p-3"><div><h2 className="font-semibold text-white">Saved research rankings</h2><p className="text-xs text-slate-400">These are existing separate runs, not the new 3-year comparison.</p></div><Link to="/backtests" className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white">Compare same dataset</Link></div>
       <DisclaimerBanner />
       {error && <div className="px-4 py-3 rounded-lg bg-red-950/40 border border-red-800/40 text-red-300 text-sm">{error}</div>}
       {sent && <div className="px-4 py-3 rounded-lg bg-emerald-950/40 border border-emerald-800/40 text-emerald-300 text-sm flex items-center gap-2"><CheckCircle2 className="w-4 h-4" /> Paper study created successfully. View it in the Paper tab.</div>}
 
       <div className="text-sm text-slate-400">Ranking compares {formatVirtualCapital(DEFAULT_CAPITAL)} per strategy only. {disclaimer}</div>
 
-      {/* Sort control */}
-      <div className="flex items-center flex-wrap gap-2 text-sm">
-        <span className="text-slate-400">Sort by:</span>
-        {['rank', 'expectancy', 'trades', 'cagr'].map(f => (
-          <button key={f} onClick={() => setSortField(f)}
-            className={`px-2.5 py-1 rounded capitalize transition-colors ${sortField === f ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>
-            {f === 'expectancy' ? 'Exp R' : f.charAt(0).toUpperCase() + f.slice(1)}
-          </button>
-        ))}
-        <span className="ml-auto text-xs text-slate-500">{selected.size}/5 selected</span>
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs" aria-label="Ranking counts">
+          {[['Unique strategies',ids.length],['Tested combinations',ranked.length],['Sample-qualified strategies',eligibleIds.size],['Ranked strategies',rankIds.size]].map(([label,count])=>
+            <div key={label} className="rounded-lg border border-slate-700 p-2"><p className="text-slate-400">{label}</p><p className="mt-1 text-white font-semibold text-lg tabular-nums">{count}</p></div>)}
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          <label className="text-slate-400">Strategy<select aria-label="Filter strategy" className="mt-1 block w-full rounded-lg bg-slate-950 border border-slate-700 p-2 text-white" value={strategyFilter} onChange={e=>setStrategyFilter(e.target.value)}><option value="all">All strategies</option>{ids.map(id=><option key={id} value={id}>{id} · {strategyNames[id]||id}</option>)}</select></label>
+          <label className="text-slate-400">Holding sessions<select aria-label="Filter holding sessions" className="mt-1 block w-full rounded-lg bg-slate-950 border border-slate-700 p-2 text-white" value={holdFilter} onChange={e=>setHoldFilter(e.target.value)}><option value="all">All combinations</option>{horizons.map(h=><option key={h} value={h}>{h} sessions</option>)}</select></label>
+          <label className="text-slate-400">Evidence<select aria-label="Filter evidence" className="mt-1 block w-full rounded-lg bg-slate-950 border border-slate-700 p-2 text-white" value={sampleFilter} onChange={e=>setSampleFilter(e.target.value)}><option value="all">All results</option><option value="ranked">One ranked horizon / strategy</option><option value="sample">Sample-qualified</option><option value="insufficient">Insufficient sample</option></select></label>
+          <label className="text-slate-400">Sort<select aria-label="Sort rankings" className="mt-1 block w-full rounded-lg bg-slate-950 border border-slate-700 p-2 text-white" value={sortField} onChange={e=>setSortField(e.target.value)}>{[['rank','Existing rank'],['win','Win rate'],['trades','Trades'],['expectancy','Expectancy'],['pf','Profit factor'],['cagr','CAGR'],['drawdown','Drawdown (lower first)'],['hold','Holding sessions']].map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>
+        </div>
+        <div className="flex flex-wrap gap-2 items-center justify-between text-xs"><p className="text-slate-300">Showing {visible.length} combinations · {new Set(visible.map(r=>r.strategy_id)).size} strategies</p><span className="text-slate-400">{selected.size}/5 selected</span><HintPopover label="How ranking counts work">Each row is the latest saved result for a strategy and holding period. Only the best eligible horizon receives the original research rank. Sorting does not change rank or prove profitability.</HintPopover></div>
       </div>
 
       {/* Results table */}
@@ -652,11 +669,11 @@ const RankTab: React.FC = () => {
                   </td>
                   <td className="px-3 py-2.5">
                     <span className="text-indigo-400 font-mono text-xs">{r.strategy_id}</span>
-                    <span className="text-slate-300 ml-2">{r.ranking_note?.includes('Rank') ? '' : r.ranking_note}</span>
+                    <span className="text-slate-300 ml-2">{strategyNames[r.strategy_id]||'Registered strategy'}</span>
                   </td>
                   <td className="px-3 py-2.5 text-center text-slate-300">{r.holding_days}d</td>
                   <td className="px-3 py-2.5 text-right">{fmtN(r.total_trades)}</td>
-                  <td className="px-3 py-2.5 text-right">{r.win_rate ? `${(r.win_rate * 100).toFixed(1)}%` : '—'}</td>
+                  <td className="px-3 py-2.5 text-right">{r.win_rate!=null ? `${(r.win_rate * 100).toFixed(1)}%` : '—'}</td>
                   <td className={`px-3 py-2.5 text-right font-medium ${(r.expectancy_r || 0) > 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtR(r.expectancy_r)}</td>
                   <td className="px-3 py-2.5 text-right">{r.profit_factor?.toFixed(2) || '—'}</td>
                   <td className={`px-3 py-2.5 text-right ${(r.cagr_pct || 0) > 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtPct(r.cagr_pct)}</td>
@@ -683,8 +700,9 @@ const RankTab: React.FC = () => {
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Duration (days)</label>
-            <input type="number" value={duration} onChange={e => setDuration(Number(e.target.value))}
+            <label className="block text-xs text-slate-400 mb-1">Duration (calendar days)</label>
+            <div className="flex flex-wrap gap-1 mb-1">{[7,14,30].map(d=><button key={d} type="button" onClick={()=>setDuration(d)} className={`rounded px-2 py-1 text-xs ${duration===d?'bg-emerald-900 text-emerald-200':'bg-slate-800 text-slate-300'}`}>{d}d</button>)}</div>
+            <input aria-label="Study calendar days" type="number" min={1} max={365} step={1} value={duration} onChange={e => setDuration(Number(e.target.value))}
               className="w-full px-3 py-2 rounded bg-slate-800 border border-slate-700 text-white text-sm" />
           </div>
           <div>
@@ -704,7 +722,7 @@ const RankTab: React.FC = () => {
           <button
             onClick={sendToPaper}
             disabled={sending || selected.size === 0 || !studyName.trim()}
-            className="flex items-center gap-2 px-5 py-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-sm disabled:opacity-50"
+            className="flex items-center gap-2 px-5 py-2 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-medium text-sm disabled:opacity-50"
           >
             {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             Freeze & Create Study
@@ -825,7 +843,7 @@ const PaperTab: React.FC = () => {
               <button
                 key={s.id}
                 onClick={() => setSelectedStudyId(s.id)}
-                className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${selectedStudyId === s.id ? 'bg-indigo-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'}`}
+                className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${selectedStudyId === s.id ? 'bg-emerald-700 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'}`}
               >
                 <span className={`w-2 h-2 rounded-full ${s.status === 'ACTIVE' ? 'bg-emerald-400' : 'bg-slate-400'}`} />
                 {s.name}
@@ -1080,8 +1098,8 @@ export const StrategyLabPage: React.FC = () => {
       </div>
 
       <div role="group" aria-label="Strategy market" className="flex gap-2">
-        <button aria-pressed={!fno} onClick={() => setSearchParams({ tab })} className={`px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold ${!fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>Swing</button>
-        <button aria-pressed={fno} onClick={() => setSearchParams({ market: 'fno', tab })} className={`px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold ${fno ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}>F&O</button>
+        <button aria-pressed={!fno} onClick={() => setSearchParams({ tab })} className={`px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold ${!fno ? 'bg-emerald-700 text-white' : 'bg-slate-800 text-slate-300'}`}>Swing</button>
+        <button aria-pressed={fno} onClick={() => setSearchParams({ market: 'fno', tab })} className={`px-4 py-2 min-h-[44px] rounded-lg text-sm font-semibold ${fno ? 'bg-emerald-700 text-white' : 'bg-slate-800 text-slate-300'}`}>F&O</button>
       </div>
       {fno ? <FnoStrategyLab /> : <>
       {/* Tabs */}
@@ -1092,7 +1110,7 @@ export const StrategyLabPage: React.FC = () => {
             onClick={() => setSearchParams({ tab: t.id })}
             aria-pressed={tab === t.id}
             className={`flex items-center justify-center gap-1.5 px-2 sm:px-4 py-2 min-h-[44px] rounded-md text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400
-              ${tab === t.id ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
+              ${tab === t.id ? 'bg-emerald-700 text-white shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800'}`}
           >
             {t.icon}
             {t.label}

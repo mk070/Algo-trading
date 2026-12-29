@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.orm import Session
 
 from app.db import check_db_health, get_db
@@ -22,6 +22,8 @@ from app.engine.universe import universe_manager
 from app.models import Alert, CustomPriceAlert, DailyBar, Instrument, JobRun, LatestQuote, Position, Scan, SettingKV, Signal
 from app.notify.dispatcher import dispatcher
 from app.notify.telegram import telegram_notifier
+from app.notify.signal_delivery import delivery_status, set_paper_alerts
+from app.paper_monitor import require_monitor_owner
 from app.providers.base import ProviderHealth, Quote, QuoteFreshness
 from app.providers.manager import provider_manager
 from app.providers.display_fields import display_fields
@@ -439,6 +441,24 @@ def update_app_settings(payload: Dict, db: Session = Depends(get_db)):
         db.add(new_row)
     db.commit()
     return {"status": "UPDATED"}
+
+
+class SignalDeliveryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    paper_alerts: StrictBool
+
+
+@router.get("/settings/signal-delivery", dependencies=[Depends(require_monitor_owner)])
+def get_signal_delivery(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return delivery_status(db)
+
+
+@router.put("/settings/signal-delivery", dependencies=[Depends(require_monitor_owner)])
+def update_signal_delivery(payload: SignalDeliveryUpdate, response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "private, no-store"
+    set_paper_alerts(db, payload.paper_alerts)
+    return delivery_status(db)
 
 
 @router.get("/telegram/status")

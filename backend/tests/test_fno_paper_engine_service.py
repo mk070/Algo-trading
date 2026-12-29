@@ -351,3 +351,22 @@ def test_fno_telegram_card_distinguishes_estimate_fill_exit_review():
     assert "No verified exit" in review and "Simulated fill" not in review
     assert "Rule &lt;test&gt;" in entry and "Untrusted &lt;text&gt;" in entry
     assert "No real order placed" in signal and "No real order placed" in entry
+
+
+
+def test_muted_fno_alerts_do_not_pause_observation_or_replay(mem_db, enable, monkeypatch):
+    from app.notify.signal_delivery import set_paper_alerts
+    from unittest.mock import MagicMock
+    monkeypatch.setattr(settings, "alerts_enabled", True)
+    monkeypatch.setattr(settings, "fno_telegram_enabled", True)
+    send = MagicMock(return_value=True)
+    monkeypatch.setattr(service.telegram_notifier, "send_message", send)
+    monkeypatch.setattr(service.telegram_notifier, "is_configured", lambda: True)
+    set_paper_alerts(mem_db, False)
+    result = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert len(result["events"]) == 2
+    assert all(event["telegram_status"] == "DISABLED_OR_NOT_APPLICABLE" for event in result["events"])
+    assert all(account["pending_signal"] for account in result["accounts"])
+    set_paper_alerts(mem_db, True)
+    service.run_paper_signals(mem_db, _snapshot(), BASE)
+    send.assert_not_called()

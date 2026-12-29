@@ -67,7 +67,14 @@ for(const width of [320,390,1280]){
     await expect(filled.getByText('Fill 2R reference target',{exact:true}).locator('..')).toContainText('111.00');
     await expect(watchlist.getByTestId('paper-setup-fixture-unresolved').getByText('Target',{exact:true}).locator('..')).toContainText('Unavailable');
     await expect(filled.getByText(/exact exchange execution time not recorded/)).toBeVisible();
-    await expect(watchlist.getByTestId('paper-setup-fixture-skipped').getByText('Gap exceeded allowed entry limit',{exact:true})).toBeVisible();
+    const skipped=watchlist.getByTestId('paper-setup-fixture-skipped');
+    await expect(skipped.getByText('Gap exceeded allowed entry limit',{exact:true})).toHaveCount(0);
+    const previousHeight=(await skipped.boundingBox())!.height;
+    await skipped.getByRole('button',{name:'Setup reasons for SKIPPED_FIXTURE'}).click();
+    await expect(page.getByRole('dialog',{name:'Setup reasons for SKIPPED_FIXTURE'})).toContainText('Gap exceeded allowed entry limit');
+    expect((await skipped.boundingBox())!.height).toBe(previousHeight);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog',{name:'Setup reasons for SKIPPED_FIXTURE'})).toHaveCount(0);
     await expect(watchlist.getByTestId('paper-setup-fixture-unresolved').getByText(/do not assume a fill/)).toBeVisible();
     await expect(watchlist.getByTestId('paper-setup-fixture-exited').getByText(/Net paper P&L/)).toContainText('20.00');
     await expect(page.getByText('Next-session recorded signals',{exact:true})).toHaveCount(0);
