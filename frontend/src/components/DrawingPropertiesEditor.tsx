@@ -33,7 +33,7 @@ export function DrawingPropertiesEditor({drawing,scope,isChartTime,onApply,onCan
       <div className="px-4 py-3 space-y-3">
         <p id={hintId} className="text-xs text-slate-400">Edit exact chart coordinates and color. Time zone: {daily?'exchange session date':drawingTimeZone(scope)}. Visual planning only; no order is placed.</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {propertyFields(drawing.type).map(f=><label key={f.kind+f.index} className="block min-w-0 space-y-1">
+          {propertyFields(drawing.type,drawing.anchors.length).map(f=><label key={f.kind+f.index} className="block min-w-0 space-y-1">
             <span className={'text-xs font-medium '+(f.label==='Stop-loss price'?'text-rose-300':f.label==='Target price'?'text-emerald-300':'text-slate-200')}>{f.label}</span>
             <input aria-label={f.label} aria-describedby={error?errorId:undefined} type={f.kind==='time'?(daily?'date':'datetime-local'):'text'} inputMode={f.kind==='price'?'decimal':undefined} step={f.kind==='time'&&!daily?1:undefined} autoComplete="off" spellCheck={false} value={(f.kind==='price'?draft.prices:draft.times)[f.index]??''} onChange={e=>{const value=e.target.value;setDraft(old=>{const key=f.kind==='price'?'prices':'times';return {...old,[key]:old[key].map((p,i)=>i===f.index?value:p)};});setSubmitError(null);}} className="w-full min-w-0 min-h-[44px] rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm font-mono tabular-nums text-white focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 [color-scheme:dark]" />
           </label>)}

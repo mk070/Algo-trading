@@ -193,3 +193,42 @@ def test_future_planning_anchors_use_existing_cloud_schema(ctx):
     scope = {**SCOPE, "scope": "5m"}
     assert put(client, drawings=[intraday], params=scope).status_code == 200
     assert get(client, scope).json()["drawings"][0]["anchors"] == intraday["anchors"]
+
+
+def test_path_variable_vertices_future_and_legacy_roundtrip(ctx):
+    client, factory = ctx
+    anchors = [
+        {"time": "2026-12-29", "price": 100.0},
+        {"time": "2027-01-04", "price": 110.123456},
+        {"time": "2026-12-31", "price": 105.0},
+        {"time": "2027-01-06", "price": 120.0},
+    ]
+    path = {**DRAW, "id": "path-1", "type": "path", "anchors": anchors, "locked": True}
+    saved = put(client, drawings=[DRAW, path])
+    assert saved.status_code == 200
+    doc = saved.json()
+    assert doc["schema_version"] == 1
+    assert get(client).json() == doc
+    assert doc["drawings"][1]["anchors"] == anchors
+    assert doc["drawings"][1]["locked"] is True
+    assert put(client, drawings=[DRAW, path]).json() == doc  # identical retry, no new revision
+    cap = [{"time": anchors[i % 4]["time"], "price": 100.0+i} for i in range(api.MAX_PATH_POINTS)]
+    for bad in ([anchors[0]], [anchors[0], anchors[0]], cap + [anchors[0]],
+                [anchors[0], {"time": 1797900000, "price": 110.0}]):
+        assert put(client, 1, [{**path, "anchors": bad}]).status_code == 422
+    assert get(client).json() == doc
+    assert put(client, 1, [DRAW, {**path, "anchors": cap}]).status_code == 200
+    assert get(client).json()["drawings"][1]["anchors"] == cap
+    with factory() as db:
+        assert db.query(SettingKV).count() == 2
+
+
+def test_path_intraday_scope_and_nonadjacent_repeat(ctx):
+    client, _ = ctx
+    params = {**SCOPE, "scope": "5m"}
+    a = {"time": 1801021500, "price": 100.0}
+    b = {"time": 1801021800, "price": 110.0}
+    path = {**DRAW, "type": "path", "anchors": [a, b, a]}
+    assert put(client, drawings=[path], params=params).status_code == 200
+    assert get(client, params).json()["drawings"][0]["anchors"] == [a, b, a]
+    assert put(client, 0, [path]).status_code == 422

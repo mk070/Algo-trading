@@ -2,7 +2,7 @@
 
 Default: save/retrieve drawings locally only on completed edits. Existing stored
 marks remain compatible, including older hidden creation types. The chart
-toolbar surfaces only seven tools, direct editing controls and one Cloud Sync
+toolbar surfaces eight tools, direct editing controls and one Cloud Sync
 control; no JSON import/export or old-mark import controls clutter the chart.
 Do not call cloud routes on chart open, quote update, rendering, drag, interval
 timer, close, or reconnect. Cloud Sync exposes explicit Upload this device and
@@ -36,7 +36,7 @@ PUT sends schema_version=1, base_revision, drawings. Returned scope/revision,
 drawing list and server updated_at describe exactly one document. IDs unique,
 prices finite positive, bounded style, plain text. Visual long_position and
 short_position drawings store exactly three anchors (entry, stop, target),
-strict price ordering and a later target time; never actual trade actions. 100 records, 32KiB encoded
+strict price ordering and a later target time; never actual trade actions. Path stores 2-64 ordered time/price vertices (adjacent duplicates rejected); its connected segments are visual annotations only. Existing v1 documents remain compatible, and Path needs the additive server validator before explicit cloud upload. 100 records, 32KiB encoded
 document, 33KiB request limit, 256 docs per single owner; no OHLC, provider
 ticks, screenshots, credentials, order/strategy logic or arbitrary settings.
 
@@ -72,7 +72,7 @@ labels are compact contextual badges with semantic colors and collision handling
 selected drawings retain full entry/stop/target and risk/reward details.
 
 Contextual drawing properties: double-click a visible unlocked drawing or select
-it and choose Edit (including touch). The seven primary tools support precise
+it and choose Edit (including touch). The eight primary tools support precise
 prices, exchange-local chart times where applicable, and red/green/yellow/blue
 style selection. A changed time must exist on the observed or scheduled
 time-only chart timeline; no nearest-candle remapping or synthetic price.

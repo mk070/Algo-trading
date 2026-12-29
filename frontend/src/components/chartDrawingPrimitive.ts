@@ -2,14 +2,24 @@ import type { IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer, T
 import { positionTool, visualPositionRatio, visualPriceText, type ChartDrawing, type DrawingAnchor } from './chartDrawingModel';
 type Point={x:number;y:number}; type Segment={a:Point;b:Point;color?:string;opacity?:number};
 type Label={point:Point;text:string;color?:string;priority?:number;alternate?:string;maxWidth?:number;right?:boolean;center?:boolean};
-type Shape={lines:Segment[];fill?:{x:number;y:number;w:number;h:number};labels?:Label[];zones?:{x:number;y:number;w:number;h:number;color:string}[];handles:Point[]};
+type Shape={lines:Segment[];fill?:{x:number;y:number;w:number;h:number};labels?:Label[];zones?:{x:number;y:number;w:number;h:number;color:string}[];handles:Point[];handleIndices?:number[]};
 const priceText=(price:number)=>price.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const FIB_LEVELS=[0,.236,.382,.5,.618,.786,1,1.272,1.618];
 type Mapper={x:(t:DrawingAnchor['time'])=>number|null;y:(p:number)=>number|null;width:number;height:number};
 export function drawingShape(d:ChartDrawing,m:Mapper):Shape|null{
-  const [a,b]=d.anchors, x=m.x(a.time), y=m.y(a.price);
+  if(d.hidden||!d.anchors.length)return null;
   const base:Shape={lines:[],handles:[]};
-  if(d.hidden)return null;
+  if(d.type==='path'){
+    const points=d.anchors.map(anchor=>{const x=m.x(anchor.time),y=m.y(anchor.price);return x==null||y==null?null:{x,y};});
+    const handleIndices:number[]=[];
+    points.forEach((point,index)=>{
+      if(!point)return;
+      base.handles.push(point);handleIndices.push(index);
+      const previous=points[index-1];if(previous)base.lines.push({a:previous,b:point});
+    });
+    return base.handles.length?{...base,handleIndices}:null;
+  }
+  const [a,b]=d.anchors, x=m.x(a.time), y=m.y(a.price);
   if(d.type==='hline'){if(y==null)return null;return {...base,lines:[{a:{x:0,y},b:{x:m.width,y}}],handles:x==null?[]:[{x,y}],labels:[{point:{x:8,y:y-4},text:priceText(a.price),priority:2}]};}
   if(d.type==='vline'){if(x==null)return null;return {...base,lines:[{a:{x,y:0},b:{x,y:m.height}}],handles:y==null?[]:[{x,y}]};}
   if(x==null||y==null)return null;
@@ -104,7 +114,7 @@ export function hitDrawingPart(drawings:ChartDrawing[],chart:IChartApi,series:IS
   if(chosen&&!chosen.locked){const shape=drawingShape(chosen,m);
     const distances=shape?.handles.map((h,i)=>({i,distance:Math.hypot(h.x-point.x,h.y-point.y)})).filter(h=>h.distance<=radius).sort((a,b)=>a.distance-b.distance)??[];
     const i=distances[0]?.i??-1;
-    if(i>=0)return {id:chosen.id,handle:i};}
+    if(i>=0)return {id:chosen.id,handle:shape?.handleIndices?.[i]??i};}
   for(const d of ordered){
     const s=drawingShape(d,m);if(!s)continue;
     if(s.handles.some(h=>Math.hypot(h.x-point.x,h.y-point.y)<=radius)||s.lines.some(l=>distance(point,l)<stroke))return {id:d.id,handle:null};

@@ -1,6 +1,6 @@
 import type { Time } from 'lightweight-charts';
 
-export const DRAWING_TYPES = ['hline','vline','trendline','ray','rect','fib','text','marker','long_position','short_position'] as const;
+export const DRAWING_TYPES = ['hline','vline','trendline','ray','rect','fib','text','marker','long_position','short_position','path'] as const;
 export type DrawingType = typeof DRAWING_TYPES[number];
 export type DrawingTool = 'cursor' | DrawingType;
 export type DrawingTime = string | number;
@@ -8,11 +8,11 @@ export type DrawingAnchor = {time:DrawingTime;price:number};
 export type DrawingStyle = {color:string;width:number;dash:'solid'|'dashed'|'dotted'};
 export type ChartDrawing = {id:string;type:DrawingType;anchors:DrawingAnchor[];style:DrawingStyle;text?:string|null;locked:boolean;hidden:boolean};
 export type DrawingScope = {instrument:string;basis:string;scope:string};
-export const MAX_DRAWINGS=100, MAX_DOCUMENT_BYTES=32768, MAX_TEXT=160;
+export const MAX_DRAWINGS=100, MAX_DOCUMENT_BYTES=32768, MAX_TEXT=160, MAX_PATH_POINTS=64;
 export const DEFAULT_DRAWING_STYLE:DrawingStyle={color:'#38bdf8',width:2,dash:'solid'};
-export const DRAWING_LABEL:Record<DrawingType,string>={hline:'Horizontal level',vline:'Vertical level',trendline:'Trendline',ray:'Ray',rect:'Rectangle',fib:'Fibonacci',text:'Text note',marker:'Marker',long_position:'Long position (visual)',short_position:'Short position (visual)'};
+export const DRAWING_LABEL:Record<DrawingType,string>={hline:'Horizontal level',vline:'Vertical level',trendline:'Trendline',ray:'Ray',rect:'Rectangle',fib:'Fibonacci',text:'Text note',marker:'Marker',long_position:'Long position (visual)',short_position:'Short position (visual)',path:'Path'};
 export const positionTool=(t:DrawingType|string)=>t==='long_position'||t==='short_position';
-export const anchorCount=(t:DrawingType)=>positionTool(t)?3:['trendline','ray','rect','fib'].includes(t)?2:1;
+export const anchorCount=(t:DrawingType)=>positionTool(t)?3:['trendline','ray','rect','fib','path'].includes(t)?2:1;
 export const positionAnchorName=(i:number)=>['Entry','Stop','Target'][i]??'Anchor';
 export function validVisualPosition(type:DrawingType,anchors:DrawingAnchor[]):boolean {
   if(!positionTool(type))return true;
@@ -48,10 +48,18 @@ export function validAnchor(a:unknown):a is DrawingAnchor {
   const {time,price}=a as DrawingAnchor;
   return validTime(time)&&typeof price==='number'&&Number.isFinite(price)&&price>0&&price<=1e12;
 }
+export const sameAnchor=(a:DrawingAnchor,b:DrawingAnchor)=>a.time===b.time&&a.price===b.price;
+export function validDrawingAnchors(type:DrawingType,anchors:unknown):anchors is DrawingAnchor[]{
+  if(!Array.isArray(anchors))return false;
+  if(type==='path'?(anchors.length<2||anchors.length>MAX_PATH_POINTS):anchors.length!==anchorCount(type))return false;
+  if(!anchors.every(validAnchor))return false;
+  if(type==='path')return anchors.length>=2&&anchors.length<=MAX_PATH_POINTS&&anchors.every((a,i)=>i===0||!sameAnchor(a,anchors[i-1]));
+  return anchors.length===anchorCount(type)&&validVisualPosition(type,anchors);
+}
 export function validDrawing(d:unknown):d is ChartDrawing {
   if(!d||typeof d!=='object'||Object.keys(d).some(k=>!['id','type','anchors','style','text','locked','hidden'].includes(k)))return false;const x=d as ChartDrawing;
   return typeof x.id==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(x.id)&&DRAWING_TYPES.includes(x.type)&&
-    Array.isArray(x.anchors)&&x.anchors.length===anchorCount(x.type)&&x.anchors.every(validAnchor)&&validVisualPosition(x.type,x.anchors)&&
+    validDrawingAnchors(x.type,x.anchors)&&
     Boolean(x.style&&!Object.keys(x.style).some(k=>!['color','width','dash'].includes(k))&&/^#[0-9a-fA-F]{6}$/.test(x.style.color)&&Number.isInteger(x.style.width)&&x.style.width>=1&&x.style.width<=4&&['solid','dashed','dotted'].includes(x.style.dash))&&
     typeof x.locked==='boolean'&&typeof x.hidden==='boolean'&&(x.text==null||typeof x.text==='string'&&x.text.length<=MAX_TEXT&&!Array.from(x.text).some(c=>{const n=c.codePointAt(0)!;return n<32||n===127||n>=0xD800&&n<=0xDFFF;}))&&
     (x.type!=='text'||!!x.text?.trim());

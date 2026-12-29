@@ -1,6 +1,6 @@
-import { validAnchor, validTime, validVisualPosition, positionTool, type ChartDrawing, type DrawingScope, type DrawingTime, type DrawingType } from './chartDrawingModel';
+import { validAnchor, validTime, validVisualPosition, validDrawingAnchors, positionTool, type ChartDrawing, type DrawingScope, type DrawingTime, type DrawingType } from './chartDrawingModel';
 
-export const PROPERTY_TOOLS=['hline','vline','trendline','rect','long_position','short_position','fib'] as const;
+export const PROPERTY_TOOLS=['hline','vline','trendline','rect','long_position','short_position','fib','path'] as const;
 export const canEditDrawing=(type:DrawingType)=>PROPERTY_TOOLS.includes(type as typeof PROPERTY_TOOLS[number]);
 export const DRAWING_COLORS=[{name:'Red',value:'#ef4444'},{name:'Green',value:'#22c55e'},{name:'Yellow',value:'#fbbf24'},{name:'Blue',value:'#38bdf8'}] as const;
 export type PropertiesDraft={prices:string[];times:string[];color:string};
@@ -34,11 +34,12 @@ export function parsePropertyTime(text:string,scope:DrawingScope):DrawingTime|nu
   const seconds=actual/1000;
   return localIso(actual,scope)===exact&&validTime(seconds)?seconds:null;
 }
-export function propertyFields(type:DrawingType):PropertyField[]{
+export function propertyFields(type:DrawingType,vertexCount=2):PropertyField[]{
   const price=(index:number,label:string):PropertyField=>({kind:'price',index,label});
   const time=(index:number,label:string):PropertyField=>({kind:'time',index,label});
   if(type==='hline')return [price(0,'Price')];
   if(type==='vline')return [time(0,'Time')];
+  if(type==='path')return Array.from({length:vertexCount},(_,i)=>[time(i,'Point '+(i+1)+' time'),price(i,'Point '+(i+1)+' price')]).flat();
   if(positionTool(type))return [time(0,'Entry time'),time(2,'Target time'),price(0,'Entry price'),price(1,'Stop-loss price'),price(2,'Target price')];
   return [time(0,'Anchor 1 time'),price(0,'Anchor 1 price'),time(1,'Anchor 2 time'),price(1,'Anchor 2 price')];
 }
@@ -50,7 +51,7 @@ export function editedDrawingProperties(d:ChartDrawing,scope:DrawingScope,draft:
   if(!canEditDrawing(d.type)||d.locked||d.hidden)return fail('This drawing cannot be edited.');
   if(!/^#[a-fA-F0-9]{6}$/.test(draft.color))return fail('Choose a valid drawing color.');
   const initial=propertiesDraft(d,scope),anchors=d.anchors.map(a=>({...a}));
-  for(const f of propertyFields(d.type)){
+  for(const f of propertyFields(d.type,d.anchors.length)){
     if(f.kind==='price'){
       const text=draft.prices[f.index]?.trim()??'';
       const value=/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)?Number(text):NaN;
@@ -67,6 +68,7 @@ export function editedDrawingProperties(d:ChartDrawing,scope:DrawingScope,draft:
     if(positionTool(d.type)&&anchors[2].time<=anchors[0].time)return fail('Target time must follow Entry time.');
     return fail(d.type==='long_position'?'Long position requires Stop-loss < Entry < Target.':'Short position requires Target < Entry < Stop-loss.');
   }
+  if(d.type==='path'&&!validDrawingAnchors(d.type,anchors))return fail('Adjacent path points must be different.');
   if(anchors.length===2){const [a,b]=anchors;if(a.time===b.time&&a.price===b.price)return fail('Choose two different anchor points.');if((d.type==='rect'||d.type==='fib')&&(a.time===b.time||a.price===b.price))return fail('Rectangle and Fibonacci need distinct times and prices.');}
   // Stop time is legacy metadata; visual stop and target handles share the
   // target-side width. Never rewrite a legacy timestamp just by opening/editing.

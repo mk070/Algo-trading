@@ -19,6 +19,7 @@ router = APIRouter(prefix="/api/market", tags=["Private chart drawings"],
                    dependencies=[Depends(require_chart_owner)])
 PREFIX = "chart-drawings:v1:"
 MAX_DOCS = 256
+MAX_PATH_POINTS = 64
 MAX_BYTES = 32 * 1024
 MAX_REQUEST = MAX_BYTES + 1024
 LOCK_ID = 435218337566228737
@@ -52,8 +53,8 @@ class Style(StrictModel):
 
 class Drawing(StrictModel):
     id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
-    type: Literal["hline", "vline", "trendline", "ray", "rect", "fib", "text", "marker", "long_position", "short_position"]
-    anchors: Annotated[list[Anchor], Field(min_length=1, max_length=3)]
+    type: Literal["hline", "vline", "trendline", "ray", "rect", "fib", "text", "marker", "long_position", "short_position", "path"]
+    anchors: Annotated[list[Anchor], Field(min_length=1, max_length=MAX_PATH_POINTS)]
     style: Style
     text: Annotated[str, Field(max_length=160)] | None = None
     locked: bool = False
@@ -63,7 +64,12 @@ class Drawing(StrictModel):
     def shape(self):
         position = self.type in {"long_position", "short_position"}
         count = 3 if position else 2 if self.type in {"trendline", "ray", "rect", "fib"} else 1
-        if len(self.anchors) != count:
+        if self.type == "path":
+            if not 2 <= len(self.anchors) <= MAX_PATH_POINTS:
+                raise ValueError("Path requires 2 to 64 points")
+            if any(a.time == b.time and a.price == b.price for a, b in zip(self.anchors, self.anchors[1:])):
+                raise ValueError("Adjacent path points must differ")
+        elif len(self.anchors) != count:
             raise ValueError("Wrong anchor count")
         if position:
             # Visual only: entry, stop, target. Never an executable order.
