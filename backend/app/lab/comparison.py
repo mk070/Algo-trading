@@ -52,7 +52,7 @@ WARNING = (
     "The three-year window is previously consumed retrospective history, not independent holdout or real-money evidence. "
     "Win % is natural closed trades with positive net P&L after modeled costs; end-of-period marks are not wins or samples. "
     "Overall net P&L, portfolio PF and drawdown include modeled terminal marks. "
-    "Rank is by natural win % only among complete rows passing base and stress historical screening, not profit ranking. "
+    "Historical rank is by natural base win % among complete comparable reconciled rows, not profit ranking or eligibility. Paper-review shortlist is separately restricted to base and stress historical gate passers. "
     "No active study or real-money permission is created; independent prospective data, execution and risk evidence remain missing. "
     "This comparison is local/in-memory and does not survive a server restart."
 )
@@ -176,7 +176,7 @@ def _pending_row(sid,name):
             "closed_trades":None,"net_pnl":None,"profit_factor":None,"max_drawdown_pct":None,
             "total_costs":None,"natural_net_pnl":None,"natural_profit_factor":None,
             "terminal_marks":None,"stress":None,"qualification":"PENDING",
-            "reasons":[],"rank":None}
+            "reasons":[],"rank":None,"rankable":False}
 
 
 def _case(trades,summary,period,volumes,regimes,*,stress):
@@ -220,23 +220,38 @@ def _case(trades,summary,period,volumes,regimes,*,stress):
                 reasons.append(f"base:{regime}_profit_factor:FAIL")
     if result["total_costs"] is None or result["total_costs"]<0:
         reasons.append(f"{'stress' if stress else 'base'}:total_costs:MISSING")
+    # Historical win-rank is descriptive, not a reward for passing the
+    # profitability/sample/regime/drawdown/liquidity screen. However an
+    # unreconciled ledger or structurally invalid execution is not comparable.
+    integrity={"invalid_trade_dates_or_boundary","risk_or_fee_cap_violations",
+               "maximum_concurrent_open_slots","ledger_math","portfolio_summary_reconciles"}
+    gate_status={g["gate"]:g["status"] for g in evidence["gates"]}
+    comparable_metrics=("win_pct","net_pnl","profit_factor","max_drawdown_pct",
+                        "total_costs","natural_net_pnl","natural_profit_factor")
+    result["rankable"]=(result["closed_trades"]>0
+        and all(gate_status.get(g)=="PASS" for g in integrity)
+        and all(readiness._finite(result[k]) is not None for k in comparable_metrics)
+        and result["total_costs"]>=0)
     return result,reasons
 
 
 def _rank(rows):
-    """Only rank fully comparable completed rows; tie break declared before use."""
+    """Descriptive comparable win rank; separate all-gate paper-review shortlist."""
     for row in rows:
         row["rank"]=None
     if any(row["status"]!="COMPLETE" for row in rows):
         return []
-    eligible=[r for r in rows if r["qualification"]=="ELIGIBLE_HISTORICAL_SCREEN"
-              and r["win_pct"] is not None and math.isfinite(r["win_pct"])
-              and r["closed_trades"]>=SETTINGS["min_natural_closed_trades"]]
-    # Win% is the user's requested ranking, not automatic strategy selection.
+    comparable=[r for r in rows if r.get("rankable") is True
+                and r["win_pct"] is not None and math.isfinite(r["win_pct"])
+                and r["closed_trades"]>0 and readiness._finite(r["natural_net_pnl"]) is not None]
+    # Win% is the user's requested historical ordering, not automatic
+    # selection. Sample/return/drawdown/market-liquidity/stress failures can
+    # remain descriptively ranked if the base evidence itself reconciles.
     # Break ties by net expectancy (natural P&L/closed trades), then fixed id.
-    eligible.sort(key=lambda r:(-r["win_pct"],-r["natural_net_pnl"]/r["closed_trades"],r["strategy_id"]))
-    for index,row in enumerate(eligible,start=1):
+    comparable.sort(key=lambda r:(-r["win_pct"],-r["natural_net_pnl"]/r["closed_trades"],r["strategy_id"]))
+    for index,row in enumerate(comparable,start=1):
         row["rank"]=index
+    eligible=[r for r in comparable if r["qualification"]=="ELIGIBLE_HISTORICAL_SCREEN"]
     return [r["strategy_id"] for r in eligible[:3]]
 
 
@@ -351,6 +366,7 @@ class Comparisons:
                     job["error"]="At least one strategy did not complete. No ranking is issued for an incomplete batch."
                     for row in job["rows"]:
                         row["qualification"]="BLOCKED"
+                        row["rankable"]=False
                         row["reasons"].append("INCOMPLETE_COMPARISON_BATCH")
         except BaseException as exc:
             logger.warning('Private comparison batch failed (%s).',type(exc).__name__)
@@ -366,6 +382,7 @@ class Comparisons:
                 for row in job["rows"]:
                     row["rank"]=None
                     row["qualification"]="BLOCKED"
+                    row["rankable"]=False
                     if "RESEARCH_BATCH_EVIDENCE_ERROR" not in row["reasons"]:
                         row["reasons"].append("RESEARCH_BATCH_EVIDENCE_ERROR")
         finally:

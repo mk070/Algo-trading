@@ -24,7 +24,7 @@ from app.settings import settings
 
 def fake_row(sid,win,qualification="ELIGIBLE_HISTORICAL_SCREEN",status="COMPLETE",net=1000.):
     return {**module._pending_row(sid,sid),"status":status,"win_pct":win,
-            "qualification":qualification,"natural_net_pnl":net,"closed_trades":100}
+            "qualification":qualification,"natural_net_pnl":net,"closed_trades":100,"rankable":True}
 
 
 def fake_availability():
@@ -46,15 +46,18 @@ def wait_end(manager,ident):
     pytest.fail("Synthetic local worker never completed")
 
 
-def test_win_rank_is_eligible_only_and_top_three_and_deterministic_ties():
+def test_descriptive_win_rank_separate_from_eligible_top_three_and_deterministic_ties():
     rows=[fake_row("S01",80,"BLOCKED"),fake_row("S02",60,net=500),
           fake_row("S03",60,net=900),fake_row("S04",55),fake_row("S05",50)]
     assert module._rank(rows)==["S03","S02","S04"]
-    assert [r["rank"] for r in rows]==[None,2,1,3,4]
+    assert [r["rank"] for r in rows]==[1,3,2,4,5]
     rows[2]["status"]="FAILED"
     assert module._rank(rows)==[] and all(r["rank"] is None for r in rows)
     rows[2]["status"]="COMPLETE";rows[2]["win_pct"]=None
     assert module._rank(rows)==["S02","S04","S05"]
+    rows[0]["rankable"]=False;rows[1]["closed_trades"]=0
+    assert module._rank(rows)==["S04","S05"]
+    assert rows[0]["rank"] is None and rows[1]["rank"] is None and rows[2]["rank"] is None
 
 
 def test_fixed_three_year_window_separates_252_warmup_and_exact_end(monkeypatch):
@@ -100,6 +103,7 @@ def test_metrics_win_natural_only_terminal_separate_and_stress_checks(monkeypatc
     assert result["win_pct"]==60 and result["closed_trades"]==101 and result["terminal_marks"]==1
     assert result["natural_net_pnl"]==250 and result["net_pnl"]==150 and result["profit_factor"]==1.31
     assert reasons==["base:risk_or_fee_cap_violations:FAIL"]
+    assert result["rankable"] is False
     _,stress=module._case([],{"total_costs":190.},[],{}, {},stress=True)
     assert stress==["stress:risk_or_fee_cap_violations:FAIL"]
 
@@ -260,3 +264,22 @@ def test_busy_returns_409_without_automatic_paper_write(monkeypatch):
     monkeypatch.setattr(module.comparisons,"submit",busy)
     result=c.post("/api/lab/compare",headers=AUTH,json={"strategy_ids":["S01"]})
     assert result.status_code==409
+
+def test_comparable_negative_low_sample_row_can_rank_but_is_blocked(monkeypatch):
+    def fake_score(*args,**kwargs):
+        return {"natural_exits":{"count":15,"net_pnl":-100.,"profit_factor":.8,"win_rate":.8},
+                "all_trades":{"count":15,"net_pnl":-100.,"profit_factor":.8,"win_rate":.8},
+                "daily_mtm_drawdown_pct":25.,"terminal_marks":0,"mean_natural_R":-.1,
+                "breadth_regime_natural_trades":{
+                    **{g:{"count":5,"net_pnl":-30.,"profit_factor":.8} for g in readiness.REGIMES},
+                    "UNKNOWN":{"count":0}},
+                "gates":[{"gate":name,"status":"PASS"} for name in (
+                   "invalid_trade_dates_or_boundary","risk_or_fee_cap_violations",
+                   "maximum_concurrent_open_slots","ledger_math","portfolio_summary_reconciles")]
+                  + [{"gate":"natural_exit_sample","status":"FAIL"},
+                     {"gate":"after_cost_portfolio_pnl","status":"FAIL"}]}
+    monkeypatch.setattr(readiness,"_score",fake_score)
+    result,reasons=module._case([],{"total_costs":190.},[],{str(i):{} for i in range(30)}, {},stress=False)
+    assert result["rankable"] is True and result["closed_trades"]==15 and reasons
+    row={**module._pending_row("S01","S01"),**result,"status":"COMPLETE","qualification":"BLOCKED"}
+    assert module._rank([row])==[] and row["rank"]==1

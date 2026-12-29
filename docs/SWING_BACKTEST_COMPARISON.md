@@ -34,12 +34,15 @@ Win % is wins among natural closed trades, after modeled fees/slippage.
 Terminal marks are not sample trades or wins. Overall net P&L, portfolio
 profit factor and daily marked drawdown include terminal marks, explicitly
 separated from natural P&L/PF. No trades => missing win percentage, not
-fabricated zero or profitable score. Sorting any rows by displayed win rate
-does not establish eligibility. Only fully comparable, complete eligible
-rows get ranks: natural after-cost win% descending, natural expectancy
-(net P&L/natural close) descending tie-break, then strategy ID. At most
-three IDs are returned for historical paper-study *review*, not selection
-or activation. An incomplete batch never publishes a rank.
+fabricated zero or profitable score. Historical win rank does not establish paper eligibility. Complete, base-
+reconciled rows with nonmissing metrics and natural closes get descriptive
+ranks: natural after-cost win% descending, natural expectancy (net
+P&L/natural close) descending tie-break, then strategy ID. Negative net P&L,
+sample/drawdown/liquidity/stress failures can still be descriptively ranked,
+but are blocked from the paper shortlist. Missing/zero-close/unreconciled
+rows have no rank. At most three all-gate eligible IDs, in descriptive order,
+are returned separately for paper-study *review*, not activation. An
+incomplete batch never publishes any rank or eligible shortlist.
 
 A later one-week paper study is a separate owner-reviewed proposition; do not
 change the existing fixed Dec28–Jan1 cohort or create a duplicate. Even a
