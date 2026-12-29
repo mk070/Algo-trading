@@ -1,40 +1,35 @@
 /* One viewport owner: the chart modal. Its canvas receives only the remaining
    space after toolbar/status/safe-area sizing; no fixed chart-height floors. */
-.chart-dialog-immersive,
+.chart-modal-backdrop {
+  width:100%; height:100vh; height:100dvh; padding:0; margin:0;
+}
+/* Every chart entry point owns the current browser viewport by default.
+   Native fullscreen only changes the available viewport, never inset layout. */
+.chart-dialog,
 .chart-dialog:fullscreen {
-  width: 100%;
-  height: 100vh;
-  height: 100dvh;
-  max-width: none;
-  max-height: 100vh;
-  max-height: 100dvh;
-  border-radius: 0;
-  border: 0;
-  box-sizing: border-box;
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+  width:100%; height:100vh; height:100dvh;
+  max-width:none; max-height:100vh; max-height:100dvh;
+  border:0; border-radius:0; box-sizing:border-box;
+  padding:env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
     env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
-.chart-dialog:fullscreen { width: 100vw; height: 100dvh; overflow: hidden; }
-.chart-dialog-immersive .chart-modal-topbar { padding: 2px 8px; gap: 2px; }
-.chart-dialog-immersive .chart-dialog-region {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+.chart-dialog:fullscreen { width:100vw; height:100dvh; overflow:hidden; }
+.chart-dialog .chart-modal-topbar { padding:2px 8px; gap:4px; flex-wrap:nowrap; }
+.chart-dialog .chart-modal-title { min-width:0; }
+.chart-dialog .chart-modal-title > div:last-child { min-width:0; }
+.chart-modal-symbol { max-width:100%; }
+.chart-recorded-toggle { min-height:32px; border:1px solid #2e3331; }
+.chart-dialog .chart-dialog-region {
+  display:flex; flex-direction:column; overflow:hidden; min-height:0;
 }
-.chart-dialog-immersive .chart-dialog-content {
-  display: flex;
-  flex: 1 1 0%;
-  min-height: 0;
-  padding: 0;
+.chart-dialog .chart-dialog-content {
+  display:flex; flex:1 1 0%; min-height:0; padding:0; overflow:hidden;
 }
-.chart-dialog-immersive .chart-recorded-details {
-  display: none;
-}
-.chart-dialog-immersive .chart-recorded-details[data-expanded="true"] {
-  display: block;
-  flex-shrink: 0;
-  max-height: min(25dvh, 180px);
-  overflow-y: auto;
+.chart-dialog .chart-dialog-content > :not(.chart-viewport-root) { width:100%; min-width:0; overflow:auto; }
+.chart-dialog .chart-recorded-details { display:none; }
+.chart-dialog .chart-recorded-details[data-expanded="true"] {
+  display:block; flex-shrink:0; min-height:0;
+  max-height:min(25dvh,180px); overflow-y:auto; overscroll-behavior:contain;
 }
 .chart-viewport-immersive { height: 100%; min-height: 0; border: 0; border-radius: 0; }
 .chart-viewport-immersive .chart-primary-toolbar { flex-shrink: 0; padding: 3px 8px; gap: 4px; }
@@ -58,17 +53,6 @@
   .chart-dialog-immersive .chart-primary-toolbar { padding: 2px 6px; }
   .chart-dialog-immersive .chart-bottom-toolbar { padding: 2px 6px; }
 }
-/* Chart-first market view: one responsive viewport, no duplicate visible header
-   or nested fixed-size plot. Recorded detail views retain their audit scrolling. */
-.chart-modal-backdrop-market { padding: 0; }
-.chart-dialog.chart-dialog-market {
-  width: 100%; height: 100dvh; max-width: none; max-height: 100dvh;
-  border: 0; border-radius: 0;
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
-    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
-}
-.chart-dialog-market .chart-dialog-region { display:flex; flex-direction:column; overflow:hidden; }
-.chart-dialog-market .chart-dialog-content { display:flex; flex:1 1 0%; min-height:0; padding:0; }
 .chart-viewport-modal { height:100%; min-height:0; border:0; border-radius:0; }
 :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-primary-toolbar {
   flex-shrink:0; padding:3px 6px; gap:4px;
@@ -98,11 +82,11 @@
 }
 :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-strategy-info { max-height:min(20dvh,150px); overflow:auto; flex-shrink:0; }
 .chart-viewport-immersive .chart-strategy-info:not([data-expanded="true"]) { display:none; }
-.chart-viewport-modal .chart-canvas-region { flex:1 1 0%; min-height:0; height:auto!important; }
-.chart-viewport-modal .chart-canvas-region > div[data-testid="chart-ready"],
-.chart-viewport-modal .chart-canvas-region > div[data-view-from] { position:absolute; inset:0; height:100%; min-height:0; }
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-canvas-region { flex:1 1 0%; min-height:0; height:auto!important; }
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-canvas-region > div[data-testid="chart-ready"],
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-canvas-region > div[data-view-from] { position:absolute; inset:0; height:100%; min-height:0; }
  /* The mounting target must fill even before loading/ready data sets attributes. */
-.chart-viewport-modal .chart-canvas-region > .chart-mount { position:absolute; inset:0; height:100%; min-height:0; }
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-canvas-region > .chart-mount { position:absolute; inset:0; height:100%; min-height:0; }
 :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-bottom-toolbar { padding:3px 6px; gap:2px 8px; font-size:10px; }
 :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-bottom-toolbar > div { gap:2px 8px; }
 :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-bottom-info { font-size:10px; }
@@ -116,13 +100,13 @@
   :is(.chart-viewport-modal,.chart-viewport-immersive) :is(.chart-drawing-strip,.chart-drawing-workspace) { display:contents; }
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-drawing-strip > p { grid-area:2/1/3/3; padding:4px 6px; }
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-drawing-controls {
-    grid-area:2/1/3/3; padding:2px 6px; border-bottom:1px solid #1e293b;
+    grid-area:2/1/3/3; padding:2px 6px; border-bottom:1px solid #222625;
   }
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-direct-tools {
     grid-area:6/1/7/2; flex-direction:column; flex-wrap:nowrap;
     justify-content:flex-start; align-items:center; gap:2px; padding:4px 3px;
-    width:40px; min-height:0; border-right:1px solid #1e293b; overflow-y:auto;
-    scrollbar-width:thin; background:#111827;
+    width:40px; min-height:0; border-right:1px solid #222625; overflow-y:auto;
+    scrollbar-width:thin; background:#181b1a;
   }
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-direct-tools > button { width:32px; height:32px; }
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-compact-warning { grid-area:3/1/4/3; }
@@ -180,4 +164,42 @@
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-header-utilities { order:3; }
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-primary-toolbar { justify-content:flex-start; gap:3px; }
   :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-timeframes button { padding:3px 5px; }
+}
+
+/* Audit header stays compact even on short landscape screens. The exact
+   record is always one toggle away; the scrollable panel never owns the plot. */
+.chart-dialog-trade .chart-modal-actions { margin-left:0; }
+.chart-dialog-trade .chart-modal-actions > * { width:36px; height:36px; }
+@media (max-width:639px) {
+  .chart-dialog-trade .chart-modal-topbar { padding:2px 4px; }
+  .chart-dialog-trade .chart-modal-title-icon { display:none; }
+  .chart-dialog-trade .chart-modal-title { align-items:flex-start; }
+  .chart-dialog-trade .chart-modal-symbol { font-size:12px; }
+  .chart-dialog-trade .chart-modal-actions > * { width:44px; height:44px; }
+  .chart-recorded-toggle { min-height:36px; padding:0 5px; }
+  .chart-dialog-trade .chart-recorded-details[data-expanded="true"] { max-height:min(26dvh,200px); }
+}
+@media (min-width:640px) and (max-height:500px) {
+  .chart-dialog-trade .chart-modal-topbar { padding:0 6px; }
+  .chart-dialog-trade .chart-modal-title-icon { width:24px; height:24px; }
+  .chart-dialog-trade .chart-modal-actions > * { width:32px; height:30px; }
+  .chart-recorded-toggle { min-height:28px; }
+}
+/* The collapse control belongs to the rail itself. The restore control occupies
+   the existing action strip, not a reserved rail column or plot overlay. */
+.chart-drawing-collapse { color:#6ee7b7; }
+.chart-drawing-restore { margin-right:3px; }
+@media (min-width:640px) and (max-height:500px) {
+  :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-direct-tools > button { height:26px; min-height:26px; }
+  .chart-drawing-restore { min-height:28px; }
+}
+@media (max-width:639px) {
+  :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-direct-tools > button {
+    flex:1 1 0%; min-width:28px; width:auto; max-width:44px; height:38px;
+  }
+  .chart-drawing-restore { min-height:36px; }
+}
+/* Keep physical close/fullscreen targets at least 44px for touch users. */
+@media (max-width:639px), (pointer:coarse) {
+  .chart-dialog .chart-modal-actions > * { width:44px; height:44px; }
 }

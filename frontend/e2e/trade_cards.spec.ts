@@ -176,6 +176,12 @@ test.describe('Strategy Lab — Reusable Trade Cards & Click-to-Chart E2E', () =
   });
 
   test.beforeEach(async ({ page }) => {
+    // No unmocked application/provider calls during isolated chart fixture tests.
+    await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),route=>route.abort());
+    await page.route(url=>url.pathname.startsWith('/api/'),route=>{
+      if(route.request().method()!=='GET')return route.abort();
+      return route.fulfill({json:[]});
+    });
     // Intercept standard quote and bars APIs to prevent unhandled background calls
     await page.route('**/api/quotes*', async (route) => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) });
@@ -525,7 +531,8 @@ test.describe('Strategy Lab — Reusable Trade Cards & Click-to-Chart E2E', () =
     await page.screenshot({ path: path.join(screenshotsDir, '06_error_state.png') });
   });
 
-  test('6. Verify backtest trade click-to-chart with verified chart-ready and debug state', async ({ page }) => {
+  test('6. Verify backtest trade click-to-chart with full viewport, verified chart-ready and debug state', async ({ page },testInfo) => {
+    await page.setViewportSize({width:1280,height:590});
     const mockBtTrade = {
       id: 101,
       source: 'backtest',
@@ -596,6 +603,14 @@ test.describe('Strategy Lab — Reusable Trade Cards & Click-to-Chart E2E', () =
     await expect(page.getByText('TRADE VIEW')).toBeVisible();
     await expect(page.locator('[data-testid="chart-ready"]')).toBeVisible({ timeout: 10000 });
 
+    const dialog=page.getByRole('dialog');
+    await expect.poll(async()=>{const r=await dialog.boundingBox();return r&&Math.abs(r.x)<=1&&Math.abs(r.y)<=1&&Math.abs(r.width-1280)<=1&&Math.abs(r.height-590)<=1;}).toBeTruthy();
+    expect(await page.evaluate(()=>document.fullscreenElement)).toBeNull();
+    await expect(dialog.getByTestId('trade-recorded-details')).toBeHidden();
+    await dialog.getByRole('button',{name:'Recorded trade details',exact:true}).click();
+    await expect(dialog.getByTestId('trade-recorded-details')).toContainText('Recorded backtest trade');
+    await dialog.getByRole('button',{name:'Recorded trade details',exact:true}).click();
+    await dialog.screenshot({path:testInfo.outputPath('backtest-card-full-viewport.png')});
     const debugState: any = await page.evaluate(() => (window as any).__chartDebug);
     expect(debugState).toBeDefined();
     expect(debugState.bars.length).toBe(10);

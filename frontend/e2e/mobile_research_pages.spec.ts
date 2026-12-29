@@ -149,14 +149,19 @@ test('mobile F&O exact chart is accessible from scrollable event history and can
     expect(r.width).toBeGreaterThanOrEqual(44);
   }
   expect(await page.evaluate(()=>document.documentElement.style.overflow)).toBe('hidden');
-  // The scrollable region keeps the chart reachable in a shorter landscape viewport.
+  // All exact chart views own the viewport immediately; landscape needs no
+  // scrolling of the entire dialog. Recorded evidence has its own region.
   await page.setViewportSize({width:640,height:360});
-  const scroll=dialog.getByRole('region',{name:'Chart and recorded details, scroll vertically'});
-  await expect(scroll).toBeVisible();
-  expect(await scroll.evaluate(el=>el.scrollHeight>el.clientHeight && el.clientHeight>0)).toBe(true);
+  const region=dialog.getByRole('region',{name:'Chart and recorded details',exact:true});
+  await expect(region).toBeVisible();
+  await expect.poll(async()=>{const b=await dialog.boundingBox();return b&&Math.abs(b.x)<=1&&Math.abs(b.y)<=1&&Math.abs(b.width-640)<=1&&Math.abs(b.height-360)<=1;}).toBeTruthy();
+  expect(await region.evaluate(el=>el.scrollHeight<=el.clientHeight+1&&el.clientHeight>0)).toBe(true);
   const chart=dialog.getByTestId('chart-ready');
-  await chart.scrollIntoViewIfNeeded();
-  expect((await chart.boundingBox())!.height).toBeGreaterThan(240);
+  await expect.poll(async()=>(await chart.boundingBox())!.height).toBeGreaterThan(180);
+  const details=dialog.getByTestId('trade-recorded-details'),toggle=dialog.getByRole('button',{name:'Recorded trade details',exact:true});
+  await expect(details).toBeHidden();await toggle.click();await expect(details).toBeVisible();
+  expect(await details.evaluate(el=>el.clientHeight>0&&el.scrollHeight>=el.clientHeight)).toBe(true);
+  await toggle.click();await expect(details).toBeHidden();
   await close.focus();
   await page.keyboard.press('Tab');
   expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);

@@ -70,7 +70,7 @@ export function FavoriteDrawingToolbar({chart,series,tools,active,disabled,onAct
           onPointerUp={e=>{if(drag.current?.id!==e.pointerId)return;drag.current=null;save(latest.current);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);}}
           onPointerCancel={()=>{drag.current=null;save(latest.current);}}
           onKeyDown={e=>{const keys:Record<string,[number,number]>={ArrowLeft:[-12,0],ArrowRight:[12,0],ArrowUp:[0,-12],ArrowDown:[0,12]};if(keys[e.key]){e.preventDefault();e.stopPropagation();move(left+keys[e.key][0],top+keys[e.key][1]);}}}><Grip size={18}/></button>
-        {current.map(t=><ChartActionButton key={t.id} type="button" aria-label={'Favorite '+t.name} title={t.name} aria-pressed={active===t.id} onActivate={()=>onActivate(active===t.id?'cursor':t.id)} disabled={disabled} className={'grid place-items-center rounded w-8 h-8 text-slate-300 hover:bg-slate-700 '+(active===t.id?'bg-cyan-950 text-cyan-300':'')}>{renderIcon(t.id)}</ChartActionButton>)}
+        {current.map(t=><ChartActionButton key={t.id} type="button" aria-label={'Favorite '+t.name} title={t.name} aria-pressed={active===t.id} onActivate={()=>onActivate(active===t.id?'cursor':t.id)} disabled={disabled} className={'grid place-items-center rounded w-8 h-8 text-slate-300 hover:bg-slate-700 '+(active===t.id?'bg-indigo-950 text-indigo-300':'')}>{renderIcon(t.id)}</ChartActionButton>)}
         <ChartActionButton type="button" aria-label="Hide favorite drawing toolbar" title="Hide floating favorites" onActivate={()=>update({visible:false})} className="grid place-items-center w-7 h-8 text-slate-400 hover:bg-slate-700 rounded"><X size={15}/></ChartActionButton>
       </div>}
   </>;

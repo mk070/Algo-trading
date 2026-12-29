@@ -213,7 +213,14 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   // Strategy Details drawer toggle
   const [showStrategyDrawer, setShowStrategyDrawer] = useState<boolean>(false);
   const [showSetupTools,setShowSetupTools]=useState(false);
-  const [showDrawingTools,setShowDrawingTools]=useState(true);
+  const [showDrawingTools,setShowDrawingTools]=useState(()=>{
+    try{return localStorage.getItem('algo_chart_drawing_rail_visible_v1')!=='false';}catch{return true;}
+  });
+  const toggleDrawingTools=()=>{
+    const next=!showDrawingTools;
+    setShowDrawingTools(next);
+    try{localStorage.setItem('algo_chart_drawing_rail_visible_v1',String(next));}catch{}
+  };
 
   const [renderTick, setRenderTick] = useState<number>(0);
 
@@ -1091,7 +1098,6 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           <button type="button" aria-label="Fit chart to loaded candles" title="Fit chart to loaded candles (reset zoom)" onClick={()=>selectRange(null)} disabled={!chartBars.length} className="chart-fit-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 disabled:opacity-40"><ScanLine className="w-3.5 h-3.5"/><span>Fit</span></button>
           {(fullHeight || modalActions) && <button type="button" aria-expanded={showFullscreenTools} aria-controls={secondaryToolsId} onClick={()=>setShowFullscreenTools(v=>!v)} className="chart-more-control text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Tools &amp; data {showFullscreenTools ? '−' : '+'}</button>}
           {(fullHeight || modalActions) && <button type="button" aria-label={prefs.showRsi?'Hide RSI':'Show RSI'} title={prefs.showRsi?'Hide RSI panel':'Show RSI panel'} aria-pressed={prefs.showRsi} onClick={()=>togglePref('showRsi')} className="chart-quick-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">{prefs.showRsi?<Eye size={14}/>:<EyeOff size={14}/>}<span>RSI</span></button>}
-          {(fullHeight || modalActions) && <button type="button" aria-label={showDrawingTools?'Hide drawing toolbar':'Show drawing toolbar'} title={showDrawingTools?'Hide drawing toolbar':'Show drawing toolbar'} aria-pressed={showDrawingTools} onClick={()=>setShowDrawingTools(v=>!v)} className="chart-quick-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">{showDrawingTools?<Eye size={14}/>:<EyeOff size={14}/>}<span>Draw</span></button>}
           </div>
         </div>
         {modalActions}
@@ -1099,7 +1105,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       <div className="chart-drawing-strip border-b border-slate-800 px-2 sm:px-5 py-1.5">
         {drawingIdentity ? <ChartDrawingWorkspace key={scopeKey(drawingIdentity.local)} scope={drawingIdentity.local}
           cloudScope={drawingIdentity.cloud} chart={drawingBinding?.chart??null}
-          series={drawingBinding?.series??null} showTools={showDrawingTools}/> :
+          series={drawingBinding?.series??null} showTools={showDrawingTools} onToggleTools={toggleDrawingTools}/> :
           <p className="text-xs text-slate-500">Drawings available when the chart has verified candles and source identity.</p>}
       </div>
       {(fullHeight || modalActions) && feedStatus!=='LIVE' && !auditMode && <div className="chart-compact-warning text-[10px] text-amber-300 px-2 py-0.5">{marketOpen===false ? "Market closed — last available candles." : "Historical / delayed quotes — verify on your broker."}</div>}

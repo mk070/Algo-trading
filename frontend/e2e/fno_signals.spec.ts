@@ -276,6 +276,7 @@ test('F&O open paper position and events open exact option chart; expired histor
   await page.getByRole('button',{name:/View EXIT option event chart for FIXTURE_BREAKOUT/}).click();
   await expect(page.getByText('TRADE VIEW')).toBeVisible();
   await expect.poll(() => calls.filter(c=>c.path==='/api/fno/events/fixture-expired/chart').length).toBeGreaterThan(0);
+  await page.getByRole('button',{name:'Recorded trade details',exact:true}).click();
   await expect(page.getByTestId('trade-recorded-details').getByText('Contract expired; free expired option candles are unavailable. Recorded paper execution retained.',{exact:false})).toBeVisible();
   await expect(page.getByText('No verified candles for this recorded trade.')).toBeVisible();
   await expect(page.getByRole('link',{name:'Open in TradingView'})).toHaveCount(0);

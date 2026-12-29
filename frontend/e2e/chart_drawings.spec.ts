@@ -531,6 +531,8 @@ test('invalid properties, Cancel, Escape and locked drawings leave saved anchors
   test.setTimeout(90000);await page.setViewportSize({width:1280,height:900});const {tools}=await openChart(page);
   await tools.getByRole('button',{name:'Long position',exact:true}).click();await drag(page,await plotPoint(page,.28,.45),await plotPoint(page,.58,.30));await expect.poll(async()=>(await stored(page)).length).toBe(1);const initial=(await stored(page))[0];
   const edit=tools.getByRole('button',{name:'Edit drawing properties'});await edit.click();const editor=page.getByRole('dialog',{name:'Edit long position'});
+  expect(await editor.getByRole('button',{name:'Apply changes'}).evaluate(el=>getComputedStyle(el).backgroundColor)).toBe('rgb(5, 150, 105)');
+  expect(await editor.getByRole('button',{name:'Cancel'}).evaluate(el=>getComputedStyle(el).backgroundColor)).not.toBe('rgb(5, 150, 105)');
   await editor.getByLabel('Stop-loss price',{exact:true}).fill('999');await expect(editor.getByRole('alert')).toContainText('Stop-loss < Entry < Target');await expect(editor.getByRole('button',{name:'Apply changes'})).toBeDisabled();
   await editor.getByLabel('Stop-loss price',{exact:true}).fill('105.125');await editor.getByLabel('Entry time',{exact:true}).fill('2027-01-26');await expect(editor.getByRole('alert')).toContainText('timeline');await expect(editor.getByRole('button',{name:'Apply changes'})).toBeDisabled();
   await editor.getByRole('button',{name:'Red color'}).click();await editor.getByRole('button',{name:'Cancel'}).click();expect(await stored(page)).toEqual([initial]);
@@ -570,6 +572,20 @@ test('chart-first viewport fills the screen, keeps both axes, side rail and RSI 
     await page.screenshot({path:info.outputPath('chart-'+mode+'-'+width+'x'+height+'.png')});
   }
   await layout(1280,590,'normal');await layout(1500,900,'normal');await layout(844,390,'normal');await layout(390,844,'normal');
+  const collapse=tools.getByRole('toolbar',{name:'Drawing tools'}).getByRole('button',{name:'Hide drawing toolbar',exact:true});
+  const restore=tools.getByRole('button',{name:'Show drawing toolbar',exact:true});
+  const beforeMobile=(await plotBox(page)).height;await collapse.click();
+  await expect(restore).toBeVisible();await expect(restore).toBeFocused();
+  await expect.poll(async()=>(await plotBox(page)).height).toBeGreaterThan(beforeMobile+25);
+  await restore.click();await allSevenVisible(tools);await expect(collapse).toBeFocused();
+  await page.setViewportSize({width:844,height:390});
+  const beforeLandscape=(await plotBox(page)).width;await collapse.click();
+  await expect.poll(async()=>(await plotBox(page)).width).toBeGreaterThan(beforeLandscape+25);
+  await expect(restore).toBeVisible();await restore.click();await allSevenVisible(tools);
+  await page.setViewportSize({width:1280,height:590});
+  await expect.poll(()=>page.evaluate(()=>localStorage.getItem('algo_chart_drawing_rail_visible_v1'))).toBe('true');
+  expect(await modal.getByRole('button',{name:'1D',exact:true}).evaluate(el=>getComputedStyle(el).backgroundColor)).toBe('rgb(5, 150, 105)');
+  await page.setViewportSize({width:390,height:844});
   await page.evaluate(()=>{(window as any).__realFullscreen=HTMLElement.prototype.requestFullscreen;HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('fixture fallback'));};});
   await modal.getByRole('button',{name:'Maximize chart'}).click();
   await layout(390,844,'fallback');await layout(844,390,'fallback');await layout(1280,590,'fallback');

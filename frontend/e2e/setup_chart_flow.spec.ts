@@ -21,6 +21,8 @@ test('Setup Ready opens the exact plan in a focused modal; monitoring stock does
   await page.getByRole('button',{name:'Open RELIANCE setup chart'}).click();
   const modal=page.getByRole('dialog');
   await expect(modal).toBeVisible();
+  await expect.poll(async()=>{const b=await modal.boundingBox();return b&&Math.abs(b.x)<=1&&Math.abs(b.y)<=1&&Math.abs(b.width-1280)<=1&&Math.abs(b.height-800)<=1;}).toBeTruthy();
+  expect(await page.evaluate(()=>document.fullscreenElement)).toBeNull();
   await expect(modal.getByRole('link',{name:'Open in TradingView'})).toHaveAttribute('href','https://www.tradingview.com/chart/?symbol=NSE%3ARELIANCE');
   await expect(modal.getByRole('button',{name:'External TV reference'})).toHaveCount(0);
   await expect(modal.getByRole('button',{name:'TradingView reference'})).toHaveCount(0);

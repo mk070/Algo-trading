@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
-import { Cloud, MousePointer2, PencilLine, Redo2, Trash2, Undo2 } from 'lucide-react';
+import { Cloud, MousePointer2, PanelLeftClose, PanelLeftOpen, PencilLine, Redo2, Trash2, Undo2 } from 'lucide-react';
 import { DrawingPropertiesEditor } from './DrawingPropertiesEditor';
 import { ChartActionButton } from './ChartActionButton';
 import { canEditDrawing, DRAWING_COLORS } from './chartDrawingProperties';
@@ -15,7 +15,7 @@ const toolName:Record<typeof TOOLS[number],string>={
   hline:'Horizontal line',vline:'Vertical line',trendline:'Trend line',rect:'Rectangle',
   long_position:'Long position',short_position:'Short position',fib:'Fibonacci',
 };
-const iconButton='inline-flex shrink-0 items-center justify-center rounded-md w-9 h-10 sm:w-8 sm:h-8 text-slate-300 hover:bg-slate-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-35 disabled:cursor-not-allowed';
+const iconButton='inline-flex shrink-0 items-center justify-center rounded-md w-9 h-10 sm:w-8 sm:h-8 text-slate-300 hover:bg-slate-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed';
 type Point={x:number;y:number};
 type Gesture={id:number;start:Point;anchor:DrawingAnchor|null;tool:DrawingTool;original:ChartDrawing|null;handle:number|null;moved:boolean;candidate:ChartDrawing|null};
 type CloudDocument={schema_version:1;scope:DrawingScope;revision:number;drawings:ChartDrawing[]};
@@ -116,8 +116,8 @@ function moveDrawing(d:ChartDrawing,idx:number|null,start:Point,end:Point,chart:
   return {...d,anchors};
 }
 
-export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=true}:{
-  scope:DrawingScope;cloudScope:DrawingScope|null;chart:IChartApi|null;series:ISeriesApi<'Candlestick'>|null;showTools?:boolean;
+export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=true,onToggleTools}:{
+  scope:DrawingScope;cloudScope:DrawingScope|null;chart:IChartApi|null;series:ISeriesApi<'Candlestick'>|null;showTools?:boolean;onToggleTools?:()=>void;
 }){
   // Parent keys this component by scopeKey; a change never saves old marks under
   // a different instrument/timeframe/source. Legacy types still validate/load.
@@ -133,6 +133,14 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
   const [cloudRevision,setCloudRevision]=useState<number|null>(null);
   const [editingDrawing,setEditingDrawing]=useState<ChartDrawing|null>(null),editingRef=useRef<ChartDrawing|null>(null);
   const editButtonRef=useRef<HTMLButtonElement|null>(null);
+  const collapseToolsRef=useRef<HTMLButtonElement|null>(null),restoreToolsRef=useRef<HTMLButtonElement|null>(null),focusRailToggle=useRef(false);
+  const toggleTools=()=>{if(onToggleTools){focusRailToggle.current=true;onToggleTools();}};
+  useEffect(()=>{
+    if(focusRailToggle.current){
+      focusRailToggle.current=false;
+      (showTools?collapseToolsRef.current:restoreToolsRef.current)?.focus({preventScroll:true});
+    }
+  },[showTools]);
   const cloudAbort=useRef<AbortController|null>(null),toolbar=useRef<HTMLElement|null>(null);
   const primitiveRef=useRef<ReturnType<typeof drawingPrimitive>|null>(null);
   const configureInteraction=useRef<((lock:boolean)=>void)|null>(null);
@@ -393,11 +401,13 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
   const blocked=!chart||!series||cloudBusy||!!editingDrawing;
   return <section ref={toolbar} aria-label="Chart drawings" data-testid="chart-drawing-workspace" className="chart-drawing-workspace min-w-0 max-w-full flex flex-wrap items-center gap-x-3 gap-y-1">
     <div hidden={!showTools} className="chart-direct-tools flex items-center gap-0.5 flex-wrap" role="toolbar" aria-label="Drawing tools">
-      <button type="button" title="Cursor / select and pan" aria-label="Cursor / select and pan" aria-pressed={tool==='cursor'} disabled={blocked} className={iconButton+(tool==='cursor'?' bg-cyan-950 text-cyan-300 ring-1 ring-cyan-600':'')} onClick={()=>arm('cursor')}><MousePointer2 size={18}/></button>
-      {TOOLS.map(t=><button type="button" key={t} title={toolName[t]} aria-label={toolName[t]} aria-pressed={tool===t} disabled={blocked} className={iconButton+(tool===t?' bg-cyan-950 text-cyan-300 ring-1 ring-cyan-600':'')} onClick={()=>arm(tool===t?'cursor':t)}><ToolIcon tool={t}/></button>)}
+      {onToggleTools&&<ChartActionButton ref={collapseToolsRef} type="button" aria-label="Hide drawing toolbar" title="Collapse drawing toolbar (reclaim chart space)" aria-expanded={true} onActivate={toggleTools} className={iconButton+' chart-drawing-collapse border border-slate-700 bg-slate-900/80'}><PanelLeftClose size={17}/></ChartActionButton>}
+      <button type="button" title="Cursor / select and pan" aria-label="Cursor / select and pan" aria-pressed={tool==='cursor'} disabled={blocked} className={iconButton+(tool==='cursor'?' bg-indigo-950 text-indigo-300 ring-1 ring-indigo-600':'')} onClick={()=>arm('cursor')}><MousePointer2 size={18}/></button>
+      {TOOLS.map(t=><button type="button" key={t} title={toolName[t]} aria-label={toolName[t]} aria-pressed={tool===t} disabled={blocked} className={iconButton+(tool===t?' bg-indigo-950 text-indigo-300 ring-1 ring-indigo-600':'')} onClick={()=>arm(tool===t?'cursor':t)}><ToolIcon tool={t}/></button>)}
     </div>
     <div className="chart-drawing-controls flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
     <div className="chart-drawing-actions flex items-center gap-0.5 shrink-0">
+      {!showTools&&onToggleTools&&<ChartActionButton ref={restoreToolsRef} type="button" aria-label="Show drawing toolbar" title="Reopen drawing toolbar" aria-expanded={false} onActivate={toggleTools} className="chart-drawing-restore inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-900/80 px-2 min-h-[32px] text-xs text-indigo-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"><PanelLeftOpen size={17}/><span>Draw tools</span></ChartActionButton>}
       <span aria-hidden="true" className="chart-drawing-divider h-5 border-l border-slate-700 mx-1"/>
       <button type="button" title="Undo (Ctrl+Z)" aria-label="Undo" className={iconButton} disabled={!history.past.length||blocked} onClick={undo}><Undo2 size={18}/></button>
       <button type="button" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" aria-label="Redo" className={iconButton} disabled={!history.future.length||blocked} onClick={redo}><Redo2 size={18}/></button>
@@ -417,7 +427,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
       {notice}
     </p>
     {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<div className="relative shrink-0"><ChartActionButton type="button" aria-label="Drawing color" title="Change drawing color" aria-expanded={quickColor} onActivate={()=>setQuickColor(v=>!v)} disabled={blocked} className="inline-flex items-center justify-center rounded-md border border-slate-700 w-8 h-8"><span className="w-4 h-4 rounded-full" style={{backgroundColor:selectedDrawing.style.color}}/></ChartActionButton>{quickColor&&<div role="group" aria-label="Quick drawing color" className="absolute right-0 top-full z-50 flex gap-1 bg-slate-900 border border-slate-700 shadow-lg rounded-md p-1">{DRAWING_COLORS.map(c=><ChartActionButton key={c.value} type="button" aria-label={"Quick "+c.name+" color"} title={c.name} onActivate={()=>{apply({type:"update",drawing:{...selectedDrawing,style:{...selectedDrawing.style,color:c.value}}});setQuickColor(false);}} className="w-9 h-9 grid place-items-center rounded hover:bg-slate-700"><span className="w-5 h-5 rounded-full" style={{backgroundColor:c.value}}/></ChartActionButton>)}</div>}</div>}
-    {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<ChartActionButton ref={editButtonRef} type="button" aria-label="Edit drawing properties" title="Edit exact coordinates and color (double-click the drawing)" disabled={blocked} onActivate={()=>openProperties(selectedDrawing.id)} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/40 px-2 min-h-[40px] sm:min-h-[32px] text-xs text-sky-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-35"><PencilLine size={14}/>Edit</ChartActionButton>}
+    {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<ChartActionButton ref={editButtonRef} type="button" aria-label="Edit drawing properties" title="Edit exact coordinates and color (double-click the drawing)" disabled={blocked} onActivate={()=>openProperties(selectedDrawing.id)} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/40 px-2 min-h-[40px] sm:min-h-[32px] text-xs text-indigo-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 disabled:opacity-35"><PencilLine size={14}/>Edit</ChartActionButton>}
     </div>
     </div>
     {editingDrawing&&<DrawingPropertiesEditor key={editingDrawing.id} drawing={editingDrawing} scope={scope} isChartTime={isChartTime} onApply={applyProperties} onCancel={closeProperties}/>}
