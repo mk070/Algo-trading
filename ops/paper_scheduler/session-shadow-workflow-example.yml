@@ -1,0 +1,28 @@
+# EXAMPLE ONLY: outside .github/workflows; never registered by this file.
+# Bounded repository timing-test candidate, not production scheduler.
+name: F&O single-session timing shadow
+on:
+  workflow_dispatch:
+    inputs:
+      session_date:
+        description: 'Explicit verified UTC date of one regular NSE session (YYYY-MM-DD)'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: fno-single-session-shadow
+  cancel-in-progress: false
+jobs:
+  time-only:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Timing-only session, no credentials or backend calls
+        env:
+          SESSION_DATE: ${{ inputs.session_date }}
+        run: node ops/paper_scheduler/session_shadow_cli.mjs "$SESSION_DATE" --time-only

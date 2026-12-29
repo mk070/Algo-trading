@@ -3,6 +3,7 @@ import { Activity, AlertCircle, CalendarDays, ChevronDown, Clock3, LineChart, Lo
 import { API_BASE, fetchJson } from '../api/client';
 import { ChartModal, type TradeChartContext } from './ChartModal';
 import type { FnoContract } from '../types/fno';
+import { FnoSlotCoverage } from './FnoSlotCoverage';
 
 type Mode = 'fno' | 'swing';
 type CountKey = 'recorded_attempts'|'recorded_evaluations'|'open_entries_on_selected_day'|'completed_evaluations'|'verified_observations'|'signals'|'rejected'|'pending'|'cancelled'|'expired'|'expired_or_cutoff'|'entries'|'exits'|'unresolved'|'no_signal_latest';
@@ -28,6 +29,7 @@ type Monitor = {
   timing: { last_observation_at?: string | null; last_attempt_at?: string | null; last_evaluation_at?: string | null; next_intended_run_at?: string | null; market_open?: boolean | null };
   counts: Counts; coverage: {attempt_audit_complete?: boolean | null; latest_state_without_attempt_audit?: boolean | null; activity_truncated?: boolean | null; reason?: string | null};
   strategies: Strategy[]; activity: ActivityRecord[];
+  slot_coverage?: unknown;
   source_data_through_date?: string | null;
   studies?: Array<{study_id:string;name:string;status:string;start_date?:string;strategy_count?:number}>;
   job_telemetry?: {available?:boolean;reason?:string;recorded_jobs?:number|null;latest_job_at?:string|null};
@@ -224,6 +226,7 @@ export function PaperActivityMonitor({mode,refreshKey=0,onAvailable,requestedDay
       </div>
       <p className="text-[11px] text-slate-500">{mode==='fno'?'15-minute research checks, subject to scheduler delay or missed runs.':'Daily completed-session evaluation, subject to scheduler and data availability.'} Intended times are not confirmed workflow launches.</p>
       <div className="grid grid-cols-3 gap-2"><CountCell label="Recorded attempts" value={data.counts.recorded_attempts} hint={finite(data.counts.recorded_attempts)?"Audited calls":"Not yet recorded"}/><CountCell label="Completed evaluations" value={data.counts.completed_evaluations} hint={mode==='swing'&&finite(data.counts.recorded_evaluations)?`${formatCount(data.counts.recorded_evaluations)} recorded evaluations`:'Recorded completions'}/>{mode==='fno'?<CountCell label="Verified observations" value={data.counts.verified_observations} hint="Archived quotes, not runs"/>:<div className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/35 px-2.5 py-2.5"><p className="text-[11px] text-slate-400">Daily data through</p><p className="mt-1 font-semibold text-sm text-slate-100 break-words">{data.source_data_through_date?dateLabel(data.source_data_through_date):'—'}</p><p className="mt-1 text-[10px] text-slate-500">Verified date, not an intraday count</p></div>}</div>
+      {mode==='fno'&&<FnoSlotCoverage value={data.slot_coverage} stale={stale}/>}
       {data.coverage.attempt_audit_complete!==true&&<div className="text-xs text-slate-400 leading-relaxed"><b className="text-slate-200">{finite(data.counts.recorded_attempts)?'Run audit is partial.':'Run attempts not yet recorded.'}</b> {mode==='fno'?'Verified observations below have actual timestamps; an earlier scheduler trigger time is not stored.':'Daily evaluation records and scheduler attempts are separate.'} {data.coverage.latest_state_without_attempt_audit===true?'Latest saved strategy results are shown separately.':''}<details className="mt-1"><summary className="cursor-pointer text-[11px] font-medium text-slate-300">About activity evidence</summary><p className="mt-1 break-words">{data.coverage.reason||'Missing audit history is not a recorded zero.'}</p></details></div>}
       <div aria-label="Recorded signal lifecycle" className="space-y-2">
         <div className="grid grid-cols-4 gap-1.5">{lifecycle.filter(item=>['signals','rejected','entries','exits'].includes(item.key)).map(item=><CountCell key={item.key} label={item.label} value={data.counts[item.key]}/>)}</div>

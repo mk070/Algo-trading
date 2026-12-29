@@ -14,7 +14,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.models import SettingKV
 from app.fno import service
-from app.fno.archive import ARCHIVE_PREFIX
+from app.fno.archive import ARCHIVE_PREFIX, MAX_SAMPLES_PER_SESSION
+from app.fno.coverage import slot_coverage
 from app.paper_monitor import IST, UTC, utc_time, iso, day_bounds, on_day, brief, next_intended, sort_activity
 
 logger = logging.getLogger(__name__)
@@ -201,12 +202,13 @@ def monitor_summary(db, day, now, readiness):
             "paper_only": True, "config": config, "readiness": ready, "timing": timing, "counts": _counts([], events_complete=False),
             "coverage": {"attempt_audit_complete": False, "reason": "No attempt history can be reconstructed from snapshots.",
                          "latest_state_without_attempt_audit": None, "activity_truncated": False},
-            "strategies": [], "activity": [], "storage_available": False}
+            "strategies": [], "activity": [], "storage_available": False,
+            "slot_coverage": slot_coverage(day, now, [], archive_available=False)}
     start, end = day_bounds(day)
     try:
         state = service._read_state(db)
         definitions = service._definitions(state)
-        sample_rows, sample_over = _rows(db, ARCHIVE_PREFIX + day.isoformat() + ":", 24)
+        sample_rows, sample_over = _rows(db, ARCHIVE_PREFIX + day.isoformat() + ":", MAX_SAMPLES_PER_SESSION)
         attempts, attempt_over = _rows(db, ATTEMPT_PREFIX + day.isoformat() + ":", MAX_ATTEMPTS_PER_DAY)
         events, event_over = _event_rows(db, day, start, end)
         samples = [r for r in sample_rows if on_day(r.get("observed_at"), day)]
@@ -278,6 +280,7 @@ def monitor_summary(db, day, now, readiness):
                                "pending_signal": acc.get("pending_signal") if acc else None,
                                "counts": sc, "latest_candidate": c})
         return {**base, "storage_available": True, "counts": counts, "strategies": strategies,
+                "slot_coverage": slot_coverage(day, now, sample_rows, archive_available=not sample_over),
                 "activity": sort_activity(activity)[:MAX_ACTIVITY],
                 "coverage": {"attempt_audit_complete": False,
                              "reason": "Recorded attempts cover only durable endpoint audits; prior or failed-to-write attempts are unavailable. Observations count sampled slots, not workflow runs.",

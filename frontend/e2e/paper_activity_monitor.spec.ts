@@ -214,3 +214,33 @@ for(const width of [320,390,1280]) {
     expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
   });
 }
+
+test('F&O full 24-window archive coverage shows gap, current window and future separately',async({page})=>{
+  await page.setViewportSize({width:320,height:844});
+  let fail=false;
+  const start=Date.parse('2026-12-29T04:00:00Z');
+  const slots=Array.from({length:24},(_,n)=>{
+    const when=start+n*15*60_000;
+    return {slot_index:n,window_start:new Date(when).toISOString(),window_end:new Date(when+15*60_000).toISOString(),
+      intended_run_at:new Date(when+2*60_000).toISOString(),status:n===2?'VERIFIED':n===7?'AWAITING':n<7?'UNOBSERVED':'UPCOMING',
+      observation_at:n===2?'2026-12-29T04:34:59Z':null};
+  });
+  const calls=await setup(page,'fno',()=>fail?{failure:'Fixture refresh unavailable'}:{
+    ...fno,session_date:'2026-12-29',server_time:'2026-12-29T05:49:00Z',
+    slot_coverage:{status:'AVAILABLE',expected:24,intended_due:8,verified:1,unobserved:6,awaiting:1,upcoming:16,slots}
+  });
+  await page.goto('/fno-signals');
+  const panel=page.getByTestId('fno-activity-monitor'), coverage=page.getByTestId('fno-slot-coverage');
+  await expect(coverage.getByText('1 / 24 verified',{exact:true})).toBeVisible();
+  await expect(coverage.getByText('Intended checks due',{exact:false})).toContainText('8');
+  await expect(coverage.getByText('No archive 6',{exact:true})).toBeVisible();
+  await expect(coverage.getByTestId('fno-slot-0')).toHaveAttribute('aria-label','09:32 IST intended · No archived quote');
+  await expect(coverage.getByTestId('fno-slot-2')).toHaveAttribute('aria-label','10:02 IST intended · Verified quote at 10:04 IST');
+  await expect(coverage.getByTestId('fno-slot-7')).toHaveAttribute('aria-label','11:17 IST intended · Observation window open');
+  await expect(coverage.getByTestId('fno-slot-23')).toHaveAttribute('aria-label','15:17 IST intended · Upcoming window');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+  fail=true;
+  await panel.getByRole('button',{name:'Refresh F&O activity'}).click();
+  await expect(coverage.getByText('Last saved read; window statuses may be stale.',{exact:true})).toBeVisible();
+  expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
+});
