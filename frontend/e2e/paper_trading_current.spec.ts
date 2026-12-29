@@ -12,7 +12,7 @@ const fixture = {
   last_evaluation_id: null, last_evaluated_at: null, data_through_date: null,
 };
 
-async function setup(page: import('@playwright/test').Page, variant: 'empty' | 'recorded' | 'error' = 'empty') {
+async function setup(page: import('@playwright/test').Page, variant: 'empty' | 'recorded' | 'error' | 'performance' | 'partial' | 'inconsistent' = 'empty') {
   const calls: string[] = [];
   await page.route(url => !['localhost', '127.0.0.1'].includes(url.hostname), route => route.abort());
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
@@ -35,6 +35,23 @@ async function setup(page: import('@playwright/test').Page, variant: 'empty' | '
       promotion_checklists:{},disclaimer:'Fixture paper research',
     }});
     if (path === '/api/lab/study/current-study/paper') {
+      if(variant==='performance'||variant==='partial'||variant==='inconsistent')return route.fulfill({json:{
+        ...fixture,last_evaluation_id:'stored-evaluation',last_evaluated_at:'2026-12-29T12:00:00Z',data_through_date:'2026-12-29',
+        staleness:{last_data_date:'2026-12-29',missed_sessions:0,is_stale:false,status:'DONE',stale_symbols:[]},
+        daily:[
+          {strategy_id:'S01',date:'2026-12-28',total_equity:20050,cumulative_return_pct:.25,drawdown_pct:0,realized_pnl:0,unrealized_pnl:50,trades_today:0,open_positions:1},
+          {strategy_id:'S01',date:'2026-12-29',total_equity:20120,cumulative_return_pct:.6,drawdown_pct:0,realized_pnl:50,unrealized_pnl:70,trades_today:variant==='partial'?3:2,open_positions:1},
+          {strategy_id:'S05',date:'2026-12-28',total_equity:20000,cumulative_return_pct:0,drawdown_pct:0,realized_pnl:0,unrealized_pnl:0,trades_today:0,open_positions:0},
+          {strategy_id:'S05',date:'2026-12-29',total_equity:20000,cumulative_return_pct:0,drawdown_pct:0,realized_pnl:0,unrealized_pnl:0,trades_today:0,open_positions:0},
+          {strategy_id:'S99',date:'2026-12-29',total_equity:990000,cumulative_return_pct:999,drawdown_pct:0,realized_pnl:970000,unrealized_pnl:0,trades_today:99},
+        ],
+        holdings:[{id:42,strategy_id:'S01',symbol:'FIXTURE',qty:3,entry_date:'2026-12-29',entry_price:100,stop_price:95,target_price:null,planned_exit_date:'2027-01-07',unrealized_pnl:70}],
+        recent_trades:[
+          {id:1,strategy_id:'S01',symbol:'WIN_FIXTURE',side:'SELL',qty:2,exec_date:'2026-12-29',fill_price:150,entry_date:'2026-12-28',entry_price:105,stop_price:95,target_price:null,signal_date:'2026-12-24',planned_exit_date:'2026-12-29',net_pnl:80,gross_pnl:90,r_multiple:2,exit_reason:'TIME_EXIT',reason_text:'Stored time exit'},
+          {id:2,strategy_id:'S01',symbol:'LOSS_FIXTURE',side:'SELL',qty:1,exec_date:variant==='inconsistent'?'2026-12-28':'2026-12-29',fill_price:90,entry_date:'2026-12-28',entry_price:110,stop_price:95,target_price:null,net_pnl:-30,exit_reason:'GAP_THROUGH_STOP'},
+          {id:3,strategy_id:'S99',symbol:'HISTORY_FIXTURE',side:'SELL',qty:1,exec_date:'2026-12-29',fill_price:999,net_pnl:970000,exit_reason:'TIME_EXIT'},
+        ],
+      }});
       if (variant === 'recorded') {
         return route.fulfill({json: {
           ...fixture,
@@ -140,4 +157,64 @@ test('Strategy Lab Swing Paper tab opens the same saved trade chart', async ({pa
   await expect.poll(() => calls.filter(c => c === 'GET /api/lab/trade/paper/1/chart').length).toBeGreaterThan(0);
   await expect(page.locator('[data-testid="chart-ready"]')).toBeVisible();
   expect(calls.filter(c => /^(POST|PUT|PATCH|DELETE) \/api\/lab\//.test(c))).toEqual([]);
+});
+
+
+for(const width of [390,1280]){
+  test('recorded cohort performance and trade cards stay separate from other strategies at '+width+'px',async({page},testInfo)=>{
+    await page.setViewportSize({width,height:844});
+    const calls=await setup(page,'performance');
+    await page.goto('/paper-trading');
+    const panel=page.getByTestId('active-paper-study');
+    const metric=(scope:ReturnType<typeof page.getByTestId>,label:string)=>scope.getByText(label,{exact:true}).locator('..');
+    await expect(panel.getByRole('heading',{name:'Frozen strategy accounts (2)'})).toBeVisible();
+    await expect(panel.getByTestId('paper-account-S99')).toHaveCount(0);
+    await expect(metric(panel,'Aggregate net paper P&L')).toContainText('120.00');
+    await expect(metric(panel,'Recorded-session change')).toContainText('70.00');
+    await expect(metric(panel,'Closed paper trades')).toContainText('2');
+    const account=panel.getByTestId('paper-account-S01'),other=panel.getByTestId('paper-account-S05');
+    await expect(metric(account,'Closed trades')).toContainText('2');
+    await expect(metric(account,'Win rate')).toContainText('50.00%');
+    await expect(metric(account,'Net paper P&L')).toContainText('120.00');
+    await expect(metric(account,'Latest session closes')).toContainText('2');
+    await expect(metric(other,'Closed trades')).toContainText('0');
+    await expect(metric(other,'Win rate')).toContainText('N/A');
+    const holding=panel.getByTestId('paper-holding-42');
+    await expect(holding.getByText('Open holding',{exact:true})).toBeVisible();
+    await expect(metric(holding,'Model target')).toContainText('No fixed target');
+    await expect(metric(holding,'Planned exit')).toContainText('07 Jan 2027');
+    const trade=panel.getByTestId('paper-trade-1');
+    await expect(trade.getByText('Closed trade',{exact:true})).toBeVisible();
+    await expect(metric(trade,'Recorded entry')).toContainText('105.00');
+    await expect(metric(trade,'Recorded exit')).toContainText('150.00');
+    await expect(metric(trade,'Model target')).toContainText('No fixed target');
+    await expect(trade.getByText(/Exit reason: Time exit/)).toBeVisible();
+    await panel.getByTestId('paper-account-S01').screenshot({path:testInfo.outputPath('cohort-metric-card.png')});
+    await trade.screenshot({path:testInfo.outputPath('recorded-trade-card.png')});
+    const old=panel.getByTestId('paper-other-strategy-records');
+    await expect(old.getByText('HISTORY_FIXTURE',{exact:true})).not.toBeVisible();
+    await old.getByText('Other recorded strategy records (1)',{exact:true}).click();
+    await expect(old.getByText('HISTORY_FIXTURE',{exact:true})).toBeVisible();
+    await expect(old.getByText(/Outside configured cohort/)).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+    expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
+  });
+}
+
+test('bounded trade list cannot invent a full-study win rate',async({page})=>{
+  await setup(page,'partial');
+  await page.goto('/paper-trading');
+  const account=page.getByTestId('paper-account-S01');
+  await expect(account.getByText('Closed trades',{exact:true}).locator('..')).toContainText('3');
+  await expect(account.getByText('Win rate',{exact:true}).locator('..')).toContainText('Not verified');
+  await expect(account.getByText(/2 recent exit record/)).toBeVisible();
+});
+
+
+test('inconsistent daily exit evidence never displays a reconciled close count or win rate',async({page})=>{
+  await setup(page,'inconsistent');
+  await page.goto('/paper-trading');
+  const account=page.getByTestId('paper-account-S01');
+  await expect(account.getByText('Closed trades',{exact:true}).locator('..')).toContainText('Not recorded');
+  await expect(account.getByText('Win rate',{exact:true}).locator('..')).toContainText('Not verified');
 });
