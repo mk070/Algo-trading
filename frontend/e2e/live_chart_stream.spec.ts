@@ -164,6 +164,9 @@ test('selected native chart uses one owner-authenticated broker stream, suppress
     await page.getByTestId(`market-pulse-${symbol}`).click();await expect(modal.getByTestId('chart-ready')).toBeVisible();
     await expect(modal.getByTestId('chart-modal-exchange')).toHaveText('NSE');await expect(modal.getByTestId('chart-header-exchange')).toHaveText('NSE');
     await expect.poll(async()=>(await opened()).at(-1)?.symbol).toBe(symbol);
+    // Edge-to-edge modal opens under the pointer. Move off the plot so this
+    // asserts the latest quote/candle, not intentional blank-space inspection.
+    await modal.getByRole('button',{name:'Close (Esc)'}).hover();await page.clock.fastForward(250);
     await price(symbol,120);await expect(modal.getByTestId('chart-live-price')).toHaveText('120.00');
     await expect(modal.getByTestId('chart-active-candle')).toContainText('C: 120.00');
     await modal.getByRole('button',{name:'Close (Esc)'}).click();

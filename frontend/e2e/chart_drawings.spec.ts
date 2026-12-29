@@ -70,7 +70,7 @@ test('long and short visual position validate price order and actual time span; 
 import type { Page } from '@playwright/test';
 const cloudScope={instrument:'IN:NSE:RELIANCE',basis:'provider_reported_ohlc@upstox',scope:'1D'};
 const localKey=scopeKey(cloudScope);
-const fixtureBars=Array.from({length:24},(_,i)=>({time:'2026-12-'+String(i+1).padStart(2,'0'),open:100+i,high:104+i,low:98+i,close:102+i,volume:1000}));
+const fixtureBars=Array.from({length:24},(_,i)=>({time:'2026-12-'+String(i+1).padStart(2,'0'),open:100+i,high:104+i,low:98+i,close:102+i,volume:1000,rsi14:40+i%20}));
 const drawingTools=['Horizontal line','Vertical line','Trend line','Rectangle','Long position','Short position','Fibonacci'];
 function cloudFixture(){return {reads:0,writes:0,otherWrites:0,document:{schema_version:1,scope:cloudScope,revision:0,drawings:[] as any[]}};}
 async function openChart(page:Page,cloud=cloudFixture()){
@@ -193,7 +193,7 @@ test('seven direct tools only: arm without dropping, captured placement, each to
       await page.keyboard.press('Delete');await expect.poll(()=>stored(page)).toEqual([]);
       await page.keyboard.press('Control+z');await expect.poll(()=>stored(page)).toEqual([d]);
       await page.keyboard.press('Control+y');await expect.poll(()=>stored(page)).toEqual([]);
-    }else{await bar.getByRole('button',{name:'Delete drawing'}).click();await expect.poll(()=>stored(page)).toEqual([]);}
+    }else{await tools.getByRole('button',{name:'Delete drawing'}).click();await expect.poll(()=>stored(page)).toEqual([]);}
   }
   await bar.getByRole('button',{name:'Trend line'}).click();
   await page.keyboard.press('Escape');
@@ -234,7 +234,7 @@ test('trendline time/price anchors remain stable; pointer drag moves handle/body
   await page.setViewportSize({width:1050,height:840});await expect(modal.getByTestId('chart-ready')).toBeVisible();
   expect(await stored(page)).toEqual([moved]);
   await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();
-  await expect(page.getByTestId('chart-drawing-workspace')).toBeVisible();expect(await stored(page)).toEqual([moved]);
+  await expect(page.getByTestId('chart-drawing-workspace').getByRole('toolbar',{name:'Drawing tools'})).toBeVisible();expect(await stored(page)).toEqual([moved]);
 });
 test('touch drag on mobile fullscreen, two-context explicit cloud sync, no redundant writes or silent conflict overwrite',async({browser},info)=>{
   test.setTimeout(90000);
@@ -343,7 +343,7 @@ test('the post-candle blank grid supports all seven drawings without future OHLC
   await page.mouse.move(from.x,from.y);await page.mouse.wheel(0,-150);
   await expect.poll(()=>stored(page)).toEqual([saved]);
   await page.setViewportSize({width:1100,height:840});await expect(modal.getByTestId('chart-ready')).toBeVisible();expect(await stored(page)).toEqual([saved]);
-  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();await expect(page.getByTestId('chart-drawing-workspace')).toBeVisible();
+  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();await expect(page.getByTestId('chart-drawing-workspace').getByRole('toolbar',{name:'Drawing tools'})).toBeVisible();
   expect(await stored(page)).toEqual([saved]);expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
 });
 
@@ -551,4 +551,74 @@ test('mobile normal and fullscreen retain all seven icons; touch-selected drawin
     await editor.getByRole('button',{name:'Apply changes'}).tap();await expect(editor).toHaveCount(0);const expected={...original,anchors:original.anchors.map((a:any,i:number)=>({...a,price:[119.225,126.375,107.875][i]})),style:{...original.style,color:'#fbbf24'}};await expect.poll(()=>stored(page)).toEqual([expected]);
     await allSevenVisible(tools);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
   }finally{await mobile.close();}
+});
+test('chart-first viewport fills the screen, keeps both axes, side rail and RSI usable at owner desktop and landscape sizes',async({page},info)=>{
+  test.setTimeout(90000);await page.setViewportSize({width:1280,height:590});const {modal,tools}=await openChart(page);
+  const chart=modal.getByTestId('chart-ready');
+  async function layout(width:number,height:number,mode:string){
+    await page.setViewportSize({width,height});
+    await expect.poll(async()=>(await modal.boundingBox())?.width).toBeGreaterThanOrEqual(width-2);
+    await expect.poll(async()=>(await chart.boundingBox())?.height).toBeGreaterThan(height*.62);
+    await allSevenVisible(tools);
+    await expect.poll(async()=>{const b=await plotBox(page);return b.height/height;}).toBeGreaterThan(.48);
+    const plot=await plotBox(page),cb=(await chart.boundingBox())!,axis=(await chart.locator('tr').last().boundingBox())!,zone=(await modal.getByTestId('chart-timezone').boundingBox())!;
+    const panes=await chart.locator('tr').evaluateAll(rows=>rows.map(r=>{const b=r.getBoundingClientRect();return {height:b.height,y:b.y,bottom:b.bottom};}));
+    expect(cb.y+cb.height).toBeLessThanOrEqual(height+1);expect(axis.y+axis.height).toBeLessThanOrEqual(height+1);expect(zone.y+zone.height).toBeLessThanOrEqual(height+1);
+    expect(panes.some(r=>r.height>=48&&r.y>plot.y+plot.height-2&&r.bottom<height)).toBeTruthy();
+    expect(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1)).toBeTruthy();
+    console.log('VIEWPORT',mode,width,height,'plot',plot,'chart',cb,'panes',panes);
+    await page.screenshot({path:info.outputPath('chart-'+mode+'-'+width+'x'+height+'.png')});
+  }
+  await layout(1280,590,'normal');await layout(1500,900,'normal');await layout(844,390,'normal');await layout(390,844,'normal');
+  await page.evaluate(()=>{(window as any).__realFullscreen=HTMLElement.prototype.requestFullscreen;HTMLElement.prototype.requestFullscreen=function(){return Promise.reject(new Error('fixture fallback'));};});
+  await modal.getByRole('button',{name:'Maximize chart'}).click();
+  await layout(390,844,'fallback');await layout(844,390,'fallback');await layout(1280,590,'fallback');
+  const h=(await plotBox(page)).height;await modal.getByRole('button',{name:'Hide RSI',exact:true}).click();await expect.poll(async()=>(await plotBox(page)).height).toBeGreaterThan(h+35);
+  const firstWidth=(await plotBox(page)).width;await modal.getByRole('button',{name:'Hide drawing toolbar'}).click();await expect(tools.getByRole('button',{name:'Trend line',exact:true})).toBeHidden();await expect.poll(async()=>(await plotBox(page)).width).toBeGreaterThan(firstWidth+25);
+  await modal.getByRole('button',{name:'Show drawing toolbar'}).click();await allSevenVisible(tools);await modal.getByRole('button',{name:'Show RSI',exact:true}).click();
+  await modal.getByRole('button',{name:'Exit Fullscreen'}).click();await page.evaluate(()=>{HTMLElement.prototype.requestFullscreen=(window as any).__realFullscreen;});
+  await page.setViewportSize({width:1280,height:590});await modal.getByRole('button',{name:'Maximize chart'}).click();await expect.poll(()=>page.evaluate(()=>document.fullscreenElement?.getAttribute('role'))).toBe('dialog');
+  const viewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight}));await layout(viewport.width,viewport.height,'native');
+  await modal.getByRole('button',{name:'Exit Fullscreen'}).click();
+});
+test('favorite subset, dragging within plot, persistence and quick selected color undo',async({page},info)=>{
+  test.setTimeout(90000);await page.setViewportSize({width:1280,height:590});const {modal,tools,cloud}=await openChart(page);
+  await tools.getByRole('button',{name:'Manage favorite drawing tools'}).click();
+  const menu=tools.getByRole('group',{name:'Favorite drawing tools'});
+  await menu.getByLabel('Trend line',{exact:true}).check();await menu.getByLabel('Horizontal line',{exact:true}).check();
+  await menu.getByRole('button',{name:'Close favorites menu'}).click();
+  const favorite=tools.getByRole('toolbar',{name:'Floating favorite drawing tools'});await expect(favorite).toBeVisible();
+  await expect(favorite.getByRole('button',{name:'Favorite Trend line'})).toBeVisible();await expect(favorite.getByRole('button',{name:'Favorite Fibonacci'})).toHaveCount(0);
+  const grip=favorite.getByRole('button',{name:'Move favorite drawing toolbar'}),before=(await favorite.boundingBox())!,gb=(await grip.boundingBox())!,plot=await plotBox(page);
+  await drag(page,{x:gb.x+gb.width/2,y:gb.y+gb.height/2},{x:plot.x+plot.width-8,y:plot.y+plot.height-8});
+  const moved=(await favorite.boundingBox())!;expect(moved.x).toBeGreaterThan(before.x+30);expect(moved.y).toBeGreaterThan(before.y+30);expect(await stored(page)).toEqual([]);
+  expect(moved.x+moved.width).toBeLessThanOrEqual(plot.x+plot.width+1);expect(moved.y+moved.height).toBeLessThanOrEqual(plot.y+plot.height+1);
+  await favorite.getByRole('button',{name:'Favorite Horizontal line'}).click();
+  const a=await plotPoint(page,.35,.45);await page.mouse.click(a.x,a.y);await expect.poll(async()=>(await stored(page)).length).toBe(1);
+  const old=(await stored(page))[0];await tools.getByRole('button',{name:'Drawing color',exact:true}).click();await tools.getByRole('button',{name:'Quick Red color'}).click();
+  await expect.poll(async()=>(await stored(page))[0].style.color).toBe('#ef4444');
+  await tools.getByRole('button',{name:'Undo',exact:true}).click();await expect.poll(()=>stored(page)).toEqual([old]);await tools.getByRole('button',{name:'Redo',exact:true}).click();
+  await page.screenshot({path:info.outputPath('favorites-quick-color-fixture.png')});
+  await page.reload();await page.getByTestId('market-pulse-RELIANCE').click();await expect(modal.getByTestId('chart-ready')).toBeVisible();await expect(favorite).toBeVisible();
+  await page.setViewportSize({width:390,height:844});await expect.poll(async()=>{const p=await plotBox(page),f=(await favorite.boundingBox())!;return f.x>=p.x&&f.y>=p.y&&f.x+f.width<=p.x+p.width+1&&f.y+f.height<=p.y+p.height+1;}).toBeTruthy();
+  await favorite.getByRole('button',{name:'Hide favorite drawing toolbar'}).click();await expect(favorite).toBeHidden();
+  await tools.getByRole('button',{name:'Manage favorite drawing tools'}).click();await menu.getByRole('button',{name:'Show floating favorites'}).click();await menu.getByRole('button',{name:'Close favorites menu'}).click();await expect(favorite).toBeVisible();
+  expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
+});
+test('touch favorites grip moves floating panel without chart gesture, stays bounded after rotation',async({browser})=>{
+  test.setTimeout(60000);const ctx=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  try{
+    const page=await ctx.newPage();const {tools,modal,cloud}=await openChart(page);await tools.getByRole('button',{name:'Manage favorite drawing tools'}).tap();
+    const menu=tools.getByRole('group',{name:'Favorite drawing tools'});await menu.getByLabel('Rectangle',{exact:true}).tap();await menu.getByRole('button',{name:'Close favorites menu'}).tap();
+    const favorite=tools.getByRole('toolbar',{name:'Floating favorite drawing tools'});await expect(favorite).toBeVisible();
+    const grip=favorite.getByRole('button',{name:'Move favorite drawing toolbar'}),g=(await grip.boundingBox())!,before=(await favorite.boundingBox())!,p=await plotBox(page),cdp=await ctx.newCDPSession(page);
+    const end={x:p.x+p.width*.8,y:p.y+p.height*.6},start={x:g.x+g.width/2,y:g.y+g.height/2};
+    const view=await modal.getByTestId('chart-ready').getAttribute('data-view-to');
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[start]});
+    for(let i=1;i<=8;i++)await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:start.x+(end.x-start.x)*i/8,y:start.y+(end.y-start.y)*i/8}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(async()=>(await favorite.boundingBox())!.y).toBeGreaterThan(before.y+50);expect(await stored(page)).toEqual([]);expect(await modal.getByTestId('chart-ready').getAttribute('data-view-to')).toBe(view);
+    await page.setViewportSize({width:844,height:390});await expect.poll(async()=>{const b=await plotBox(page),f=(await favorite.boundingBox())!;return f.x>=b.x&&f.y>=b.y&&f.x+f.width<=b.x+b.width+1&&f.y+f.height<=b.y+b.height+1;}).toBeTruthy();
+    expect(cloud.writes).toBe(0);
+  }finally{await ctx.close();}
 });

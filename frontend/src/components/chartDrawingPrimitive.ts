@@ -131,7 +131,7 @@ export function drawingPrimitive(chart:IChartApi,series:ISeriesApi<'Candlestick'
       for(const zone of s.zones??[]){ctx.fillStyle=zone.color;ctx.globalAlpha=.14;ctx.fillRect(zone.x,zone.y,zone.w,zone.h);ctx.globalAlpha=1;}
       ctx.fillStyle=d.style.color;
       if(s.fill){ctx.globalAlpha=.09;ctx.fillRect(s.fill.x,s.fill.y,s.fill.w,s.fill.h);ctx.globalAlpha=1;}
-      for(const l of s.lines){ctx.strokeStyle=l.color??d.style.color;ctx.globalAlpha=l.opacity??1;ctx.lineWidth=positionTool(d.type)?1.5:d.style.width;ctx.beginPath();ctx.moveTo(l.a.x,l.a.y);ctx.lineTo(l.b.x,l.b.y);ctx.stroke();ctx.globalAlpha=1;}
+      for(const l of s.lines){ctx.strokeStyle=l.color??d.style.color;ctx.globalAlpha=l.opacity??1;ctx.lineWidth=positionTool(d.type)?Math.max(2,d.style.width):d.style.width;ctx.beginPath();ctx.moveTo(l.a.x,l.a.y);ctx.lineTo(l.b.x,l.b.y);ctx.stroke();ctx.globalAlpha=1;}
       for(const label of s.labels??[])labels.push({label,drawing:d});
       if(selected===d.id)handles.push({shape:s,drawing:d});
     }

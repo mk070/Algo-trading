@@ -37,6 +37,7 @@ test('dashboard requests multi-year default then pins source for older history',
   await expect(page.getByTestId('chart-ready')).toBeVisible({ timeout: 15000 });
   await expect(page.getByTestId('chart-history-coverage')).toContainText('2025-01-02');
   expect(seen.some(url => url.searchParams.get('n') === '600' && !url.searchParams.has('before'))).toBeTruthy();
+  await page.getByRole('button',{name:'Tools & data +'}).click();
   await page.getByRole('button', { name: 'Load older candles' }).click();
   await expect(page.getByTestId('chart-history-coverage')).toContainText('5 bars');
   await expect(page.getByTestId('chart-history-coverage')).toContainText('2023-01-02');

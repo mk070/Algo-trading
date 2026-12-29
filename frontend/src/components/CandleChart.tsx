@@ -63,6 +63,7 @@ export interface CandleChartProps {
   strategyOverlay?: StrategyOverlay | null;
   onClose?: () => void;
   fullHeight?: boolean;
+  modalActions?: React.ReactNode;
   /** Audit mode is a frozen, exact dataset. An empty dataset must not fall back to a stock quote. */
   auditMode?: boolean;
   /** Hidden/covered chart modal does not own a live subscription. */
@@ -122,6 +123,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   strategyOverlay: propStrategyOverlay,
   onClose,
   fullHeight = false,
+  modalActions,
   auditMode = false,
   liveEnabled = true,
   history: initialHistory,
@@ -211,6 +213,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   // Strategy Details drawer toggle
   const [showStrategyDrawer, setShowStrategyDrawer] = useState<boolean>(false);
   const [showSetupTools,setShowSetupTools]=useState(false);
+  const [showDrawingTools,setShowDrawingTools]=useState(true);
 
   const [renderTick, setRenderTick] = useState<number>(0);
 
@@ -673,6 +676,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           color: '#c084fc',
           lineWidth: 1,
           priceLineVisible: false,
+          autoscaleInfoProvider:()=>({priceRange:{minValue:0,maxValue:100}}),
         });
 
         const rsiData = cleanBars
@@ -682,6 +686,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
             value: Number(b.rsi14),
           }));
         rsiSeries.setData(rsiData);
+        rsiSeries.priceScale().applyOptions({scaleMargins:{top:.05,bottom:.05}});
 
         // Overbought (70) and Oversold (30) reference levels
         rsiSeries.createPriceLine({
@@ -821,6 +826,16 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     container.addEventListener('pointerdown', onInteraction, { passive: true });
     container.addEventListener('touchstart', onInteraction, { passive: true });
 
+    const sizeCompactPanes=(height:number)=>{
+      const panes=chart.panes();
+      if(panes.length<2)return;
+      const total=Math.max(1,height-28);
+      const indicator=Math.min(115,Math.max(64,total*.18));
+      const main=Math.max(total*.52,total-indicator*(panes.length-1));
+      panes[0].setStretchFactor(main);
+      for(const pane of panes.slice(1))pane.setStretchFactor(indicator);
+    };
+    sizeCompactPanes(chartHeight);
     // Auto-resize observer
     const resizeObserver = new ResizeObserver((entries) => {
       if (!entries || entries.length === 0 || !chartInstanceRef.current) return;
@@ -829,6 +844,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       const scale=chartInstanceRef.current.timeScale();
       const visible=scale.getVisibleRange();
       chartInstanceRef.current.resize(Math.floor(width),Math.floor(height));
+      sizeCompactPanes(height);
       // Preserve panned dates during resize rather than resetting to the live edge.
       if(visible&&userInteracted.current)try{scale.setVisibleRange(visible);}catch{}
 
@@ -987,11 +1003,11 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   const drawingIdentity=!loading&&!error&&chartBars.length?drawingScope(symbol,market,timeframe,history,auditMode,verifiedDrawingInstrument):null;
 
   return (
-    <div className={`chart-viewport-root bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden font-sans w-full ${fullHeight ? 'chart-viewport-immersive' : ''}`}>
+    <div className={`chart-viewport-root bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden font-sans w-full ${fullHeight ? 'chart-viewport-immersive' : ''} ${modalActions ? 'chart-viewport-modal' : ''}`}>
       {/* 1. Header Toolbar: Symbol, Market, Timeframe, Live Feed Status, Quote Ticker */}
       <div className="chart-primary-toolbar px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800/90 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <div className="chart-primary-items flex flex-wrap items-center gap-2 sm:gap-3">
-          <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-slate-800">
+          <div className="chart-symbol flex items-center gap-1.5 shrink-0 pl-2 border-l border-slate-800">
             <span className="font-extrabold text-white text-base tracking-tight">{symbol}</span>
             <span data-testid="chart-header-exchange" className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
               {recordedExchangeLabel ?? exchangeLabel(symbol, market)}
@@ -1001,7 +1017,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           {/* Live Price Flash Badge (Bloomberg / Brokerage Terminal Style) */}
           {!auditMode && currentPrice != null && (
             <div
-              className={`flex items-center gap-1 font-mono font-bold text-sm px-2.5 py-0.5 rounded-lg border transition-all duration-300 ${
+              className={`chart-quote flex items-center gap-1 font-mono font-bold text-sm px-2.5 py-0.5 rounded-lg border transition-all duration-300 ${
                 priceFlash === 'UP'
                   ? 'bg-emerald-950 border-emerald-500 text-emerald-300 ring-2 ring-emerald-500/50'
                   : priceFlash === 'DOWN'
@@ -1017,7 +1033,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           )}
 
           {/* Timeframe Selector with Full Resolutions */}
-          {!staticDataset ? <div className="flex items-center bg-slate-950/80 rounded-lg p-0.5 border border-slate-800">
+          {!staticDataset ? <div className="chart-timeframes flex items-center bg-slate-950/80 rounded-lg p-0.5 border border-slate-800">
             {(['1m', '5m', '15m', '1h', '1D', '1W'] as const).map((tf) => (
               <button
                 key={tf}
@@ -1037,7 +1053,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
           {!staticDataset && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" title="Open independent TradingView website; data may differ or be delayed" className="chart-secondary-link px-2.5 py-1 rounded-md border border-slate-800 text-xs text-slate-300 hover:text-white">TradingView site</a>}
 
           {/* Live / Feed Status Pill */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border bg-slate-950/60 border-slate-800">
+          <div className="chart-feed flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border bg-slate-950/60 border-slate-800">
             <span
               className={`w-2 h-2 rounded-full ${
                 feedStatus === 'LIVE'
@@ -1071,17 +1087,22 @@ export const CandleChart: React.FC<CandleChartProps> = ({
               Updated: {new Date(lastQuoteTime).toLocaleTimeString()}
             </span>
           )}
-          <button type="button" aria-label="Fit chart to loaded candles" title="Fit chart to loaded candles (reset zoom)" onClick={()=>selectRange(null)} disabled={!chartBars.length} className="chart-fit-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 disabled:opacity-40"><ScanLine className="w-3.5 h-3.5"/>Fit</button>
-          {fullHeight && <button type="button" aria-expanded={showFullscreenTools} aria-controls={secondaryToolsId} onClick={()=>setShowFullscreenTools(v=>!v)} className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Tools &amp; data {showFullscreenTools ? '−' : '+'}</button>}
+          <div className="chart-header-utilities flex items-center gap-1 shrink-0">
+          <button type="button" aria-label="Fit chart to loaded candles" title="Fit chart to loaded candles (reset zoom)" onClick={()=>selectRange(null)} disabled={!chartBars.length} className="chart-fit-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 disabled:opacity-40"><ScanLine className="w-3.5 h-3.5"/><span>Fit</span></button>
+          {(fullHeight || modalActions) && <button type="button" aria-expanded={showFullscreenTools} aria-controls={secondaryToolsId} onClick={()=>setShowFullscreenTools(v=>!v)} className="chart-more-control text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Tools &amp; data {showFullscreenTools ? '−' : '+'}</button>}
+          {(fullHeight || modalActions) && <button type="button" aria-label={prefs.showRsi?'Hide RSI':'Show RSI'} title={prefs.showRsi?'Hide RSI panel':'Show RSI panel'} aria-pressed={prefs.showRsi} onClick={()=>togglePref('showRsi')} className="chart-quick-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">{prefs.showRsi?<Eye size={14}/>:<EyeOff size={14}/>}<span>RSI</span></button>}
+          {(fullHeight || modalActions) && <button type="button" aria-label={showDrawingTools?'Hide drawing toolbar':'Show drawing toolbar'} title={showDrawingTools?'Hide drawing toolbar':'Show drawing toolbar'} aria-pressed={showDrawingTools} onClick={()=>setShowDrawingTools(v=>!v)} className="chart-quick-control flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">{showDrawingTools?<Eye size={14}/>:<EyeOff size={14}/>}<span>Draw</span></button>}
+          </div>
         </div>
+        {modalActions}
       </div>
-      <div className="border-b border-slate-800 px-2 sm:px-5 py-1.5">
+      <div className="chart-drawing-strip border-b border-slate-800 px-2 sm:px-5 py-1.5">
         {drawingIdentity ? <ChartDrawingWorkspace key={scopeKey(drawingIdentity.local)} scope={drawingIdentity.local}
           cloudScope={drawingIdentity.cloud} chart={drawingBinding?.chart??null}
-          series={drawingBinding?.series??null}/> :
+          series={drawingBinding?.series??null} showTools={showDrawingTools}/> :
           <p className="text-xs text-slate-500">Drawings available when the chart has verified candles and source identity.</p>}
       </div>
-      {fullHeight && feedStatus!=='LIVE' && !auditMode && <div className="chart-compact-warning text-[10px] text-amber-300 px-2 py-0.5">{marketOpen===false ? "Market closed — last available candles." : "Historical / delayed quotes — verify on your broker."}</div>}
+      {(fullHeight || modalActions) && feedStatus!=='LIVE' && !auditMode && <div className="chart-compact-warning text-[10px] text-amber-300 px-2 py-0.5">{marketOpen===false ? "Market closed — last available candles." : "Historical / delayed quotes — verify on your broker."}</div>}
       <div id={secondaryToolsId} data-expanded={showFullscreenTools} className="chart-secondary-tools">
 
       {/* ⚠ DELAYED DATA BANNER — always shown, prevents acting on stale chart prices */}
@@ -1294,6 +1315,8 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       </div>}
 
 
+      </div>
+      <div className="chart-strategy-info" data-expanded={showFullscreenTools}>
       {/* 3. Strategy Header Banner: VCP / Pullback Setup, Trigger, SL, Target & Trend Template */}
       {strategyData && (
         <div className="px-3 sm:px-5 py-2 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2 text-xs flex-wrap">
@@ -1464,7 +1487,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
               data-testid={isChartReady && !loading ? "chart-ready" : undefined}
               data-view-from={userPanRangeRef.current ? String(userPanRangeRef.current.from) : undefined}
               data-view-to={userPanRangeRef.current ? String(userPanRangeRef.current.to) : undefined}
-              className={`w-full ${fullHeight ? "absolute inset-0 h-full min-h-0" : planValid ? "h-full min-h-[330px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
+              className={`chart-mount w-full ${fullHeight ? "absolute inset-0 h-full min-h-0" : planValid ? "h-full min-h-[330px]" : "h-[400px] sm:h-[560px] min-h-[380px] sm:min-h-[560px]"}`}
             />
 
         {/* Strategy VCP display only. User objects are native pane primitives. */}

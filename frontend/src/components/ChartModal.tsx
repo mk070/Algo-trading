@@ -2,7 +2,7 @@ import './chartViewport.css';
 import { exchangeLabel } from '../utils/exchangeLabel';
 import type { StrategyOverlay } from '../api/client';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart3, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
+import { BarChart3, ExternalLink, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
 import { CandleChart } from './CandleChart';
 import { tradingViewChartUrl } from '../utils/tradingView';
 import { API_BASE, fetchJson, BarsHistory, CandleBar } from '../api/client';
@@ -248,12 +248,17 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
     { label: 'Exit', value: signedDate(info.exit_date), price: priceLabel(info.exit_price, market), tone: 'text-blue-300' },
   ] : [];
 
+  const modalActions = (<div className="chart-modal-actions flex items-center gap-1 shrink-0">
+            {!isTrade && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" aria-label="Open in TradingView" title="Open in TradingView" className="chart-modal-external inline-flex items-center justify-center rounded-md text-slate-300 hover:bg-slate-800"><ExternalLink size={16}/></a>}
+            <button type="button" onClick={toggleFullscreen} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label={isFullScreen ? 'Exit Fullscreen' : 'Maximize chart'} title={isFullScreen ? 'Exit Fullscreen' : 'Maximize chart'} aria-pressed={isFullScreen}>{isFullScreen ? <Minimize2 className="w-4 h-4"/> : <Maximize2 className="w-4 h-4"/>}</button>
+            <button ref={closeRef} type="button" onClick={closeChart} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label="Close (Esc)" title="Close (Esc)"><X className="w-5 h-5"/></button>
+          </div>);
   return (
-    <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm overscroll-contain ${isFullScreen ? "p-0" : "p-0 sm:p-2 md:p-4"}`} onClick={closeChart}>
+    <div className={`chart-modal-backdrop ${!isTrade ? 'chart-modal-backdrop-market' : ''} fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm overscroll-contain ${isFullScreen ? "p-0" : "p-0 sm:p-2 md:p-4"}`} onClick={closeChart}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={`${heading}: ${actualSymbol}`} tabIndex={-1}
-        className={`chart-dialog w-full min-h-0 max-h-[100dvh] bg-slate-900 shadow-2xl overflow-hidden flex flex-col ${isFullScreen ? 'chart-dialog-immersive' : `h-[100dvh] sm:h-[90dvh] sm:max-w-[92vw] sm:rounded-2xl border-0 sm:border border-slate-700/80 ${setupContext ? 'sm:!h-[96dvh] sm:!max-w-[98vw]' : ''}`}`} data-fullscreen={isFullScreen ? 'true' : 'false'}
+        className={`chart-dialog ${!isTrade ? 'chart-dialog-market' : ''} w-full min-h-0 max-h-[100dvh] bg-slate-900 shadow-2xl overflow-hidden flex flex-col ${isFullScreen ? 'chart-dialog-immersive' : `h-[100dvh] sm:h-[90dvh] sm:max-w-[92vw] sm:rounded-2xl border-0 sm:border border-slate-700/80 ${setupContext ? 'sm:!h-[96dvh] sm:!max-w-[98vw]' : ''}`}`} data-fullscreen={isFullScreen ? 'true' : 'false'}
         onClick={e => e.stopPropagation()}>
-        <div className="chart-modal-topbar flex flex-wrap items-center justify-between px-3 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900 gap-2 shrink-0">
+        <div className={`chart-modal-topbar ${!isTrade ? 'sr-only' : ''} flex flex-wrap items-center justify-between px-3 sm:px-5 py-2.5 border-b border-slate-800 bg-slate-900 gap-2 shrink-0`}>
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-indigo-950 border border-indigo-800 flex items-center justify-center text-indigo-400 shrink-0"><BarChart3 className="w-4 h-4"/></div>
             <div className="min-w-0">
@@ -265,11 +270,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
-            {!isTrade && <a href={tradingViewChartUrl(symbol, market)} target="_blank" rel="noopener noreferrer" className="text-xs rounded border border-slate-700 px-2 py-1 text-slate-300">Open in TradingView</a>}
-            <button type="button" onClick={toggleFullscreen} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label={isFullScreen ? 'Exit Fullscreen' : 'Maximize chart'} title={isFullScreen ? 'Exit Fullscreen' : 'Maximize chart'} aria-pressed={isFullScreen}>{isFullScreen ? <Minimize2 className="w-4 h-4"/> : <Maximize2 className="w-4 h-4"/>}</button>
-            <button ref={closeRef} type="button" onClick={closeChart} className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-indigo-400" aria-label="Close (Esc)" title="Close (Esc)"><X className="w-5 h-5"/></button>
-          </div>
+          {isTrade && modalActions}
         </div>
         <div role="region" aria-label="Chart and recorded details, scroll vertically" tabIndex={0} className="chart-dialog-region overflow-y-auto overflow-x-hidden flex-1 bg-slate-950 min-h-0 overscroll-contain focus-visible:outline focus-visible:outline-indigo-400">
         {isTrade && isFullScreen && <button type="button" aria-expanded={showRecordedDetails} onClick={()=>setShowRecordedDetails(v=>!v)} className="shrink-0 text-xs px-3 py-1 text-indigo-300 border-b border-slate-800">Recorded trade details {showRecordedDetails ? "−" : "+"}</button>}
@@ -296,7 +297,7 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
                 initialTimeframe={tradeData.timeframe || (fno ? '15m' : '1D')} bars={tradeData.bars}
                 auditMode recordedExchangeLabel={fno ? 'NSE' : undefined} verifiedDrawingInstrument={verifiedDrawingInstrument} history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
                 fullHeight={isFullScreen} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
-          ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen} liveEnabled={liveVisible}/>}
+          ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen} modalActions={modalActions} liveEnabled={liveVisible}/>}
         </div>
         </div>
       </div>

@@ -3,7 +3,8 @@ import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
 import { Cloud, MousePointer2, PencilLine, Redo2, Trash2, Undo2 } from 'lucide-react';
 import { DrawingPropertiesEditor } from './DrawingPropertiesEditor';
 import { ChartActionButton } from './ChartActionButton';
-import { canEditDrawing } from './chartDrawingProperties';
+import { canEditDrawing, DRAWING_COLORS } from './chartDrawingProperties';
+import { FavoriteDrawingToolbar } from './FavoriteDrawingToolbar';
 import { API_BASE, apiFetch } from '../api/client';
 import { anchorCount, createDrawing, DRAWING_LABEL, drawingReducer, emptyHistory, MAX_DRAWINGS, normalizeTime, sameDrawings, validateScopedDrawings, positionTool, validVisualPosition, visualPositionRatio, visualPriceText, validAnchor, type ChartDrawing, type DrawingAction, type DrawingAnchor, type DrawingScope, type DrawingTool, type DrawingType, type DrawingTime } from './chartDrawingModel';
 import { drawingPrimitive, hitDrawingPart } from './chartDrawingPrimitive';
@@ -115,8 +116,8 @@ function moveDrawing(d:ChartDrawing,idx:number|null,start:Point,end:Point,chart:
   return {...d,anchors};
 }
 
-export function ChartDrawingWorkspace({scope,cloudScope,chart,series}:{
-  scope:DrawingScope;cloudScope:DrawingScope|null;chart:IChartApi|null;series:ISeriesApi<'Candlestick'>|null;
+export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=true}:{
+  scope:DrawingScope;cloudScope:DrawingScope|null;chart:IChartApi|null;series:ISeriesApi<'Candlestick'>|null;showTools?:boolean;
 }){
   // Parent keys this component by scopeKey; a change never saves old marks under
   // a different instrument/timeframe/source. Legacy types still validate/load.
@@ -127,6 +128,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series}:{
   const pending=useRef<DrawingAnchor[]>([]);
   const ghost=useRef<ChartDrawing|null>(null),gesture=useRef<Gesture|null>(null);
   const [notice,setNotice]=useState('Drawings saved on this device.');
+  const [quickColor,setQuickColor]=useState(false);
   const [cloudOpen,setCloudOpen]=useState(false),[cloudBusy,setCloudBusy]=useState(false),cloudBusyRef=useRef(false);
   const [cloudRevision,setCloudRevision]=useState<number|null>(null);
   const [editingDrawing,setEditingDrawing]=useState<ChartDrawing|null>(null),editingRef=useRef<ChartDrawing|null>(null);
@@ -136,6 +138,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series}:{
   const configureInteraction=useRef<((lock:boolean)=>void)|null>(null);
   const releaseGesture=useRef<(()=>void)|null>(null);
   const selectedDrawing=history.present.find(d=>d.id===selected)??null;
+  useEffect(()=>setQuickColor(false),[selected]);
   const redraw=()=>primitiveRef.current?.setState(historyRef.current.present,selectedRef.current,pending.current,ghost.current);
   const choose=(id:string|null)=>{selectedRef.current=id;setSelectedState(id);redraw();};
   const apply=(action:DrawingAction)=>{
@@ -149,6 +152,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series}:{
   const setTool=(next:DrawingTool)=>{clearGesture();toolRef.current=next;setToolState(next);configureInteraction.current?.(false);};
   const arm=(next:DrawingTool)=>{choose(null);setTool(next);setNotice(next==='cursor'?'Cursor: pan chart freely, select a drawing to drag or resize.':(anchorCount(next)===1?'Click or drag on the chart to place.':positionTool(next)?'Click entry or drag right to set initial risk/reward.':'Drag from start to end, or click two anchors.'));};
   const resetTool=()=>setTool('cursor');
+  useEffect(()=>{if(!showTools)resetTool();},[showTools]);
   const openProperties=(id:string)=>{
     if(editingRef.current||cloudBusyRef.current)return;
     const drawing=historyRef.current.present.find(d=>d.id===id);
@@ -387,28 +391,34 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series}:{
     try{const scale=chart.timeScale();return scale.timeToIndex(time as Time,false)!==null;}catch{return false;}
   };
   const blocked=!chart||!series||cloudBusy||!!editingDrawing;
-  return <section ref={toolbar} aria-label="Chart drawings" data-testid="chart-drawing-workspace" className="min-w-0 max-w-full flex flex-wrap items-center gap-x-3 gap-y-1">
-    <div className="flex items-center gap-0.5 flex-wrap" role="toolbar" aria-label="Drawing tools">
+  return <section ref={toolbar} aria-label="Chart drawings" data-testid="chart-drawing-workspace" className="chart-drawing-workspace min-w-0 max-w-full flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div hidden={!showTools} className="chart-direct-tools flex items-center gap-0.5 flex-wrap" role="toolbar" aria-label="Drawing tools">
       <button type="button" title="Cursor / select and pan" aria-label="Cursor / select and pan" aria-pressed={tool==='cursor'} disabled={blocked} className={iconButton+(tool==='cursor'?' bg-cyan-950 text-cyan-300 ring-1 ring-cyan-600':'')} onClick={()=>arm('cursor')}><MousePointer2 size={18}/></button>
       {TOOLS.map(t=><button type="button" key={t} title={toolName[t]} aria-label={toolName[t]} aria-pressed={tool===t} disabled={blocked} className={iconButton+(tool===t?' bg-cyan-950 text-cyan-300 ring-1 ring-cyan-600':'')} onClick={()=>arm(tool===t?'cursor':t)}><ToolIcon tool={t}/></button>)}
-      <span aria-hidden="true" className="h-5 border-l border-slate-700 mx-1"/>
+    </div>
+    <div className="chart-drawing-controls flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+    <div className="chart-drawing-actions flex items-center gap-0.5 shrink-0">
+      <span aria-hidden="true" className="chart-drawing-divider h-5 border-l border-slate-700 mx-1"/>
       <button type="button" title="Undo (Ctrl+Z)" aria-label="Undo" className={iconButton} disabled={!history.past.length||blocked} onClick={undo}><Undo2 size={18}/></button>
       <button type="button" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" aria-label="Redo" className={iconButton} disabled={!history.future.length||blocked} onClick={redo}><Redo2 size={18}/></button>
       <button type="button" title="Delete selected drawing (Delete)" aria-label="Delete drawing" className={iconButton+' text-rose-300'} disabled={!selectedDrawing||selectedDrawing.locked||blocked} onClick={deleteSelected}><Trash2 size={17}/></button>
       {cloudScope&&<button type="button" title="Cloud Sync: manually upload or download drawings" aria-label="Cloud Sync" aria-expanded={cloudOpen} disabled={blocked} className={iconButton+' gap-1 !w-auto px-1.5'} onClick={()=>setCloudOpen(v=>!v)}><Cloud size={17}/><span className="text-[10px]">Sync</span></button>}
+      <FavoriteDrawingToolbar chart={chart} series={series} tools={TOOLS.map(id=>({id,name:toolName[id]}))} active={tool} disabled={blocked} onActivate={arm} renderIcon={id=><ToolIcon tool={id as typeof TOOLS[number]}/>}/>
     </div>
-    {cloudOpen&&<div className="basis-full mt-1 flex flex-wrap gap-1 items-center text-xs text-slate-400">
+    {cloudOpen&&<div className="chart-cloud-menu basis-full mt-1 flex flex-wrap gap-1 items-center text-xs text-slate-400">
       <button type="button" className="px-2 py-1.5 rounded border border-slate-700 text-slate-200 hover:bg-slate-800" onClick={()=>void sync('upload')} disabled={cloudBusy}>Upload this device</button>
       <button type="button" className="px-2 py-1.5 rounded border border-slate-700 text-slate-200 hover:bg-slate-800" onClick={()=>void sync('download')} disabled={cloudBusy}>Download to this device</button>
       <span>Explicit sync only. Local edits save automatically.</span>
     </div>}
-    <div className="basis-full sm:basis-auto min-w-0 flex-1 flex items-center gap-2">
+    <div className="chart-drawing-status basis-full sm:basis-auto min-w-0 flex-1 flex items-center gap-2">
     <p className="min-w-0 flex-1 whitespace-nowrap overflow-x-auto text-[10px] text-slate-400" role="status" title={notice}>
       {selectedDrawing&&positionTool(selectedDrawing.type)?<span className="text-slate-300 mr-2" data-testid="drawing-risk-reward">R:R {visualPositionRatio(selectedDrawing)?.toFixed(2)} | Entry {visualPriceText(selectedDrawing.anchors[0].price)} | Stop {visualPriceText(selectedDrawing.anchors[1].price)} | Target {visualPriceText(selectedDrawing.anchors[2].price)} | Visual planning only</span>:
         selectedDrawing?DRAWING_LABEL[selectedDrawing.type]+(selectedDrawing.locked?' (locked)':' selected - drag body or handles. '):positionTool(tool)?<span className="text-amber-300 mr-2">Visual planning only. No order or trade is placed.</span>:null}
       {notice}
     </p>
+    {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<div className="relative shrink-0"><ChartActionButton type="button" aria-label="Drawing color" title="Change drawing color" aria-expanded={quickColor} onActivate={()=>setQuickColor(v=>!v)} disabled={blocked} className="inline-flex items-center justify-center rounded-md border border-slate-700 w-8 h-8"><span className="w-4 h-4 rounded-full" style={{backgroundColor:selectedDrawing.style.color}}/></ChartActionButton>{quickColor&&<div role="group" aria-label="Quick drawing color" className="absolute right-0 top-full z-50 flex gap-1 bg-slate-900 border border-slate-700 shadow-lg rounded-md p-1">{DRAWING_COLORS.map(c=><ChartActionButton key={c.value} type="button" aria-label={"Quick "+c.name+" color"} title={c.name} onActivate={()=>{apply({type:"update",drawing:{...selectedDrawing,style:{...selectedDrawing.style,color:c.value}}});setQuickColor(false);}} className="w-9 h-9 grid place-items-center rounded hover:bg-slate-700"><span className="w-5 h-5 rounded-full" style={{backgroundColor:c.value}}/></ChartActionButton>)}</div>}</div>}
     {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<ChartActionButton ref={editButtonRef} type="button" aria-label="Edit drawing properties" title="Edit exact coordinates and color (double-click the drawing)" disabled={blocked} onActivate={()=>openProperties(selectedDrawing.id)} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/40 px-2 min-h-[40px] sm:min-h-[32px] text-xs text-sky-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-35"><PencilLine size={14}/>Edit</ChartActionButton>}
+    </div>
     </div>
     {editingDrawing&&<DrawingPropertiesEditor key={editingDrawing.id} drawing={editingDrawing} scope={scope} isChartTime={isChartTime} onApply={applyProperties} onCancel={closeProperties}/>}
   </section>;

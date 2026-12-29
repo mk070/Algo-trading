@@ -64,6 +64,7 @@ test('native charts and sandboxed heatmap frames never embed scripts in the auth
   await expect(chart.getByRole('link', { name: 'Open in TradingView' })).toHaveAttribute('rel', 'noopener noreferrer');
   await expect(chart.getByRole('button', { name: 'External TV reference' })).toHaveCount(0);
   await expect(chart.getByRole('button', { name: 'TradingView reference' })).toHaveCount(0);
+  await chart.getByRole('button',{name:'Tools & data +'}).click();
   await expect(chart.getByRole('button', { name: 'Zoom range 1Y' })).toBeVisible();
   await expect(chart.locator('iframe')).toHaveCount(0);
   await expect(page.locator('script[src*="tradingview.com"]')).toHaveCount(0);
