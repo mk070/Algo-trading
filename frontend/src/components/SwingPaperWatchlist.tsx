@@ -54,7 +54,34 @@ const statuses:Record<SetupStatus,{label:string;tone:string;group:Filter}> = {
 const finite=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v);
 const money=(v:unknown)=>finite(v)?v.toLocaleString('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}):'—';
 const whole=(v:unknown)=>finite(v)&&v>0&&Number.isInteger(v)?v.toLocaleString('en-IN'):'—';
-function validDate(v?:string|null){return typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(new Date(v+'T00:00:00+05:30').valueOf());}
+function validDate(v?:string|null):v is string {
+  if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return false;
+  const date=new Date(v+'T00:00:00Z');
+  // Do not accept a normalized impossible date, e.g. February 31.
+  return Number.isFinite(date.valueOf())&&date.toISOString().slice(0,10)===v;
+}
+type PendingStage = {label:string;tone:string;message:string};
+function pendingStage(s:Setup,sessionDate:string):PendingStage {
+  // The server's IST calendar date (not browser clock or price timestamp)
+  // is the comparison basis. This never infers market state or a fill.
+  const reviewTone='text-amber-200 bg-amber-950/20 border-amber-800/60';
+  if(!validDate(sessionDate)||!validDate(s.next_session)||s.next_session<=s.signal_date)return {
+    label:'Session not verified',tone:reviewTone,
+    message:'Planned session is not verified. Outcome requires a completed-session evaluation.',
+  };
+  if(s.next_session<sessionDate)return {
+    label:'Evaluation overdue / not verified',tone:reviewTone,
+    message:'Planned session has passed without a recorded outcome. Do not assume a fill or cancellation; a completed-session evaluation must verify it.',
+  };
+  if(s.next_session===sessionDate)return {
+    label:"Today's setup — Awaiting evaluation",tone:statuses.PENDING.tone,
+    message:'Planned for today. Daily paper outcome is recorded by evaluation after the planned session completes.',
+  };
+  return {
+    label:statuses.PENDING.label,tone:statuses.PENDING.tone,
+    message:'Watch only. Daily paper outcome is recorded by evaluation after the planned session completes.',
+  };
+}
 function day(v?:string|null){return validDate(v)?new Intl.DateTimeFormat('en-IN',{day:'2-digit',month:'short',year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date(v+'T00:00:00+05:30')):'Not recorded';}
 function stamp(v?:string|null){
   // A recorded date must never be converted into a midnight fill timestamp.
@@ -92,7 +119,8 @@ function Field({label,value}:{label:string;value:React.ReactNode}) {
   return <div className="min-w-0 rounded-md bg-slate-950/35 p-2"><p className="text-[11px] text-slate-400">{label}</p><p className="mt-0.5 text-sm font-semibold tabular-nums break-words text-slate-100">{value}</p></div>;
 }
 function SetupCard({setup:s,name,onActivity,sessionDate}:{setup:Setup;name:string;onActivity:(date:string)=>void;sessionDate:string}){
-  const info=statuses[s.status];
+  const pending=s.status==='PENDING'?pendingStage(s,sessionDate):null;
+  const info=pending||statuses[s.status];
   const recorded=s.exit?.recorded_at||s.fill?.recorded_at||s.outcome?.recorded_at||s.created_at;
   // Select a genuine lifecycle date, not the planned next-session date.
   const activityDay=[s.exit?.exit_date,s.fill?.entry_date,s.outcome?.session_date,s.signal_date].find(v=>validDate(v)&&v! <= sessionDate);
@@ -105,7 +133,7 @@ function SetupCard({setup:s,name,onActivity,sessionDate}:{setup:Setup;name:strin
     </div>
     <p className="text-[11px] text-slate-300">{targetNote(s.planned_target)}{s.model_exit_rule&&<span> {s.model_exit_rule}.</span>}</p>
     <p className="text-[11px] text-slate-400">Planned levels only. Stop-distance risk excludes fees and price gaps; not a fill or guaranteed loss limit.</p>
-    {s.status==='PENDING'&&<p className="text-xs text-indigo-200">Watch only. Next completed-session evaluation will record the outcome. No paper buy yet.</p>}
+    {pending&&<p className={'text-xs '+(pending.tone===statuses.PENDING.tone?'text-indigo-200':'text-amber-200')}>{pending.message}{!s.fill&&' No recorded paper buy.'}</p>}
     {s.fill&&<div className="border-t border-slate-800 pt-2 text-xs space-y-1"><p className="font-semibold text-emerald-200">Recorded paper entry · {day(s.fill.entry_date)}</p><p className="text-slate-200 tabular-nums">{money(s.fill.entry_price)} · {whole(s.fill.qty)} units</p><div className="grid grid-cols-2 gap-1.5"><Field label="Recorded fill stop-loss" value={money(s.fill.stop_price)}/><Field label={'Fill '+targetLabel(s.fill_target)} value={targetPrice(s.fill_target)}/></div><p className="text-slate-300">{targetNote(s.fill_target)}{s.fill_model_exit_rule&&<span> {s.fill_model_exit_rule}.</span>}</p><p className="text-slate-400">Daily simulated fill; exact exchange execution time not recorded.</p></div>}
     {s.exit&&<div className="border-t border-slate-800 pt-2 text-xs space-y-1"><p className="font-semibold text-slate-100">Recorded paper exit · {day(s.exit.exit_date)}</p><p className="text-slate-200 tabular-nums">Exit {money(s.exit.exit_price)} · Net paper P&amp;L {money(s.exit.net_pnl)}</p>{s.exit.reason&&<p className="text-slate-400 break-words">{s.exit.reason}</p>}</div>}
     {s.outcome?.reason&&<p className="text-xs text-slate-300 break-words">{s.outcome.reason}</p>}

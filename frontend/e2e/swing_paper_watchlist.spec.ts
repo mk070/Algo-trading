@@ -11,9 +11,17 @@ const rows=[
   {...base,order_key:'fixture-unresolved',symbol:'UNRESOLVED_FIXTURE',signal_date:older,next_session:day,planned_entry:null,stop_price:null,practical_qty:null,risk_qty:null,estimated_stop_risk:null,planned_target:{kind:'UNAVAILABLE',price:null,fixed_model_target:false},status:'UNRESOLVED',outcome:{session_date:day,status:'UNRESOLVED',reason:'Missing daily observation'}},
   {...base,order_key:'fixture-cancelled',symbol:'CANCELLED_FIXTURE',signal_date:older,next_session:day,status:'CANCELLED',outcome:{session_date:day,status:'CANCELLED',reason:'Recorded cancellation',recorded_at:serverTime}}
 ];
+const statusRows=[
+  {...base,order_key:'date-future',symbol:'FUTURE_FIXTURE',next_session:'2026-12-30'},
+  {...base,order_key:'date-today',symbol:'TODAY_FIXTURE',next_session:'2026-12-29'},
+  {...base,order_key:'date-overdue',symbol:'OVERDUE_FIXTURE',signal_date:older,next_session:'2026-12-28'},
+  {...base,order_key:'date-missing',symbol:'MISSING_FIXTURE',next_session:null},
+  {...base,order_key:'date-invalid',symbol:'INVALID_FIXTURE',next_session:'2026-02-31'},
+  {...base,order_key:'date-impossible',symbol:'IMPOSSIBLE_FIXTURE',next_session:day},
+];
 const monitor={paper_only:true,session_date:day,server_time:serverTime,storage_available:true,config:{paper_enabled:false},readiness:{status:'NOT_READY',reason:'LAB_PAPER_DISABLED'},timing:{},counts:{},coverage:{attempt_audit_complete:false},strategies:[],activity:[]};
 const study={id:'study-fixture',name:'Fixture study',status:'ACTIVE',capital:20000,is_test:false,start_date:day,risk_pct:.5,max_positions:5};
-async function setup(page:Page,variation:'rows'|'empty'|'unavailable'|'invalid'='rows'){
+async function setup(page:Page,variation:'rows'|'empty'|'unavailable'|'invalid'|'session-statuses'='rows'){
   const calls:string[]=[];
   await page.route(url=>!['localhost','127.0.0.1'].includes(url.hostname),r=>r.abort());
   await page.route(url=>url.pathname.startsWith('/api/'),async r=>{
@@ -22,6 +30,7 @@ async function setup(page:Page,variation:'rows'|'empty'|'unavailable'|'invalid'=
     switch(u.pathname){
       case '/api/lab/paper-watchlist':
         if(variation==='unavailable')return r.fulfill({status:503,json:{detail:'Fixture unavailable'}});
+        if(variation==='session-statuses')return r.fulfill({json:{server_time:'2026-12-29T04:21:00Z',session_date:'2026-12-29',source_data_through_date:day,storage_available:true,coverage:{history_complete:false},setups:statusRows}});
         return r.fulfill({json:{server_time:serverTime,session_date:day,source_data_through_date:day,storage_available:true,coverage:{history_complete:false,reason:'Limited recorded history'},setups:variation==='empty'?[]:variation==='invalid'?[{...base,status:'SYNTHETIC'}]:rows}});
       case '/api/lab/monitor':return r.fulfill({json:{...monitor,session_date:u.searchParams.get('day')||day}});
       case '/api/lab/study':return r.fulfill({json:[study]});
@@ -46,9 +55,9 @@ for(const width of [320,390,1280]){
     const pending=watchlist.getByTestId('paper-setup-fixture-pending');
     await expect(pending.getByText('Fixture Swing rule',{exact:true})).toBeVisible();
     await expect(pending.getByText('Waiting for next session',{exact:true})).toBeVisible();
-    await expect(pending.getByText('Planned session',{exact:false})).toContainText('29 Dec 2026');
+    await expect(pending.getByText('Planned session 29 Dec 2026',{exact:true})).toContainText('29 Dec 2026');
     await expect(pending.getByText('Est. stop risk',{exact:true}).locator('..')).toContainText('50.00');
-    await expect(pending.getByText(/No paper buy yet/)).toBeVisible();
+    await expect(pending.getByText(/No recorded paper buy/)).toBeVisible();
     await expect(pending.getByText('2R reference target',{exact:true}).locator('..')).toContainText('110.00');
     await expect(pending.getByText(/2R reference, not model exit. No fixed target/)).toBeVisible();
     await expect(pending.getByText(/Model exit: stop or time exit/)).toBeVisible();
@@ -90,3 +99,33 @@ for(const variant of ['empty','unavailable','invalid'] as const){
     expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
   });
 }
+
+
+test.describe('calendar-aware pending setups',()=>{
+  test.use({timezoneId:'America/Los_Angeles'});
+  test('IST server date distinguishes today, future, overdue and unknown without inferring an entry',async({page})=>{
+    await page.clock.setFixedTime(new Date('2026-12-29T04:21:00Z'));
+    await page.setViewportSize({width:390,height:844});
+    const calls=await setup(page,'session-statuses');
+    await page.goto('/paper-trading');
+    const watchlist=page.getByTestId('swing-paper-watchlist');
+    const card=(key:string)=>watchlist.getByTestId('paper-setup-date-'+key);
+    await expect(watchlist.locator('article')).toHaveCount(6);
+    await expect(card('future').getByText('Waiting for next session',{exact:true})).toBeVisible();
+    await expect(card('today').getByText("Today's setup — Awaiting evaluation",{exact:true})).toBeVisible();
+    await expect(card('today').getByText(/Planned for today.*after the planned session completes/)).toBeVisible();
+    await expect(card('today').getByText(/No recorded paper buy/)).toBeVisible();
+    await expect(card('overdue').getByText('Evaluation overdue / not verified',{exact:true})).toBeVisible();
+    await expect(card('overdue').getByText(/Do not assume a fill or cancellation/)).toBeVisible();
+    for(const key of ['missing','invalid','impossible']){
+      await expect(card(key).getByText('Session not verified',{exact:true})).toBeVisible();
+      await expect(card(key).getByText(/Outcome requires a completed-session evaluation/)).toBeVisible();
+    }
+    await expect(watchlist.getByText('Paper entry recorded',{exact:true})).toHaveCount(0);
+    await expect(watchlist.getByText('Paper exit recorded',{exact:true})).toHaveCount(0);
+    await expect(watchlist.getByRole('button',{name:'Waiting (6)'})).toBeVisible();
+    expect(calls.filter(c=>c==='GET /api/lab/paper-watchlist')).toHaveLength(1);
+    expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+  });
+});
