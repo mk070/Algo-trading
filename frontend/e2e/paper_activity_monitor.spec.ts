@@ -7,7 +7,7 @@ const contract={instrument_key:'NSE_FO|1234',option_type:'CE',strike:25000,expir
 const config={paper_enabled:true,provider_configured:true,telegram_enabled:true,telegram_configured:true,alerts_enabled:true};
 const ready={status:'READY',reason:'Recorded evaluation evidence only',calendar_open:true,calendar_verified:true,run_allowed:true};
 const counts={recorded_attempts:3,completed_evaluations:2,verified_observations:1,signals:1,rejected:1,pending:0,cancelled:1,expired:null,expired_or_cutoff:1,entries:0,exits:0,unresolved:0,no_signal_latest:1};
-const fno={session_date:day,server_time:now,config,readiness:ready,paper_only:true,timing:{last_observation_at:'2026-12-28T04:02:00Z',last_attempt_at:'2026-12-28T04:17:00Z',last_evaluation_at:'2026-12-28T04:16:00Z',next_intended_run_at:'2026-12-28T04:32:00Z'},counts,
+const fno={storage_available:true,session_date:day,server_time:now,config,readiness:ready,paper_only:true,timing:{last_observation_at:'2026-12-28T04:02:00Z',last_attempt_at:'2026-12-28T04:17:00Z',last_evaluation_at:'2026-12-28T04:16:00Z',next_intended_run_at:'2026-12-28T04:32:00Z'},counts,
   coverage:{attempt_audit_complete:false,reason:'Only recorded calls; historical attempts are not reconstructed.'},
   strategies:[{strategy_id:'RULE_FIXTURE',name:'Fixture rule',enabled:true,revision:1,pnl_scope:'PAPER_ACCOUNT_LIFETIME',balance_as_of_at:'2026-12-28T04:02:00Z',status:'NO_SIGNAL',reason:'No completed-candle trigger',cash:null,equity:null,realized_pnl:null,counts}],
   activity:[{at:'2026-12-28T04:17:00Z',kind:'ATTEMPT',status:'FAILED',reason:'Scheduler request failed; outcome not recorded'},
@@ -43,6 +43,10 @@ test('mobile F&O audit separates attempts, completions and one observed archive 
   await expect(cell(panel,'Recorded attempts')).toContainText('3');
   await expect(cell(panel,'Completed evaluations')).toContainText('2');
   await expect(cell(panel,'Verified observations')).toContainText('1');
+  const pipeline=panel.getByLabel('F&O opportunity pipeline');
+  await expect(pipeline.getByText('1 verified windows',{exact:true})).toBeVisible();
+  await expect(pipeline.getByText('Not separately counted',{exact:true})).toHaveCount(2);
+  await expect(pipeline.getByText('07 · Simulated entry').locator('..')).toContainText('0');
   await expect(cell(panel,'Paper entries')).toContainText('0');
   await expect(cell(panel,'Next intended run')).toContainText('10:02 IST');
   await expect(cell(panel,'Last evaluation result')).toContainText('09:46 IST');
@@ -102,6 +106,10 @@ test('Swing mobile daily monitor never fabricates intraday observation count or 
   await expect(cell(panel,'Recorded attempts')).toContainText('—');
   await expect(cell(panel,'Completed evaluations')).toContainText('1');
   await expect(panel.getByText('Verified observations',{exact:true})).toHaveCount(0);
+  const pipeline=panel.getByLabel('Swing opportunity pipeline');
+  await expect(pipeline.getByText('Not evaluated prospectively',{exact:true})).toHaveCount(2);
+  await expect(pipeline.getByText('1 open holdings',{exact:true})).toBeVisible();
+  await expect(pipeline.getByText('Use shadow scope',{exact:true})).toBeVisible();
   await expect(panel.getByText('Waiting for daily finalization',{exact:true})).toBeVisible();
   await expect(panel.getByText('Daily data through',{exact:true}).locator('..')).toContainText('24 Dec 2026');
   await expect(cell(panel,'Paper entries')).toContainText('—');

@@ -227,3 +227,27 @@ def test_explicit_local_sample_is_owner_scoped_and_never_automatic(monkeypatch):
     sample.assert_awaited_once_with(STUDY)
     remote=TestClient(app,client=("192.0.2.10",12345))
     assert remote.post(path+"sample",params={"study_id":STUDY},headers=auth).status_code==403
+
+
+def test_scope_preview_is_read_only_owner_local_no_market_demand(monkeypatch,seeded):
+    monkeypatch.setattr(settings,"app_token","shadow-fixture-owner")
+    monkeypatch.setattr(settings,"env","test")
+    monkeypatch.setattr(settings,"swing_shadow_observer_enabled",True)
+    plan=shadow.load_plan(seeded,STUDY,NOW)
+    load=MagicMock(return_value=plan)
+    monkeypatch.setattr(shadow,"read_plan",load)
+    subscribe=MagicMock(side_effect=AssertionError("no market demand"))
+    monkeypatch.setattr(shadow.hub,"subscribe",subscribe)
+    client=TestClient(app,client=("127.0.0.1",12345))
+    path="/api/lab/swing-shadow/scope"
+    auth={"Authorization":"Bearer shadow-fixture-owner"}
+    assert client.get(path,params={"study_id":STUDY}).status_code==401
+    result=client.get(path,params={"study_id":STUDY},headers=auth).json()
+    assert result["status"]=="READY" and result["symbols"]==["FIXTURE"] and result["target_count"]==2
+    assert result["symbol_cap"]==8 and result["target_cap"]==24 and result["records"]==[]
+    load.assert_called_once();subscribe.assert_not_called()
+    remote=TestClient(app,client=("192.0.2.10",12345))
+    assert remote.get(path,params={"study_id":STUDY},headers=auth).json()["status"]=="DISABLED"
+    monkeypatch.setattr(settings,"swing_shadow_observer_enabled",False)
+    assert client.get(path,params={"study_id":STUDY},headers=auth).json()["status"]=="DISABLED"
+    load.assert_called_once();subscribe.assert_not_called()

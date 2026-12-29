@@ -65,7 +65,7 @@ export function SwingShadowObserver({studyId,refreshKey}:{studyId:string;refresh
     {error&&<p className="text-xs text-amber-300">Observer evidence unavailable; this does not mean no setup, no signal or no price observed.</p>}
     {current?.enabled===false&&<p className="text-xs text-slate-400">No observation sample initiated. Enable only in the private local backend after approval. No hosted activation.</p>}
     {current?.enabled&&current.status==='NO_SAMPLE'&&<p className="text-xs text-slate-400">No memory-only sample stored; missing evidence is not a no-signal result.</p>}
-    {current?.enabled&&<LocalShadowSession studyId={studyId} refreshKey={refreshKey}/>}
+    {current?.enabled&&<><ScopePreview studyId={studyId}/><LocalShadowSession studyId={studyId} refreshKey={refreshKey}/></>}
     {current?.reason&&<p className="text-xs text-slate-400 break-words">{human(current.reason)}</p>}
     {current?.session_date&&<p className="text-[11px] text-slate-400">Sample session {current.session_date} · Setup evidence through {current.data_through_date||'Not recorded'} · Captured {stamp(current.started_at)} to {stamp(current.finished_at)}. Memory only; lost on restart.</p>}
     {current?.status==='SAMPLE_FINISHED'&&<p className="text-xs text-slate-300"><b>{current.observed_target_count??'—'}/{current.target_count??'—'}</b> eligible targets had at least one sample · {current.excluded_count??'—'} excluded · sampled targets do not establish full session coverage.</p>}
@@ -99,5 +99,24 @@ function LocalShadowSession({studyId,refreshKey}:{studyId:string;refreshKey:numb
     <div className="flex flex-wrap gap-2"><button type="button" disabled={busy||current?.status==='RUNNING'} onClick={()=>void call('start')} className="min-h-[44px] px-3 rounded-md border border-indigo-700 text-xs text-indigo-200 disabled:opacity-50">Start local shadow session</button><button type="button" disabled={busy||current?.status!=='RUNNING'} onClick={()=>void call('stop')} className="min-h-[44px] px-3 rounded-md border border-slate-600 text-xs text-slate-200 disabled:opacity-50">Stop local shadow session</button><button type="button" disabled={busy} onClick={()=>void call('status')} className="min-h-[44px] px-3 rounded-md border border-slate-600 text-xs text-slate-200 disabled:opacity-50">Read session status</button></div>
     <p className="text-xs text-slate-300">{error?'Session status unavailable':current?human(current.status):'Reading session status'} {current?.reason&&' — '+human(current.reason)}</p>
     {current?.slots_total!==undefined&&<><p className="text-xs text-slate-300">Attempted {current.attempted??0}/{current.slots_total} windows · All targets observed {current.observed_windows??0} · Partial {current.partial_windows??0} · Unavailable {current.unavailable_windows??0} · Missed {current.missed_windows??0}</p><p className="text-xs text-slate-400">Started {stamp(current.started_at)} · Last window {stamp(current.last_window_at)} · Cutoff {stamp(current.cutoff_at)}</p><p className="text-xs text-slate-400">Latest window {human(current.last_window_status)} {current.last_window_reason&&' — '+human(current.last_window_reason)}</p></>}
+  </div>;
+}
+
+type ScopeEvidence=Evidence&{symbols:string[];symbol_cap:number;target_cap:number;target_count?:number;excluded_count?:number};
+function ScopePreview({studyId}:{studyId:string}) {
+  const [scope,setScope]=useState<ScopeEvidence|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(false);
+  const preview=async()=>{
+    setBusy(true);setError(false);setScope(null);
+    try{
+      const d=validated(await fetchJson<unknown>(API_BASE+'/lab/swing-shadow/scope?study_id='+encodeURIComponent(studyId)),studyId) as ScopeEvidence;
+      if(!Array.isArray(d.symbols)||!d.symbols.every(s=>typeof s==='string'&&/^[A-Z0-9][A-Z0-9&-]{0,39}$/.test(s))||d.symbol_cap!==8||d.target_cap!==24||d.symbols.length>d.symbol_cap)throw new Error('Unverified scope');
+      setScope(d);
+    }catch{setError(true);}finally{setBusy(false);}
+  };
+  return <div className="rounded-md border border-slate-800 p-3 space-y-2" aria-label="Local watch scope">
+    <h3 className="text-sm font-semibold text-slate-100">Active watch scope</h3><p className="text-xs text-slate-400">Only certified current pending setups and open holdings; max 8 unique NSE equities and 24 study target rows. No whole-universe scan. Over-cap scope is blocked, not silently narrowed. Preview only; does not activate monitoring or resolve live instruments.</p>
+    <button type="button" disabled={busy} onClick={()=>void preview()} className="min-h-[44px] px-3 rounded-md border border-slate-600 text-xs text-slate-200 disabled:opacity-50">Review eligible scope</button>
+    {error&&<p className="text-xs text-amber-300">Scope read unavailable; no evidence of an empty watchlist.</p>}
+    {scope&&<><p className="text-xs text-slate-200">{human(scope.status)} {scope.reason&&' — '+human(scope.reason)}</p>{scope.status==='READY'&&<p className="text-xs text-slate-300">{scope.symbols.length}/{scope.symbol_cap} symbols · {scope.target_count??'Unknown'}/{scope.target_cap} target rows · {scope.excluded_count??'Unknown'} excluded · {scope.symbols.join(', ')}</p>}<p className="text-[11px] text-slate-400">Session {scope.session_date||'Not verified'} · Setup data through {scope.data_through_date||'Not verified'}. Preview is not live market identity or signal certification; scope revalidated before each sample.</p></>}
   </div>;
 }

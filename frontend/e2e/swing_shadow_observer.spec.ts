@@ -19,6 +19,7 @@ async function fixture(page:Page,enabled:boolean){
       case '/api/lab/swing-shadow/session/start': sessionStatus='RUNNING'; return r.fulfill({json:{...common,enabled:true,status:sessionStatus,records:[],slots_total:375,attempted:1,observed_windows:0,unavailable_windows:1,missed_windows:45}});
       case '/api/lab/swing-shadow/session/stop': sessionStatus='STOPPED'; return r.fulfill({json:{...common,enabled:true,status:sessionStatus,records:[]}});
       case '/api/lab/swing-shadow/session/status': return r.fulfill({json:{...common,enabled:true,status:sessionStatus,records:[]}});
+      case '/api/lab/swing-shadow/scope':return r.fulfill({json:{...common,enabled:true,status:'READY',records:[],symbols:['FIXTURE'],symbol_cap:8,target_cap:24,target_count:2,excluded_count:0,session_date:'2026-12-29'}});
       case '/api/lab/swing-shadow/status':return r.fulfill({json:{...common,enabled,status:enabled?'NO_SAMPLE':'DISABLED',records:[]}});
       case '/api/lab/swing-shadow/sample':return r.fulfill({json:{...common,enabled:true,status:'SAMPLE_FINISHED',session_date:'2026-12-29',data_through_date:'2026-12-28',started_at:'2026-12-29T04:21:00Z',finished_at:'2026-12-29T04:21:20Z',coverage:'PARTIAL_TARGET_SAMPLE',target_count:2,observed_target_count:1,excluded_count:0,records:[
           {...target,target_id:'observed-fixture',symbol:'OBSERVED_FIXTURE',state:'PRICE_OBSERVED',reason:null,sample_count:1,last:observation},
@@ -79,4 +80,16 @@ test('local shadow session explicitly starts and stops without chart subscriptio
   await expect(panel.getByText('Stopped',{exact:true})).toBeVisible();
   expect(requests.filter(c=>c.startsWith('POST '))).toEqual(['POST /api/lab/swing-shadow/session/start','POST /api/lab/swing-shadow/session/stop']);
   expect(marketRequests.filter(c=>/OBSERVED_FIXTURE|MISSING_FIXTURE/.test(c))).toEqual([]);
+});
+
+test('scope preview reads only bounded persisted symbols; no auto launch or quote demand',async({page})=>{
+  const {requests,marketRequests}=await fixture(page,true);
+  await page.goto('/paper-trading');const panel=page.getByLabel('Local watch scope');
+  await expect(panel.getByRole('button',{name:'Review eligible scope'})).toBeVisible();
+  expect(requests.filter(c=>c.includes('/swing-shadow/scope'))).toEqual([]);
+  await panel.getByRole('button',{name:'Review eligible scope'}).click();
+  await expect(panel.getByText(/1\/8 symbols · 2\/24 target rows/)).toContainText('FIXTURE');
+  expect(requests.filter(c=>c.includes('/swing-shadow/scope'))).toEqual(['GET /api/lab/swing-shadow/scope']);
+  expect(requests.filter(c=>c.startsWith('POST '))).toEqual([]);
+  expect(marketRequests.filter(c=>/FIXTURE/.test(c))).toEqual([]);
 });

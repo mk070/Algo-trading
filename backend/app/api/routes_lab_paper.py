@@ -457,6 +457,24 @@ def _shadow_envelope(result, *, enabled):
             "automated":False, "candidate_validation":"NOT_EVALUATED", "risk_validation":"NOT_EVALUATED"}
 
 
+@router.get("/swing-shadow/scope", dependencies=[Depends(require_monitor_owner)])
+def swing_shadow_scope(request: Request, response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    """Explicit preview of current persisted scope; no provider resolution or demand."""
+    response.headers["Cache-Control"]="private, no-store"
+    from app.lab.swing_shadow import MAX_ROWS, MAX_SYMBOLS, now_utc, read_plan
+    base={"study_id":study_id,"symbol_cap":MAX_SYMBOLS,"target_cap":MAX_ROWS,"records":[],"symbols":[]}
+    if not _shadow_available(request):
+        return _shadow_envelope({**base,"status":"DISABLED"}, enabled=False)
+    try:
+        plan=read_plan(study_id,now_utc())
+        result={**base,"status":plan.status,"reason":plan.reason,"session_date":plan.session_date,
+                "data_through_date":plan.data_through_date,"excluded_count":plan.excluded_count,
+                "target_count":len(plan.targets),"symbols":sorted({target.symbol for target in plan.targets})}
+    except Exception:
+        result={**base,"status":"UNAVAILABLE","reason":"SCOPE_READ_UNAVAILABLE"}
+    return _shadow_envelope(result, enabled=True)
+
+
 @router.get("/swing-shadow/status", dependencies=[Depends(require_monitor_owner)])
 def swing_shadow_status(request: Request, response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
     """Read memory-only evidence, never demand a provider connection."""
