@@ -1,0 +1,5 @@
+# Exact, reviewed non-secret historical findings only. No rule or path allowlist.
+# Offline synthetic pytest token assigned via monkeypatch, never a deployed credential.
+fa0d2887d3afff6b2d25835ccb3478603a5ffae5:backend/tests/test_owner_browser_session.py:generic-api-key:14
+# Frontend localStorage key name, not a token or credential.
+fa0d2887d3afff6b2d25835ccb3478603a5ffae5:frontend/src/api/ownerBrowserSession.ts:generic-api-key:6
