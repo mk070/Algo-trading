@@ -729,7 +729,7 @@ test('Path cancel, favorite activation and real mobile touch Finish without dupl
     await page.setViewportSize({width:844,height:390});await expect(modal.getByTestId('chart-ready')).toBeVisible();await allToolsVisible(tools);
   }finally{await mobile.close();}
 });
-import {visualPriceText} from '../src/components/chartDrawingModel';
+import {axisPriceText} from '../src/components/chartAxisBadges';
 
 async function captureChartCanvas(page:Page){
   await page.addInitScript(()=>{
@@ -757,7 +757,7 @@ test('selected drawing exact price badges and dashed precision guide on desktop,
   await expect.poll(async()=>page.evaluate(()=> (window as any).__canvasQA.texts.some((t:any)=>/\d{2} [A-Za-z]{3} 202[67]/.test(t.text)))).toBeTruthy();
   await modal.screenshot({path:info.outputPath('precision-guide-desktop.png')});
   await drag(page,p1,p2);await expect.poll(async()=> (await stored(page)).length).toBe(1);
-  const anchors=(await stored(page))[0].anchors;expect(anchors.every((a:any)=>a.time>fixtureBars.at(-1)!.time)).toBeTruthy();const prices=anchors.map((a:any)=>visualPriceText(a.price));
+  const anchors=(await stored(page))[0].anchors;expect(anchors.every((a:any)=>a.time>fixtureBars.at(-1)!.time)).toBeTruthy();const prices=anchors.map((a:any)=>axisPriceText(a.price));
   await expect.poll(async()=> (await axisText(page)).filter(t=>prices.includes(t))).toEqual(expect.arrayContaining(prices));
   await modal.screenshot({path:info.outputPath('selected-axis-prices-desktop.png')});
   const before=await stored(page);await page.mouse.move(10,10);await resetTrace(page);await page.keyboard.press('Escape');
@@ -777,11 +777,60 @@ test('mobile touch drawing guide, exact selected position levels, landscape with
     await modal.screenshot({path:info.outputPath('precision-touch-portrait.png')});
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await expect.poll(async()=> (await stored(page)).length).toBe(1);const present=await stored(page);
-    const values=present[0].anchors.map((a:any)=>visualPriceText(a.price));
+    const values=present[0].anchors.map((a:any)=>axisPriceText(a.price));
     await expect.poll(async()=> (await axisText(page)).filter(t=>values.includes(t))).toEqual(expect.arrayContaining(values));
     await page.setViewportSize({width:844,height:390});await expect.poll(async()=> (await modal.boundingBox())?.width).toBe(844);
     await modal.screenshot({path:info.outputPath('selected-position-landscape.png')});
     expect(await stored(page)).toEqual(present);expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
     expect(await page.evaluate(()=>visualViewport?.scale)).toBe(1);
   } finally {await context.close();}
+});
+
+test('landscape touch selection and moving horizontal guide keep plot bounds fixed, with floating edit controls',async({browser},info)=>{
+  test.setTimeout(120000);
+  const context=await browser.newContext({viewport:{width:844,height:390},hasTouch:true,isMobile:true,deviceScaleFactor:2});
+  try{
+    const page=await context.newPage();const {modal,tools,cloud}=await openChart(page);
+    const cdp=await context.newCDPSession(page);
+    const baseline=await plotBox(page);
+    const assertSameBounds=async()=>{
+      const b=await plotBox(page);
+      for(const k of ['x','y','width','height'] as const)expect(Math.abs(b[k]-baseline[k]),k).toBeLessThanOrEqual(1);
+      expect(await page.evaluate(()=>visualViewport?.scale)).toBe(1);
+    };
+    await tools.getByRole('button',{name:'Horizontal line',exact:true}).tap();
+    await assertSameBounds();
+    const a=await plotPoint(page,.35,.40),b=await plotPoint(page,.58,.54);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[a]});
+    for(let i=1;i<=8;i++){
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:a.x+(b.x-a.x)*i/8,y:a.y+(b.y-a.y)*i/8}]});
+      await assertSameBounds();
+    }
+    expect(await stored(page)).toEqual([]);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(async()=> (await stored(page)).length).toBe(1);
+    await expect(tools.getByTestId('selected-drawing-overlay')).toBeVisible();
+    const now=(await stored(page))[0];
+    await assertSameBounds();
+    const handle=await handleAt(page,b);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[handle]});
+    for(let i=1;i<=6;i++){
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:handle.x,y:handle.y-i*4}]});
+      await assertSameBounds();
+    }
+    expect((await stored(page))[0]).toEqual(now);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(async()=> (await stored(page))[0].anchors[0].price).not.toBe(now.anchors[0].price);
+    await assertSameBounds();
+    await expect(tools.getByTestId('selected-drawing-overlay').getByRole('button',{name:'Edit drawing properties'})).toBeVisible();
+    await modal.screenshot({path:info.outputPath('landscape-stable-selected-overlay.png')});
+    expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
+  }finally{await context.close();}
+});
+
+test('axis labels display consistent currency precision without changing raw prices',()=>{
+  expect(axisPriceText(4817.289)).toBe('4,817.29');
+  expect(axisPriceText(855.9050377807616)).toBe('855.91');
+  expect(axisPriceText(830.9645994081263)).toBe('830.96');
+  expect(axisPriceText(0.1234)).toBe('0.1234');
 });

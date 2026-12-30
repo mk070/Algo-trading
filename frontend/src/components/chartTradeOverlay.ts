@@ -1,5 +1,4 @@
-import { axisBadge } from './chartAxisBadges';
-import { visualPriceText } from './chartDrawingModel';
+import { axisBadge, axisPriceText } from './chartAxisBadges';
 import type { CandleBar, StrategyOverlay } from '../api/client';
 import type { Time, IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer } from 'lightweight-charts';
 
@@ -117,7 +116,7 @@ export function recordedPositionPrimitive(chart:IChartApi,series:ISeriesApi<'Can
   const {entry,stop,target,exit,entryTime,endTime,direction,status}=position;
   const sign=direction==='LONG'?1:-1;
   const levels=[{price:entry,color:'#64748b'},...(stop!=null?[{price:stop,color:'#f43f5e'}]:[]),...(target!=null?[{price:target,color:'#10b981'}]:[]),...(exit!=null?[{price:exit,color:'#60a5fa'}]:[])];
-  const badges=levels.filter((l,i)=>levels.findIndex(other=>other.price===l.price)===i).map(l=>axisBadge(()=>series.priceToCoordinate(l.price),visualPriceText(l.price),l.color,()=>chart.paneSize(0).height));
+  const badges=levels.filter((l,i)=>levels.findIndex(other=>other.price===l.price)===i).map(l=>axisBadge(()=>series.priceToCoordinate(l.price),axisPriceText(l.price),l.color,()=>chart.paneSize(0).height));
   const renderer:IPrimitivePaneRenderer={draw(canvas){
     const x1=chart.timeScale().timeToCoordinate(entryTime),x2=chart.timeScale().timeToCoordinate(endTime),yEntry=series.priceToCoordinate(entry);
     if(x1==null||x2==null||yEntry==null)return;
@@ -191,7 +190,7 @@ export function plannedSetupPrimitive(chart:IChartApi, series:ISeriesApi<'Candle
   const entry=plan.trigger!, stop=visible.stop ? plan.stop : null;
   const target=visible.target && marketPrice(plan.target1) && plan.target1>entry ? plan.target1 : null;
   const currency=market==='IN'?'₹':'$';
-  const badges=[{price:entry,color:'#64748b'},...(marketPrice(stop)?[{price:stop,color:'#f43f5e'}]:[]),...(marketPrice(target)?[{price:target,color:'#10b981'}]:[])].map(l=>axisBadge(()=>series.priceToCoordinate(l.price),visualPriceText(l.price),l.color,()=>chart.paneSize(0).height));
+  const badges=[{price:entry,color:'#64748b'},...(marketPrice(stop)?[{price:stop,color:'#f43f5e'}]:[]),...(marketPrice(target)?[{price:target,color:'#10b981'}]:[])].map(l=>axisBadge(()=>series.priceToCoordinate(l.price),axisPriceText(l.price),l.color,()=>chart.paneSize(0).height));
   const renderer: IPrimitivePaneRenderer = {
     draw(targetCanvas){
       const x1=chart.timeScale().timeToCoordinate(bars[index].time as Time);

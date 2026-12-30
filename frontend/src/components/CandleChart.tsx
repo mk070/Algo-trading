@@ -562,6 +562,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({
         },
       },
       rightPriceScale: {
+        // Reserve a stable label gutter: selecting/dragging a drawing or
+        // changing guide prices must never shift the candle canvas sideways.
+        minimumWidth: 86,
         borderColor: '#1e293b',
         scaleMargins: {
           top: 0.1,

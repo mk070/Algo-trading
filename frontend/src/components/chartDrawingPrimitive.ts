@@ -1,5 +1,5 @@
 import type { IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer, ISeriesPrimitiveAxisView, Time } from 'lightweight-charts';
-import { axisBadge } from './chartAxisBadges';
+import { axisBadge, axisPriceText } from './chartAxisBadges';
 import { formatExchangeTime } from './chartTime';
 import { positionTool, visualPositionRatio, visualPriceText, type ChartDrawing, type DrawingAnchor } from './chartDrawingModel';
 type Point={x:number;y:number}; type Segment={a:Point;b:Point;color?:string;opacity?:number};
@@ -145,7 +145,7 @@ export function drawingPrimitive(chart:IChartApi,series:ISeriesApi<'Candlestick'
       }
     }
     if(guide&&!levels.some(l=>l.price===guide!.price))levels.push({price:guide.price,color:'#334155'});
-    priceViews=levels.map(l=>axisBadge(()=>series.priceToCoordinate(l.price),visualPriceText(l.price),l.color,()=>chart.paneSize(0).height));
+    priceViews=levels.map(l=>axisBadge(()=>series.priceToCoordinate(l.price),axisPriceText(l.price),l.color,()=>chart.paneSize(0).height));
     const cursor=guide;
     timeViews=cursor?[axisBadge(()=>chart.timeScale().timeToCoordinate(cursor.time as Time),formatExchangeTime(cursor.time as Time,market),'#334155',()=>chart.paneSize(0).width)]:[];
   }

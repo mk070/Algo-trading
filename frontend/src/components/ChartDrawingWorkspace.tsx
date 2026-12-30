@@ -139,6 +139,26 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
   const ghost=useRef<ChartDrawing|null>(null),gesture=useRef<Gesture|null>(null);
   const [notice,setNotice]=useState('Drawings saved on this device.');
   const [quickColor,setQuickColor]=useState(false);
+  const [floatingBounds,setFloatingBounds]=useState<{right:number;top:number;width:number}|null>(null);
+  // Measure the native plot, not selection-dependent controls. The edit
+  // toolbar floats over the plot and never resizes it during a gesture.
+  useEffect(()=>{
+    if(!chart||!series){setFloatingBounds(null);return;}
+    let pane:HTMLElement|null=null;
+    try{pane=series.getPane().getHTMLElement();}catch{return;}
+    if(!pane)return;
+    const measure=()=>{
+      try{
+        const r=pane!.getBoundingClientRect(),size=chart.paneSize(0),left=chart.priceScale('left',0).width();
+        const next={right:r.left+left+size.width-8,top:r.top+8,width:Math.max(0,size.width-16)};
+        setFloatingBounds(old=>old&&old.right===next.right&&old.top===next.top&&old.width===next.width?old:next);
+      }catch{setFloatingBounds(null);}
+    };
+    const observer=new ResizeObserver(measure);observer.observe(chart.chartElement());observer.observe(pane);
+    window.addEventListener('resize',measure);window.addEventListener('scroll',measure,true);
+    measure();
+    return()=>{observer.disconnect();window.removeEventListener('resize',measure);window.removeEventListener('scroll',measure,true);};
+  },[chart,series]);
   const [cloudOpen,setCloudOpen]=useState(false),[cloudBusy,setCloudBusy]=useState(false),cloudBusyRef=useRef(false);
   const [cloudRevision,setCloudRevision]=useState<number|null>(null);
   const [editingDrawing,setEditingDrawing]=useState<ChartDrawing|null>(null),editingRef=useRef<ChartDrawing|null>(null);
@@ -251,7 +271,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
       try{chart.clearCrosshairPosition();chart.applyOptions({crosshair:{mode:on?CrosshairMode.Hidden:previousCrosshair}});}catch{/* chart already disposed */}
     };
     guideMode.current=showGuideMode;
-    const setGuide=(point:Point|null)=>{const next=point?anchorAt(chart,series,point,scope):null;const previous=guide.current;if(!next&&!previous||next&&previous&&sameAnchor(next,previous))return;guide.current=next;showGuideMode(!!next);update();};
+    const setGuide=(point:Point|null,render=true)=>{const next=point?anchorAt(chart,series,point,scope):null;const previous=guide.current;if(!next&&!previous||next&&previous&&sameAnchor(next,previous))return;guide.current=next;showGuideMode(!!next);if(render)update();};
     const consume=(e:PointerEvent)=>{if(e.cancelable)e.preventDefault();e.stopImmediatePropagation();};
     const finishCapture=()=>{
       const g=gesture.current;
@@ -307,8 +327,8 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
       if(g){
         consume(e);if(g.id!==e.pointerId)return;
         const point=toPoint(e,true);if(!point)return;
-        setGuide(point);if(distance(g.start,point)>=4)g.moved=true;
-        if(g.original&&!g.moved)return;
+        setGuide(point,false);if(distance(g.start,point)>=4)g.moved=true;
+        if(g.original&&!g.moved){update();return;}
         const next=candidate(g,point);
         if(next){g.candidate=next;ghost.current=next;}
         update();return;
@@ -321,7 +341,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
         }
         setGuide(selectedRef.current&&e.pointerType!=='touch'?point:null);return;
       }
-      setGuide(point);const a=guide.current,t=toolRef.current;
+      setGuide(point,false);const a=guide.current,t=toolRef.current;
       ghost.current=t==='path'?pathPreview(pending.current,a):a&&point?(anchorCount(t)===1?previewDrawing(t,[a]):pending.current.length?previewDrawing(t,[pending.current[0],a]):null):null;
       update();
     };
@@ -496,11 +516,17 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
         selectedDrawing?DRAWING_LABEL[selectedDrawing.type]+(selectedDrawing.locked?' (locked)':' selected - drag body or handles. '):positionTool(tool)?<span className="text-amber-300 mr-2">Visual planning only. No order or trade is placed.</span>:null}
       {notice}
     </p>
-    {selectedDrawing?.type==='path'&&<ChartActionButton type="button" aria-label={selectedDrawing.locked?'Unlock path':'Lock path'} title={selectedDrawing.locked?'Unlock path for editing':'Lock path against changes'} aria-pressed={selectedDrawing.locked} disabled={blocked} onActivate={()=>{apply({type:'update',drawing:{...selectedDrawing,locked:!selectedDrawing.locked}});}} className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-700 w-8 min-h-[32px] text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400">{selectedDrawing.locked?<Lock size={15}/>:<Unlock size={15}/>}</ChartActionButton>}
-    {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<div className="relative shrink-0"><ChartActionButton type="button" aria-label="Drawing color" title="Change drawing color" aria-expanded={quickColor} onActivate={()=>setQuickColor(v=>!v)} disabled={blocked} className="inline-flex items-center justify-center rounded-md border border-slate-700 w-8 h-8"><span className="w-4 h-4 rounded-full" style={{backgroundColor:selectedDrawing.style.color}}/></ChartActionButton>{quickColor&&<div role="group" aria-label="Quick drawing color" className="absolute right-0 top-full z-50 flex gap-1 bg-slate-900 border border-slate-700 shadow-lg rounded-md p-1">{DRAWING_COLORS.map(c=><ChartActionButton key={c.value} type="button" aria-label={"Quick "+c.name+" color"} title={c.name} onActivate={()=>{apply({type:"update",drawing:{...selectedDrawing,style:{...selectedDrawing.style,color:c.value}}});setQuickColor(false);}} className="w-9 h-9 grid place-items-center rounded hover:bg-slate-700"><span className="w-5 h-5 rounded-full" style={{backgroundColor:c.value}}/></ChartActionButton>)}</div>}</div>}
-    {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<ChartActionButton ref={editButtonRef} type="button" aria-label="Edit drawing properties" title="Edit exact coordinates and color (double-click the drawing)" disabled={blocked} onActivate={()=>openProperties(selectedDrawing.id)} className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/40 px-2 min-h-[40px] sm:min-h-[32px] text-xs text-indigo-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 disabled:opacity-35"><PencilLine size={14}/>Edit</ChartActionButton>}
     </div>
     </div>
+    {selectedDrawing&&floatingBounds&&floatingBounds.width>=96&&<div
+      role="toolbar" aria-label="Selected drawing controls" data-testid="selected-drawing-overlay"
+      className="chart-selected-overlay fixed z-40 inline-flex items-center gap-1 rounded-lg border border-slate-600 bg-slate-900/95 p-1 shadow-lg"
+      style={{left:floatingBounds.right,top:floatingBounds.top,maxWidth:floatingBounds.width,transform:'translateX(-100%)'}}>
+    <span className="sr-only">{DRAWING_LABEL[selectedDrawing.type]} selected</span>
+    {selectedDrawing?.type==='path'&&<ChartActionButton type="button" aria-label={selectedDrawing.locked?'Unlock path':'Lock path'} title={selectedDrawing.locked?'Unlock path for editing':'Lock path against changes'} aria-pressed={selectedDrawing.locked} disabled={blocked} onActivate={()=>{apply({type:'update',drawing:{...selectedDrawing,locked:!selectedDrawing.locked}});}} className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-700 w-10 h-10 text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400">{selectedDrawing.locked?<Lock size={15}/>:<Unlock size={15}/>}</ChartActionButton>}
+    {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<div className="relative shrink-0"><ChartActionButton type="button" aria-label="Drawing color" title="Change drawing color" aria-expanded={quickColor} onActivate={()=>setQuickColor(v=>!v)} disabled={blocked} className="inline-flex items-center justify-center rounded-md border border-slate-700 w-10 h-10"><span className="w-4 h-4 rounded-full" style={{backgroundColor:selectedDrawing.style.color}}/></ChartActionButton>{quickColor&&<div role="group" aria-label="Quick drawing color" className="absolute right-0 top-full z-50 flex gap-1 bg-slate-900 border border-slate-700 shadow-lg rounded-md p-1">{DRAWING_COLORS.map(c=><ChartActionButton key={c.value} type="button" aria-label={"Quick "+c.name+" color"} title={c.name} onActivate={()=>{apply({type:"update",drawing:{...selectedDrawing,style:{...selectedDrawing.style,color:c.value}}});setQuickColor(false);}} className="w-9 h-9 grid place-items-center rounded hover:bg-slate-700"><span className="w-5 h-5 rounded-full" style={{backgroundColor:c.value}}/></ChartActionButton>)}</div>}</div>}
+    {selectedDrawing&&canEditDrawing(selectedDrawing.type)&&!selectedDrawing.locked&&<ChartActionButton ref={editButtonRef} type="button" aria-label="Edit drawing properties" title="Edit exact coordinates and color (double-click the drawing)" disabled={blocked} onActivate={()=>openProperties(selectedDrawing.id)} className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-800/40 w-10 h-10 text-indigo-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 disabled:opacity-35"><PencilLine size={17}/></ChartActionButton>}
+    </div>}
     {editingDrawing&&<DrawingPropertiesEditor key={editingDrawing.id} drawing={editingDrawing} scope={scope} isChartTime={isChartTime} onApply={applyProperties} onCancel={closeProperties}/>}
   </section>;
 }

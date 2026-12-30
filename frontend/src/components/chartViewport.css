@@ -203,3 +203,32 @@
 @media (max-width:639px), (pointer:coarse) {
   .chart-dialog .chart-modal-actions > * { width:44px; height:44px; }
 }
+/* Selection and pointer motion must not change chart geometry. Only the
+   explicitly opened cloud/details panes can expand the viewport controls. */
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-drawing-controls {
+  position:relative; flex-wrap:nowrap; min-height:36px; box-sizing:border-box;
+}
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-drawing-status {
+  flex:1 1 0%; min-width:0; overflow:hidden;
+}
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-drawing-status > p {
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+:is(.chart-viewport-modal,.chart-viewport-immersive) .chart-cloud-menu {
+  position:absolute; top:100%; left:6px; z-index:45; padding:6px;
+  max-width:calc(100vw - 16px); width:max-content; margin:0; border-radius:6px;
+  border:1px solid #334155; background:#0f172a; box-shadow:0 6px 20px #0008;
+}
+.chart-selected-overlay { touch-action:none; pointer-events:auto; }
+.chart-selected-overlay button { min-width:40px;min-height:40px; }
+@media (pointer:coarse) {
+  .chart-selected-overlay button { min-width:44px;min-height:44px; }
+}
+@media (min-width:640px) and (max-height:500px) {
+  :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-drawing-controls { min-height:32px; }
+  .chart-selected-overlay button { min-width:36px;min-height:36px; }
+  .chart-selected-overlay { padding:2px; }
+}
+@media (max-width:639px) {
+  :is(.chart-viewport-modal,.chart-viewport-immersive) .chart-drawing-controls { min-height:44px; }
+}
