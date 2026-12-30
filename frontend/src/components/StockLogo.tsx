@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 /**
  * Display-only identity. Never used for quote lookup, security selection or
@@ -45,6 +45,21 @@ export function stockLogoIdentity(symbol: string, market: 'IN' | 'US', exchange?
   return { ticker, exchange: resolved, asset };
 }
 
+/** Public CDN key only, configured in the Vercel build environment. */
+const LOGO_DEV_KEY = (import.meta.env.VITE_LOGO_DEV_PUBLISHABLE_KEY ?? '').trim();
+export const logoDevEnabled = /^pk_[A-Za-z0-9_-]+$/.test(LOGO_DEV_KEY);
+
+/** Exchange-qualified identity only; no account, position, or price data. */
+export function logoDevImageUrl(identity: DisplayIdentity, market: 'IN' | 'US'): string | undefined {
+  if (!logoDevEnabled || !/^[A-Z0-9&_-]{1,32}$/.test(identity.ticker)) return undefined;
+  if (/^(NIFTY[0-9]*|NIFTYBANK|NIFTYIT|NIFTYAUTO|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX|BANKEX)$/.test(identity.ticker)) return undefined;
+  const suffix = market === 'IN' ? ({ NSE: '.NS', BSE: '.BO' } as Record<string, string>)[identity.exchange] : undefined;
+  if (market === 'IN' && !suffix) return undefined;
+  if (market === 'US' && !['NASDAQ', 'NYSE', 'AMEX'].includes(identity.exchange)) return undefined;
+  const query = new URLSearchParams({ token: LOGO_DEV_KEY, size: '64', format: 'png', fallback: '404' });
+  return 'https://img.logo.dev/ticker/' + encodeURIComponent(identity.ticker + (suffix ?? '')) + '?' + query.toString();
+}
+
 const TONES = [
   'bg-slate-800 border-slate-600 text-slate-200',
   'bg-sky-950 border-sky-800 text-sky-200',
@@ -60,13 +75,27 @@ function toneFor(identity: string) {
 }
 
 /**
- * Same-origin assets only; no network lookup, hotlink, provider request or CDN
- * disclosure of an owner's watchlist. Every missing/loading/error state has a
+ * Existing same-origin assets first; optional Logo.dev CDN for visible qualified
+ * symbols only. Every missing/loading/error state has a
  * same-size stock-symbol badge (explicitly not an issuer logo).
  */
 export const StockLogo: React.FC<StockLogoProps> = ({ symbol, market, exchange, size = 28, decorative = true }) => {
   const { ticker, exchange: resolvedExchange, asset } = stockLogoIdentity(symbol, market, exchange);
-  const src = asset ? import.meta.env.BASE_URL + 'stock-logos/' + asset : undefined;
+  const localSrc = asset ? import.meta.env.BASE_URL + 'stock-logos/' + asset : undefined;
+  const remoteSrc = logoDevImageUrl({ ticker, exchange: resolvedExchange, asset }, market);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!remoteSrc || visible || !rootRef.current) return;
+    if (typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); }
+    }, { threshold: 0.01 });
+    observer.observe(rootRef.current);
+    return () => observer.disconnect();
+  }, [remoteSrc, visible]);
+  const src = localSrc ?? (visible ? remoteSrc : undefined);
+  const external = Boolean(src && src === remoteSrc);
   const [imageState, setImageState] = useState<{ src: string; state: 'loaded' | 'failed' } | null>(null);
   const loaded = Boolean(src && imageState?.src === src && imageState.state === 'loaded');
   const failed = Boolean(src && imageState?.src === src && imageState.state === 'failed');
@@ -76,6 +105,8 @@ export const StockLogo: React.FC<StockLogoProps> = ({ symbol, market, exchange, 
   return <span
     data-stock-logo={loaded ? 'asset' : src && !failed ? 'loading' : 'fallback'}
     data-stock-logo-symbol={ticker}
+    data-stock-logo-provider={loaded ? (external ? 'logo.dev' : 'local') : undefined}
+    ref={rootRef}
     title={label}
     aria-hidden={decorative || undefined}
     role={decorative ? undefined : 'img'}
@@ -92,7 +123,7 @@ export const StockLogo: React.FC<StockLogoProps> = ({ symbol, market, exchange, 
       height={size}
       loading="lazy"
       decoding="async"
-      referrerPolicy="no-referrer"
+      referrerPolicy={external ? 'origin' : 'no-referrer'}
       draggable={false}
       className={`absolute inset-0 h-full w-full object-contain p-0.5 ${loaded ? 'opacity-100' : 'opacity-0'}`}
       onLoad={() => setImageState({ src, state: 'loaded' })}

@@ -230,7 +230,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
                   onClick={() => openChart(res.symbol)}
                   className="flex min-h-[60px] min-w-0 flex-1 touch-manipulation items-center gap-2 rounded-lg px-2 py-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-400"
                 >
-                  <StockLogo symbol={res.symbol} market={currentMarket} exchange={res.exchange ?? exchangeLabel(res.symbol, res.market)} size={28} />
+                  <StockLogo symbol={res.symbol} market={currentMarket} exchange={res.exchange} size={28} />
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate font-mono text-sm font-bold text-slate-100">{res.symbol}</span>

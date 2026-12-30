@@ -29,13 +29,15 @@ marks. Unknown symbols and errors deliberately show a neutral symbol badge.
 Source copyright classification and issuer-to-symbol mapping checked 30 Dec
 2026. Local files are unmodified byte copies with content-hash filename suffixes.
 SVGs are served only as image resources. Reviewed for active content, external
-references and embedded images before inclusion. Local image loading is lazy;
-no fetch from TradingView or any logo CDN at runtime. No watchlist symbols are
-sent to an artwork provider. Add a new asset only after its provenance,
+references and embedded images before inclusion. Local image loading is lazy; no TradingView artwork requests. Add a local asset only after its provenance,
 specific exchange identity, license/permission, content safety and visual
-quality are reviewed. Never construct remote asset URLs from a ticker.
+quality are reviewed.
 
 Not included: no verified source/rights for other issuers yet. For example, the
 Commons “Reliance logo.png” is an Anil Dhirubhai Ambani Group logo, not Reliance
 Industries, and has deliberately not been mapped to NSE:RELIANCE. Post-split Tata
 entities must be mapped separately, not inferred from group logos.
+
+## Optional Logo.dev display fallback
+
+Configure VITE_LOGO_DEV_PUBLISHABLE_KEY in Vercel Production, using the CDN publishable key only; a new Vercel build is required. The eight local assets remain preferred. Visible exchange-qualified NSE (.NS) and BSE (.BO) listings can request issuer logos from Logo.dev; explicit US exchange listings use the documented US ticker format. Ambiguous identities, unsupported symbols, indices and failed images fall back to a fixed-size symbol badge. No prices, account data, position data or trading rules are sent. The provider can observe requested public tickers and the app origin; restrict the publishable key to the deployment domain where supported. The image request uses normal browser caching, not bulk download or rehosting. Commercial free-tier use includes a Logo.dev attribution link. Provider coverage is not asserted to be complete. See https://www.logo.dev/docs/logo-images/ticker and https://www.logo.dev/pricing.

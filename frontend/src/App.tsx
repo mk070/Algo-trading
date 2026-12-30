@@ -1,3 +1,4 @@
+import { logoDevEnabled } from './components/StockLogo';
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, Loader2, ShieldAlert, Sparkles, X } from 'lucide-react';
@@ -440,6 +441,7 @@ const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) =
           <div className="max-w-[1600px] mx-auto">
             <span className="font-semibold text-teal-300/80">{BRAND_NAME}</span> · <strong>Mandatory Legal & Risk Disclaimer:</strong> Signals are rules-based decision support, not financial advice. All orders are manually placed by the owner at their broker. Past and backtested performance does not guarantee future results.
           </div>
+          {logoDevEnabled && <a href="https://www.logo.dev" target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-slate-400 underline-offset-2 hover:underline">Logos provided by Logo.dev</a>}
         </footer>
       </div>
     </div>

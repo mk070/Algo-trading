@@ -79,3 +79,36 @@ test('search presents the same verified identity badges without guessing exchang
   await expect(modal.getByRole('button',{name:'Open BSE:INFY chart'}).locator('[data-stock-logo]')).toHaveAttribute('data-stock-logo','fallback');
   await expect(modal.getByRole('button',{name:'Open OTHER chart'}).locator('[data-stock-logo]')).toHaveAttribute('data-stock-logo','fallback');
 });
+
+test('configured CDN requests only exact qualified listings and preserves fallback footprint', async ({ page }) => {
+  test.skip(!process.env.VITE_LOGO_DEV_PUBLISHABLE_KEY, 'Run with an offline fixture key to exercise CDN integration');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page);
+  const requests: string[] = [];
+  await page.route('https://img.logo.dev/**', async route => {
+    const url = new URL(route.request().url());
+    requests.push(decodeURIComponent(url.pathname));
+    expect(url.searchParams.get('fallback')).toBe('404');
+    expect(url.searchParams.get('token')).toBe(process.env.VITE_LOGO_DEV_PUBLISHABLE_KEY);
+    expect([...url.searchParams.keys()].sort()).toEqual(['fallback','format','size','token']);
+    if (url.pathname === '/ticker/RELIANCE.NS') {
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#157d6a"/></svg>' });
+    }
+    return route.fulfill({ status: 404, body: '' });
+  });
+  await page.goto('/watchlist');
+  const table = page.getByRole('table');
+  const reliance = table.locator('[data-stock-logo-symbol="RELIANCE"]');
+  const bse = table.locator('[data-stock-logo-symbol="TCS"]');
+  await expect(reliance).toHaveAttribute('data-stock-logo-provider', 'logo.dev');
+  await expect(table.locator('[data-stock-logo-symbol="HDFCBANK"]')).toHaveAttribute('data-stock-logo-provider', 'local');
+  await expect.poll(() => requests.includes('/ticker/TCS.BO')).toBe(true);
+  await expect(bse).toHaveAttribute('data-stock-logo', 'fallback');
+  await expect(bse.locator('img')).toHaveCount(0);
+  await expect(table.locator('[data-stock-logo-symbol="SBIN"]')).toHaveAttribute('data-stock-logo', 'fallback');
+  expect(requests).not.toContain('/ticker/SBIN.NS');
+  expect(requests).not.toContain('/ticker/HDFCBANK.NS');
+  expect(await bse.evaluate(el => (el as HTMLElement).offsetWidth)).toBe(28);
+  await expect(page.getByRole('link', { name: 'Logos provided by Logo.dev' })).toHaveAttribute('href','https://www.logo.dev');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+});
