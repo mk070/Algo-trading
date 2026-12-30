@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import datetime as dt
-import hmac
-from fastapi import HTTPException, Security
+from fastapi import Request, HTTPException, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from typing import Optional
-from app.settings import settings
+from app.settings import settings  # shared settings singleton for existing test/provider configuration
+from app.owner_session import valid_owner_bearer
 from zoneinfo import ZoneInfo
 from app.engine.calendars import NSE_TRADING_HOLIDAYS, get_session_hours, is_exchange_holiday
 
@@ -80,10 +80,7 @@ def sort_activity(items):
 _monitor_security = HTTPBearer(auto_error=False)
 
 
-def require_monitor_owner(credentials: Optional[HTTPAuthorizationCredentials] = Security(_monitor_security)):
-    token = (settings.app_token or "").strip()
-    supplied = credentials.credentials.strip() if credentials and credentials.credentials else ""
-    if (not token or token == "demo-token-change-in-prod" or token.lower().startswith("your_")
-            or not hmac.compare_digest(token.encode(), supplied.encode())):
+def require_monitor_owner(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Security(_monitor_security)):
+    if not valid_owner_bearer(request, credentials):
         raise HTTPException(status_code=401, detail="Private paper monitor requires a valid owner API Bearer token.",
                             headers={"Cache-Control":"private, no-store"})

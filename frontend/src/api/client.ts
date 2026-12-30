@@ -11,6 +11,7 @@ export interface SignalDeliveryStatus {
 
 import { BacktestMetrics, JournalEntry, OpportunityDossier, Position, Signal, TradePlan } from '../types';
 import type { FnoStatus } from '../types/fno';
+import { hostedOwnerSession, hostedAccessToken, currentHostedGrant, clearHostedGrant, ownerSessionIdentity } from './ownerBrowserSession';
 
 export const isLoopbackHost = (hostname: string) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname.toLowerCase());
 
@@ -27,15 +28,37 @@ export function resolveApiBase(configured: string | undefined, production: boole
 export const API_BASE = resolveApiBase(import.meta.env.VITE_API_BASE_URL, import.meta.env.PROD, window.location.hostname);
 
 export async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
-  // Deliberately session-only: credentials must not be compiled into Vite output.
-  const token = sessionStorage.getItem('algo_trading_api_token');
+  const identity = ownerSessionIdentity();
+  const token = hostedOwnerSession ? await hostedAccessToken() : sessionStorage.getItem('algo_trading_api_token');
+  if (hostedOwnerSession && !token) {
+    if (identity === ownerSessionIdentity()) {
+      clearHostedGrant();
+      window.dispatchEvent(new Event('algo_auth_required'));
+    }
+    throw new Error('Private workspace session expired.');
+  }
   const headers = new Headers(init?.headers);
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  const res = await fetch(url, { ...init, headers });
-  // A delayed 401 from an earlier session must not clear a newly entered token.
-  if (res.status === 401 && token === sessionStorage.getItem('algo_trading_api_token')) {
-    sessionStorage.removeItem('algo_trading_api_token');
-    window.dispatchEvent(new Event('algo_auth_required'));
+  // Remember-device cookie is used only by the first-party /api/auth route.
+  // Existing direct Render REST/SSE continue with a short-lived access grant.
+  const res = await fetch(url, { ...init, headers, ...(hostedOwnerSession ? {credentials:'omit' as RequestCredentials,cache:'no-store' as RequestCache} : {}) });
+  // A delayed 401 from an earlier session must not lock a newly unlocked one.
+  if (res.status === 401 && identity === ownerSessionIdentity() &&
+      token === (hostedOwnerSession ? currentHostedGrant() : sessionStorage.getItem('algo_trading_api_token'))) {
+    if (hostedOwnerSession) {
+      // Some broker/provider endpoints themselves return 401. Verify the
+      // remembered owner session before locking the whole workspace; never
+      // replay potentially mutating requests automatically.
+      try {
+        if (!await hostedAccessToken(true) && identity === ownerSessionIdentity()) {
+          clearHostedGrant();
+          window.dispatchEvent(new Event('algo_auth_required'));
+        }
+      } catch { /* Network/DB uncertainty is not proof of revoked auth. */ }
+    } else {
+      sessionStorage.removeItem('algo_trading_api_token');
+      window.dispatchEvent(new Event('algo_auth_required'));
+    }
   }
   return res;
 }

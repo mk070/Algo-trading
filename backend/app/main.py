@@ -25,6 +25,7 @@ from app.db import init_db
 from app.providers.manager import provider_manager
 from app.scheduler.jobs import start_scheduler, stop_scheduler
 from app.settings import settings
+from app.owner_session import router as owner_session_router, valid_owner_bearer
 
 logging.basicConfig(
     level=logging.INFO,
@@ -41,8 +42,9 @@ def verify_token(
 ):
     """Require the configured bearer token on every non-health API route in production.
     Fails closed: if in production (or deployed on cloud hosts like Render), ANY non-whitelisted
-    path MUST provide a valid Bearer token matching settings.app_token. If app_token is empty or
-    invalid, all protected endpoints are rejected with 401.
+    path MUST provide a valid configured owner Bearer token or a revocable
+    browser session access grant. If app_token is empty or invalid, all
+    protected endpoints are rejected with 401.
     """
     path = request.url.path.lower().rstrip("/")
     # Whitelist of genuinely public health and liveness endpoints for orchestration / uptime probes
@@ -68,7 +70,7 @@ def verify_token(
                 status_code=401,
                 detail="Production authentication is not configured. APP_TOKEN must be set.",
             )
-        if not credentials or not credentials.credentials or credentials.credentials.strip() != token:
+        if not valid_owner_bearer(request, credentials):
             raise HTTPException(status_code=401, detail="Invalid or missing API Bearer token")
         return True
 
@@ -210,6 +212,7 @@ async def telemetry_middleware(request: Request, call_next):
 
 # Include all API Routers under /api
 protected_api = [Depends(verify_token)]
+app.include_router(owner_session_router)
 app.include_router(system_router, prefix="/api", tags=["System & Settings"], dependencies=protected_api)
 app.include_router(plan_router, prefix="/api", tags=["Trade Plan & Signals"], dependencies=protected_api)
 app.include_router(watchlists_router, prefix="/api", tags=["Watchlists"], dependencies=protected_api)
@@ -228,6 +231,11 @@ app.include_router(chart_stream_router, dependencies=protected_api)
 from app.api.routes_chart_drawings import router as chart_drawings_router
 app.include_router(chart_drawings_router, dependencies=protected_api)
 app.include_router(ai_router, prefix="/api", tags=["AI Research"], dependencies=protected_api)
+
+# This exact no-op route authenticates with its own QStash signature. The
+# ordinary protected API and app lifecycle are unchanged. Disabled by default.
+from app.api.routes_qstash_timing import router as qstash_timing_router
+app.include_router(qstash_timing_router)
 
 
 from pathlib import Path

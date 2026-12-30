@@ -237,6 +237,9 @@ test('strategy count and unresolved paper observations disable configuration con
 
 test('F&O open paper position and events open exact option chart; expired history stays unavailable', async ({page}) => {
   const calls:{method:string;path:string;query:string}[] = [];
+  await page.addInitScript(()=>{const written:string[]=[];(window as any).__optionBadgeQA=written;
+    const original=CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText=function(t,x,y,maxWidth?){written.push(t);if(written.length>3000)written.splice(0,1500);return maxWidth===undefined?original.call(this,t,x,y):original.call(this,t,x,y,maxWidth);};});
   const position = {signal_key:'fixture-position',contract,quantity:75,entry_price:20.25,entered_at:'2026-12-28T04:01:00Z',planned_exit_at:'2026-12-28T04:31:00Z',status:'OPEN'};
   const expiredContract = {...contract,instrument_key:'FIXTURE_EXPIRED',expiry:'2026-12-24'};
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
@@ -255,9 +258,9 @@ test('F&O open paper position and events open exact option chart; expired histor
         symbol:'NIFTY 25000 CE',timeframe:'15m',
         bars:[{time:1798430400,open:20,high:21,low:19,close:20.25,volume:75},
           {time:1798431300,open:20.25,high:22,low:20,close:21,volume:150}],
-        markers:[{date:'2026-12-28T04:01:00Z',price:20.25,type:'BUY',label:'Recorded entry',color:'#34d399'}],
-        segments:[],trade_info:{entry_date:position.entered_at,entry_price:20.25,exit_date:null,exit_price:null,
-          stop_price:null,target_price:null,planned_exit_date:position.planned_exit_at},
+        markers:[{date:'2026-12-28T04:01:00Z',time:1798430400,price:20.25,type:'BUY',label:'Recorded entry',color:'#34d399'}],
+        segments:[{startTime:1798430400,endTime:1798431300,price:20.25,type:'ENTRY',color:'#34d399'}],trade_info:{entry_date:position.entered_at,entry_price:20.25,exit_date:null,exit_price:null,
+          stop_price:18.5,target_price:null,planned_exit_date:position.planned_exit_at},
         history:{status:'READY',source:'upstox_option',price_basis:'raw_option',has_more:false,next_before:null}
       }});
     }
@@ -273,6 +276,7 @@ test('F&O open paper position and events open exact option chart; expired histor
   await expect(page.getByText('TRADE VIEW')).toBeVisible();
   await expect.poll(() => calls.filter(c=>c.path==='/api/fno/positions/FIXTURE_BREAKOUT/chart').length).toBeGreaterThan(0);
   await expect(page.locator('[data-testid="chart-ready"]')).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=> (window as any).__optionBadgeQA)).toEqual(expect.arrayContaining(['20.25','18.50','LONG · Open · recorded']));
   await page.keyboard.press('Escape');
   await expect(page.getByText('TRADE VIEW')).toHaveCount(0);
   await page.getByRole('button',{name:/View EXIT option event chart for FIXTURE_BREAKOUT/}).click();

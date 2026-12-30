@@ -10,6 +10,7 @@ export interface WorkspaceTab {
   label: string;
   to?: string;
   symbol?: string;
+  market?: 'IN' | 'US';
   closable?: boolean;
 }
 

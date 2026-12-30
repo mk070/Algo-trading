@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import hmac
 import json
 import threading
 import time
@@ -17,17 +16,15 @@ from app.providers.chart_stream import (
     MAX_AGE_MS, MAX_CLOCK_SKEW_MS, MAX_LTPC_KEYS, SUBSCRIBER_LIFETIME_SEC, StreamUnavailable, continuous_open, hub, resolver,
     status_event,
 )
-from app.settings import settings
+from app.settings import settings  # shared settings singleton for existing test/provider configuration
+from app.owner_session import valid_owner_bearer, browser_stream_authorized
 
 security = HTTPBearer(auto_error=False)
 
 
-def require_chart_owner(credentials: Optional[HTTPAuthorizationCredentials] = Security(security)):
+def require_chart_owner(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Security(security)):
     # This is stricter than ordinary loopback dev routes, like private F&O.
-    token = (settings.app_token or "").strip()
-    supplied = credentials.credentials.strip() if credentials and credentials.credentials else ""
-    if (not token or token == "demo-token-change-in-prod" or token.lower().startswith("your_")
-            or not hmac.compare_digest(token.encode("utf-8"), supplied.encode("utf-8"))):
+    if not valid_owner_bearer(request, credentials):
         raise HTTPException(status_code=401, detail="Private chart stream requires owner authentication.",
                             headers={"Cache-Control": "private, no-store", "WWW-Authenticate": "Bearer"})
 
@@ -102,13 +99,15 @@ async def chart_stream(request: Request, symbol: str = Query(..., min_length=1, 
 
             deadline = time.monotonic() + SUBSCRIBER_LIFETIME_SEC
             while time.monotonic() < deadline:
-                if await request.is_disconnected():
+                if not await browser_stream_authorized(request) or await request.is_disconnected():
                     return
                 if not continuous_open(dt.datetime.now(dt.timezone.utc)):
                     yield _sse(status_event(clean, mkt, "MARKET_CLOSED", "CONTINUOUS_SESSION_CLOSED"))
                     return
                 try:
                     data = await asyncio.wait_for(subscriber.queue.get(), timeout=8.)
+                    if not await browser_stream_authorized(request):
+                        return
                     forwarded = _forward_event(data)
                     yield _sse(forwarded)
                     if forwarded.get("type") == "status" and forwarded.get("status") == "MARKET_CLOSED":
@@ -192,12 +191,14 @@ async def visible_quote_stream(request: Request, symbols: str = Query(..., min_l
                 waiting[asyncio.create_task(asyncio.to_thread(resolver.resolve, clean, mkt))] = ("lookup", clean)
             deadline = time.monotonic() + SUBSCRIBER_LIFETIME_SEC
             while waiting and time.monotonic() < deadline:
-                if await request.is_disconnected():
+                if not await browser_stream_authorized(request) or await request.is_disconnected():
                     return
                 if not continuous_open(dt.datetime.now(dt.timezone.utc)):
                     yield _sse(status_event("", mkt, "MARKET_CLOSED", "CONTINUOUS_SESSION_CLOSED"))
                     return
                 done, _ = await asyncio.wait(waiting, timeout=8., return_when=asyncio.FIRST_COMPLETED)
+                if not await browser_stream_authorized(request):
+                    return
                 if not done:
                     yield ": heartbeat\n\n"
                     continue

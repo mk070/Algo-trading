@@ -5,13 +5,12 @@ accounts. The run endpoint uses the server clock and the configured read-only
 market-data provider through the paper service; there are no broker mutations.
 """
 import datetime as dt
-import hmac
 import json
 import logging
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 from sqlalchemy import inspect
@@ -20,17 +19,15 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.engine.calendars import NSE_TRADING_HOLIDAYS, get_session_hours, is_market_open
 from app.settings import settings
+from app.owner_session import valid_owner_bearer
 
 logger = logging.getLogger(__name__)
 security = HTTPBearer(auto_error=False)
 
 
-def require_fno_owner(credentials: Optional[HTTPAuthorizationCredentials] = Security(security)) -> None:
+def require_fno_owner(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Security(security)) -> None:
     """F&O market data is private even when the rest of the app runs locally."""
-    token = (settings.app_token or "").strip()
-    supplied = credentials.credentials.strip() if credentials and credentials.credentials else ""
-    if (not token or token == "demo-token-change-in-prod" or token.lower().startswith("your_")
-            or not hmac.compare_digest(token.encode("utf-8"), supplied.encode("utf-8"))):
+    if not valid_owner_bearer(request, credentials):
         raise HTTPException(status_code=401, detail="Private F&O workspace requires a valid owner API Bearer token.",
                             headers={"Cache-Control": "private, no-store"})
 

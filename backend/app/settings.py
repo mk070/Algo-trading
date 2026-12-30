@@ -178,6 +178,7 @@ class PortfolioConfig(BaseModel):
 class AppSettings(BaseSettings):
     # App Auth & Basic Config
     app_token: str = Field(default="", alias="APP_TOKEN")
+    owner_session_origin: str = Field(default="https://algo-trading-xi-opal.vercel.app", alias="OWNER_SESSION_ORIGIN")
     env: str = Field(default="development", alias="ENV")
     database_url: str = Field(
         default="postgresql://neondb_owner:YOUR_PASSWORD@ep-sample-123456.us-east-2.aws.neon.tech/neondb?sslmode=require",

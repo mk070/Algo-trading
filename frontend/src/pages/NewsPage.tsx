@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Activity,
   AlertOctagon,
@@ -42,7 +43,14 @@ export const NewsPage: React.FC<NewsPageProps> = ({ currentMarket = 'US' }) => {
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [newsError, setNewsError] = useState<string | null>(null);
   const requestId = useRef(0);
-  const [searchSymbol, setSearchSymbol] = useState('');
+  const location = useLocation();
+  const routeSymbol = new URLSearchParams(location.search).get('symbol')?.trim().toUpperCase() || '';
+  const [searchSymbol, setSearchSymbol] = useState(routeSymbol);
+  // Quick Search links can target a new instrument while News is already open.
+  useEffect(() => {
+    setSearchSymbol(routeSymbol);
+    if (routeSymbol) setActiveTab('DISCLOSURES');
+  }, [location.key, routeSymbol]);
   const [refreshing, setRefreshing] = useState(false);
   const [chartSymbol, setChartSymbol] = useState<string | null>(null);
   const [expandedAiEventId, setExpandedAiEventId] = useState<number | null>(null);

@@ -1,3 +1,4 @@
+import { IndiaFundamentalEvidence } from './IndiaFundamentalEvidence';
 import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useEffect, useState } from 'react';
 import {
@@ -250,7 +251,11 @@ interface Props {
   market: 'IN' | 'US';
 }
 
-export const FundamentalReport: React.FC<Props> = ({ symbol, market }) => {
+export const FundamentalReport: React.FC<Props> = ({symbol,market}) => (
+  market === 'IN' ? <IndiaFundamentalEvidence symbol={symbol} key={symbol}/> : <LegacyFundamentalReport symbol={symbol} market={market}/>
+);
+
+const LegacyFundamentalReport: React.FC<Props> = ({ symbol, market }) => {
   const [data, setData] = useState<FundamentalData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

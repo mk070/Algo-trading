@@ -24,6 +24,7 @@ from app.notify.dispatcher import dispatcher
 from app.notify.telegram import telegram_notifier
 from app.notify.signal_delivery import delivery_status, set_paper_alerts
 from app.paper_monitor import require_monitor_owner
+from app.owner_session import browser_stream_authorized
 from app.providers.base import ProviderHealth, Quote, QuoteFreshness
 from app.providers.manager import provider_manager
 from app.providers.display_fields import display_fields
@@ -493,10 +494,12 @@ async def stream_events(request: Request):
             # Send initial keepalive
             yield f"data: {json.dumps({'type': 'CONNECTED', 'timestamp': datetime.datetime.utcnow().isoformat()})}\n\n"
             while True:
-                if await request.is_disconnected():
+                if not await browser_stream_authorized(request) or await request.is_disconnected():
                     break
                 try:
                     data = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    if not await browser_stream_authorized(request):
+                        break
                     yield f"data: {json.dumps(data)}\n\n"
                 except asyncio.TimeoutError:
                     # Heartbeat
@@ -509,7 +512,7 @@ async def stream_events(request: Request):
         event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "private, no-store, no-cache",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
@@ -810,6 +813,9 @@ def search_symbols(
                 "name": s.name,
                 "sector": s.sector,
                 "market": market,
+                # Native India universe is built from NSE master/constituents.
+                # Do not guess an exchange for fallback DB rows or US tickers.
+                "exchange": "NSE" if market == "IN" else None,
             })
             seen.add(s.symbol)
             if len(matches) >= 15:
@@ -865,10 +871,18 @@ def search_symbols(
 def get_fundamentals(
     symbol: str,
     market: str = Query("US", pattern="^(IN|US)$"),
+    db: Session = Depends(get_db),
 ):
-    """Fetch comprehensive institutional fundamental data & investment scorecard using yfinance.
-    Supports US and IN (NSE) markets. Includes institutional checklist criteria with pass/caution/fail tags.
-    """
+    """India: dated, source-labelled evidence only. Legacy US report unchanged."""
+    if market == "IN":
+        from app.engine.india_fundamental_report import get_india_fundamental_report
+        try:
+            return get_india_fundamental_report(symbol, db)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid equity symbol")
+        except Exception:
+            logger.exception("Unable to read stored India fundamentals")
+            raise HTTPException(status_code=503, detail="Fundamental evidence temporarily unavailable")
     try:
         import yfinance as yf
     except ImportError:

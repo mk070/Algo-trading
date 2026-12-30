@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { AiResearchCard } from '../components/AiResearchCard';
+import { StockLogo } from '../components/StockLogo';
 import { ChartModal } from '../components/ChartModal';
 import { FundamentalReport } from '../components/FundamentalReport';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
@@ -193,6 +194,7 @@ function StockRow({
             <ChevronRight
               className={`w-3.5 h-3.5 text-slate-600 flex-shrink-0 transition-transform duration-150 ${expanded ? 'rotate-90 text-indigo-400' : ''}`}
             />
+            <StockLogo symbol={row.symbol} market={market} exchange={row.exchange} size={28} />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="font-bold text-slate-100 text-sm font-mono">{row.symbol}</span>

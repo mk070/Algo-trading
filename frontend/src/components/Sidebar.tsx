@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { matchesNavItem, NAV_GROUPS } from './navItems';
 import { BrandIdentity } from './BrandIdentity';
+import { StockLogo } from './StockLogo';
 import { apiClient } from '../api/client';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 import { useVisibleQuotes } from '../hooks/useVisibleQuotes';
@@ -292,13 +293,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={() => handleStockClick(s.symbol)}
                 className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs hover:bg-slate-900 transition-colors text-left group min-h-[38px]"
               >
-                <div>
-                  <span className="font-bold text-slate-200 group-hover:text-white block leading-none">
-                    {s.symbol}
-                  </span>
-                  <span className="text-[10px] text-slate-500 truncate block max-w-[110px]">
-                    {s.name}
-                  </span>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <StockLogo symbol={s.symbol} market={currentMarket} exchange={currentMarket==='IN'?'NSE':undefined} size={24}/>
+                  <div className="min-w-0">
+                    <span className="font-bold text-slate-200 group-hover:text-white block leading-none truncate">
+                      {s.symbol}
+                    </span>
+                    <span className="text-[10px] text-slate-500 truncate block max-w-[100px]">
+                      {s.name}
+                    </span>
+                  </div>
                 </div>
                 <div className="text-right">
                   <span className="font-mono text-[11px] font-semibold text-slate-200 block leading-none">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { IChartApi, ISeriesApi, Time } from 'lightweight-charts';
+import { CrosshairMode, type IChartApi, type ISeriesApi, type Time } from 'lightweight-charts';
 import { Check, Cloud, Lock, Unlock, MousePointer2, PanelLeftClose, PanelLeftOpen, PencilLine, Redo2, Trash2, Undo2 } from 'lucide-react';
 import { DrawingPropertiesEditor } from './DrawingPropertiesEditor';
 import { ChartActionButton } from './ChartActionButton';
@@ -135,6 +135,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
   const [selected,setSelectedState]=useState<string|null>(null),selectedRef=useRef<string|null>(null);
   const pending=useRef<DrawingAnchor[]>([]);
   const [pathPointCount,setPathPointCount]=useState(0),pathClick=useRef<{at:number;point:Point}|null>(null);
+  const guide=useRef<DrawingAnchor|null>(null),guideMode=useRef<((active:boolean)=>void)|null>(null);
   const ghost=useRef<ChartDrawing|null>(null),gesture=useRef<Gesture|null>(null);
   const [notice,setNotice]=useState('Drawings saved on this device.');
   const [quickColor,setQuickColor]=useState(false);
@@ -156,8 +157,8 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
   const releaseGesture=useRef<(()=>void)|null>(null);
   const selectedDrawing=history.present.find(d=>d.id===selected)??null;
   useEffect(()=>setQuickColor(false),[selected]);
-  const redraw=()=>primitiveRef.current?.setState(historyRef.current.present,selectedRef.current,pending.current,ghost.current);
-  const choose=(id:string|null)=>{selectedRef.current=id;setSelectedState(id);redraw();};
+  const redraw=()=>primitiveRef.current?.setState(historyRef.current.present,selectedRef.current,pending.current,ghost.current,guide.current);
+  const choose=(id:string|null)=>{if(!id){guide.current=null;guideMode.current?.(false);}selectedRef.current=id;setSelectedState(id);redraw();};
   const apply=(action:DrawingAction)=>{
     const next=drawingReducer(historyRef.current,action);
     if(next===historyRef.current||!validateScopedDrawings(next.present,scope))return false;
@@ -165,7 +166,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
     setNotice(saveLocalDrawings(scope,next.present)?'Saved on this device.':'Device storage unavailable. Cloud sync is optional.');
     return true;
   };
-  const clearGesture=()=>{releaseGesture.current?.();gesture.current=null;ghost.current=null;pending.current=[];pathClick.current=null;setPathPointCount(0);redraw();};
+  const clearGesture=()=>{releaseGesture.current?.();gesture.current=null;ghost.current=null;guide.current=null;guideMode.current?.(false);pending.current=[];pathClick.current=null;setPathPointCount(0);redraw();};
   const setTool=(next:DrawingTool)=>{clearGesture();toolRef.current=next;setToolState(next);configureInteraction.current?.(false);};
   const arm=(next:DrawingTool)=>{choose(null);setTool(next);setNotice(next==='cursor'?'Cursor: pan chart freely, select a drawing to drag or resize.':next==='path'?'Click or tap successive points. Double-click the last point, press Enter or Finish path. Escape cancels.':(anchorCount(next)===1?'Click or drag on the chart to place.':positionTool(next)?'Click entry or drag right to set initial risk/reward.':'Drag from start to end, or click two anchors.'));};
   const resetTool=()=>setTool('cursor');
@@ -242,8 +243,15 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
     };
     configureInteraction.current=lock;
     lock(false);
-    const p=drawingPrimitive(chart,series);series.attachPrimitive(p.primitive);primitiveRef.current=p;
-    const update=()=>p.setState(historyRef.current.present,selectedRef.current,pending.current,ghost.current);
+    const p=drawingPrimitive(chart,series,scope.instrument.startsWith('US:')||scope.instrument.startsWith('LOCAL:US:')?'US':'IN');series.attachPrimitive(p.primitive);primitiveRef.current=p;
+    const update=()=>p.setState(historyRef.current.present,selectedRef.current,pending.current,ghost.current,guide.current);
+    const previousCrosshair=chart.options().crosshair.mode;let guideActive=false;
+    const showGuideMode=(on:boolean)=>{if(guideActive===on)return;guideActive=on;
+      // One crosshair only: native cursor stays unchanged outside drawing precision mode.
+      try{chart.clearCrosshairPosition();chart.applyOptions({crosshair:{mode:on?CrosshairMode.Hidden:previousCrosshair}});}catch{/* chart already disposed */}
+    };
+    guideMode.current=showGuideMode;
+    const setGuide=(point:Point|null)=>{const next=point?anchorAt(chart,series,point,scope):null;const previous=guide.current;if(!next&&!previous||next&&previous&&sameAnchor(next,previous))return;guide.current=next;showGuideMode(!!next);update();};
     const consume=(e:PointerEvent)=>{if(e.cancelable)e.preventDefault();e.stopImmediatePropagation();};
     const finishCapture=()=>{
       const g=gesture.current;
@@ -270,7 +278,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
         touchIds.add(e.pointerId);
         // A second finger means navigation (native pinch), not two drawing
         // anchors. Discard only the unfinished preview, retain committed work.
-        if(touchIds.size>1){touchNavigation=true;finishCapture();ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();return;}
+        if(touchIds.size>1){touchNavigation=true;finishCapture();setGuide(null);ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();return;}
         if(touchNavigation)return;
       }
       if(gesture.current){consume(e);return;}
@@ -284,11 +292,11 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
         if(!hit){actionRef.current.choose(null);pane!.focus({preventScroll:true});return;}
         original=historyRef.current.present.find(d=>d.id===hit.id)??null;
         handle=hit.handle;actionRef.current.choose(hit.id);
-        if(original?.locked){setNotice('Saved drawing is locked.');return;}
+        if(original?.locked){setGuide(point);setNotice('Saved drawing is locked.');return;}
       }
       const anchor=anchorAt(chart,series,point,scope);
       if(active!=='cursor'&&!anchor){consume(e);setNotice('Choose an observed or scheduled planning time within the chart calendar.');return;}
-      consume(e);lock(true);pane!.focus({preventScroll:true});
+      setGuide(point);consume(e);lock(true);pane!.focus({preventScroll:true});
       const g:Gesture={id:e.pointerId,start:point,anchor,tool:active,original,handle,moved:false,candidate:null};
       gesture.current=g;try{pane!.setPointerCapture(e.pointerId);}catch{}
       if(!original){g.candidate=candidate(g,point);ghost.current=g.candidate;update();}
@@ -299,7 +307,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
       if(g){
         consume(e);if(g.id!==e.pointerId)return;
         const point=toPoint(e,true);if(!point)return;
-        if(distance(g.start,point)>=4)g.moved=true;
+        setGuide(point);if(distance(g.start,point)>=4)g.moved=true;
         if(g.original&&!g.moved)return;
         const next=candidate(g,point);
         if(next){g.candidate=next;ghost.current=next;}
@@ -311,9 +319,9 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
           const hit=hitDrawingPart(historyRef.current.present,chart,series,point,selectedRef.current,e.pointerType==='touch');
           pane!.style.cursor=hit?'grab':oldCursor;
         }
-        return;
+        setGuide(selectedRef.current&&e.pointerType!=='touch'?point:null);return;
       }
-      const a=point?anchorAt(chart,series,point,scope):null,t=toolRef.current;
+      setGuide(point);const a=guide.current,t=toolRef.current;
       ghost.current=t==='path'?pathPreview(pending.current,a):a&&point?(anchorCount(t)===1?previewDrawing(t,[a]):pending.current.length?previewDrawing(t,[pending.current[0],a]):null):null;
       update();
     };
@@ -324,6 +332,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
       if(point&&distance(g.start,point)>=4)g.moved=true;
       const last=g.moved&&point?candidate(g,point):g.candidate;
       finishCapture();ghost.current=null;
+      if(g.original){setGuide(null);}
       if(g.original){
         if(g.moved&&(last??g.candidate)){lastDrawingClick=null;actionRef.current.apply({type:'update',drawing:(last??g.candidate)!});}
         else if(!g.moved&&point&&e.pointerType!=='touch'&&canEditDrawing(g.original.type)&&!g.original.locked){
@@ -388,9 +397,9 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
       if(!drawing||!canEditDrawing(drawing.type)||drawing.locked||drawing.hidden)return;
       e.preventDefault();e.stopImmediatePropagation();lastDrawingClick=null;actionRef.current.openProperties(drawing.id);
     };
-    const cancel=(e:PointerEvent)=>{if(gesture.current?.id!==e.pointerId)return;consume(e);finishCapture();ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();};
-    const lost=(e:PointerEvent)=>{if(gesture.current?.id===e.pointerId){finishCapture();ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();}};
-    const leave=()=>{if(!gesture.current){ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();}};
+    const cancel=(e:PointerEvent)=>{if(gesture.current?.id!==e.pointerId)return;consume(e);finishCapture();setGuide(null);ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();};
+    const lost=(e:PointerEvent)=>{if(gesture.current?.id===e.pointerId){finishCapture();setGuide(null);ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();}};
+    const leave=()=>{if(!gesture.current){setGuide(null);ghost.current=toolRef.current==='path'?pathPreview(pending.current):null;update();}};
     // Capture event at window before pane listeners; defer clearing navigation
     // until the pointerup/cancel has traversed the chart so it cannot commit.
     const endTouch=(e:PointerEvent)=>{if(e.pointerType!=='touch')return;touchIds.delete(e.pointerId);if(touchIds.size===0&&touchNavigation)queueMicrotask(()=>{touchNavigation=false;});};
@@ -420,7 +429,7 @@ export function ChartDrawingWorkspace({scope,cloudScope,chart,series,showTools=t
     pane.addEventListener('pointerup',up,true);pane.addEventListener('pointercancel',cancel,true);pane.addEventListener('dblclick',doubleClick,true);
     pane.addEventListener('lostpointercapture',lost,true);pane.addEventListener('pointerleave',leave,true);window.addEventListener('keydown',key,true);
     update();
-    return()=>{finishCapture();configureInteraction.current=null;releaseGesture.current=null;primitiveRef.current=null;
+    return()=>{finishCapture();showGuideMode(false);guide.current=null;guideMode.current=null;configureInteraction.current=null;releaseGesture.current=null;primitiveRef.current=null;
       if(oldIndex===null)pane!.removeAttribute('tabindex');else pane!.setAttribute('tabindex',oldIndex);
       pane!.style.touchAction=oldTouch;pane!.style.cursor=oldCursor;pane!.style.outline=oldOutline;for(const {el,previous} of touchStyles)el.style.touchAction=previous;
       if(interactionLocked){try{chart.applyOptions({handleScroll:oldScroll});}catch{}}

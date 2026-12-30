@@ -52,7 +52,7 @@ for (const width of [360,390]) {
     await expect(page).toHaveURL(/\/strategy-lab\?market=fno/);
     await expect(drawer).toHaveCount(0);
     await expect(page.getByRole('button',{name:'F&O',exact:true})).toHaveAttribute('aria-pressed','true');
-    await expect(page.getByText('India-only paper workspace')).toBeVisible();
+    await expect(page.getByText('India-only | Paper mode', {exact:true})).toBeVisible();
     await noDocumentOverflow(page);
     await menu.click();
     await expect(drawer.getByRole('link',{name:'F&O strategies',exact:true})).toHaveAttribute('aria-current','page');

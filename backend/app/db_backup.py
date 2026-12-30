@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import Date, DateTime, Boolean, Integer, Float, text
 
 from app.settings import DATA_DIR, settings
+from app.owner_session import KEY_PREFIX as OWNER_SESSION_KEY_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -51,9 +52,17 @@ def create_database_backup(backup_dir: Optional[Path] = None, db: Optional[Sessi
         total_rows = 0
         for table_name in tables_to_backup:
             try:
-                res = sess.execute(text(f"SELECT * FROM {table_name};"))
+                # Browser session state must not enter a portable backup or
+                # be resurrected by a later restore.
+                if table_name == "settings_kv":
+                    res = sess.execute(text("SELECT * FROM settings_kv WHERE key < :lo OR key >= :hi"),
+                                       {"lo": OWNER_SESSION_KEY_PREFIX, "hi": OWNER_SESSION_KEY_PREFIX[:-1] + ";"})
+                else:
+                    res = sess.execute(text(f"SELECT * FROM {table_name};"))
                 columns = list(res.keys())
                 rows = [dict(zip(columns, [str(v) if isinstance(v, (datetime.datetime, datetime.date)) else v for v in row])) for row in res.fetchall()]
+                if table_name == "settings_kv":
+                    rows = [row for row in rows if not str(row.get("key", "")).startswith(OWNER_SESSION_KEY_PREFIX)]
                 backup_payload["tables"][table_name] = {
                     "count": len(rows),
                     "rows": rows,
@@ -204,6 +213,9 @@ def restore_database_backup(snapshot_path: Path, db: Optional[Session] = None) -
 
             cleaned_rows = []
             for raw_row in rows:
+                if table_name == "settings_kv" and str(raw_row.get("key", "")).startswith(OWNER_SESSION_KEY_PREFIX):
+                    metrics["skipped"] += 1
+                    continue
                 cleaned: Dict[str, Any] = {}
                 for k, v in raw_row.items():
                     if k not in col_types:

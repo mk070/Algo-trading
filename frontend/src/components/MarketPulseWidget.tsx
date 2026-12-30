@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, ChevronRight, ExternalLink, LayoutGrid, RefreshCw, Table, TrendingUp } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { TradingViewStockHeatmap } from './TradingViewStockHeatmap';
+import { StockLogo } from './StockLogo';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 import { readDisplayQuote, quoteNumber, signedQuote, quoteTone } from './Sidebar';
 import { useVisibleQuotes } from '../hooks/useVisibleQuotes';
@@ -240,8 +241,9 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
               className="bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 rounded-xl p-4 transition cursor-pointer group shadow-sm"
             >
               <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-                <span className="font-bold text-slate-200 group-hover:text-indigo-400 transition-colors">
-                  {card.name}
+                <span className="flex min-w-0 items-center gap-1.5 font-bold text-slate-200 group-hover:text-indigo-400 transition-colors">
+                  <StockLogo symbol={card.ticker} market={currentMarket} exchange={currentMarket==='IN'&&card.ticker!=='SENSEX'?'NSE':undefined} size={24}/>
+                  <span className="truncate">{card.name}</span>
                 </span>
                 <span className="text-[10px] font-mono text-slate-500">{card.ticker}</span>
               </div>
@@ -296,7 +298,10 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
               {!hasVerifiedLeader && leaders.length > 0 && <p className="text-xs text-slate-400">No verified percentage-change observations for this group.</p>}
               {leaders.length === 0 ? <p className="text-xs text-slate-400">No verified percentage-change observations for this group.</p> : leaders.map(stock => (
                 <button key={stock.symbol} data-live-quote-scope="pulse" data-live-quote-symbol={stock.symbol} onClick={() => handleStockClick(stock.symbol)} className="flex justify-between gap-2 w-full text-left px-1 py-2 border-b border-slate-800/60 text-xs">
-                  <span className="text-slate-200">{stock.symbol}<span className="block text-[10px] text-slate-400">{stock.quote.statusLabel} · {stock.quote.provider} · {stock.quote.asOf}</span></span>
+                  <span className="flex min-w-0 items-center gap-1.5 text-slate-200">
+                    <StockLogo symbol={stock.symbol} market={currentMarket} exchange={currentMarket==='IN'?'NSE':undefined} size={24}/>
+                    <span className="min-w-0">{stock.symbol}<span className="block text-[10px] text-slate-400">{stock.quote.statusLabel} · {stock.quote.provider} · {stock.quote.asOf}</span></span>
+                  </span>
                   <span className={`font-mono ${quoteTone(stock.quote.pct)}`}>{signedQuote(stock.quote.pct, currentMarket, true)}</span>
                 </button>
               ))}
@@ -395,12 +400,15 @@ export const MarketPulseWidget: React.FC<MarketPulseWidgetProps> = ({
                         className="hover:bg-slate-800/50 cursor-pointer transition"
                       >
                         <td className="px-4 py-2.5">
-                          <span className="font-bold text-slate-200 block leading-tight">
-                            {stock.name}
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-mono">{stock.symbol}</span>
-                          <span className={`block text-[10px] ${stock.quote.freshness === 'FRESH' ? 'text-emerald-400' : 'text-amber-300'}`}>{stock.quote.statusLabel}</span>
-                          {stock.quote.provider && <span className="block text-[10px] text-slate-500">{stock.quote.provider} · {stock.quote.asOf}</span>}
+                          <div className="flex items-center gap-1.5">
+                            <StockLogo symbol={stock.symbol} market={currentMarket} exchange={currentMarket==='IN'?'NSE':undefined} size={24}/>
+                            <div className="min-w-0">
+                              <span className="font-bold text-slate-200 block leading-tight">{stock.name}</span>
+                              <span className="text-[10px] text-slate-400 font-mono">{stock.symbol}</span>
+                              <span className={`block text-[10px] ${stock.quote.freshness === 'FRESH' ? 'text-emerald-400' : 'text-amber-300'}`}>{stock.quote.statusLabel}</span>
+                              {stock.quote.provider && <span className="block text-[10px] text-slate-500">{stock.quote.provider} · {stock.quote.asOf}</span>}
+                            </div>
+                          </div>
                         </td>
                         <td className="px-4 py-2.5 font-mono font-bold text-slate-100 tabular-nums">
                           {stock.quote.price === null ? '—' : currency + quoteNumber(stock.quote.price, currentMarket)}

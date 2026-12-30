@@ -42,7 +42,7 @@ import {
   Target,
 } from 'lucide-react';
 import { apiClient, CandleBar, StrategyOverlay, BarsResponse, BarsHistory } from '../api/client';
-import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, longPositionPrimitive, validPlannedSetup, setupAnchorIndex, plannedSetupPrimitive } from './chartTradeOverlay';
+import { TradeMarker, TradeSegment, TradePosition, mergeCandles, markerTime, timeValue, timeKey, marketPrice, defaultTradeRange, recordedPositionGeometry, recordedPositionPrimitive, validPlannedSetup, setupAnchorIndex, plannedSetupPrimitive } from './chartTradeOverlay';
 import { tradingViewChartUrl } from '../utils/tradingView';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
 import { applyCandleSample, CHART_QUOTE_POLL_MS, displayCandleSamples, findChartQuote, MAX_FRESH_SAMPLE_MS, reconcileCandleSamples, type CandleSample, type DisplayCandle, type VerifiedChartQuote, type StreamProviderCandle, verifiedChartQuote, verifiedStreamCandles, mergeStreamCandles, sampleBucket } from './liveCandleSamples';
@@ -748,15 +748,19 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       if (primitive) candleSeries.attachPrimitive(primitive);
     }
 
+    const recordedPosition=auditMode&&tradePosition?recordedPositionGeometry(cleanBars,tradeMarkers||[],tradePosition,tradeSegments||[]):null;
     // Render only events whose exact date/candle-start is actually present.
     if (tradeMarkers?.length) {
       const seriesMarkers = tradeMarkers.flatMap((m): SeriesMarker<Time>[] => {
+        // The position primitive supplies exact fill points and one title.
+        // Keep separate signal/time markers compact instead of competing text.
+        if(recordedPosition&&(m.type==='BUY'||m.type==='SELL'))return [];
         const time = markerTime(m, cleanBars);
         if (time == null) return [];
         if ((m.type === 'BUY' || m.type === 'SELL') && !marketPrice(m.price)) return [];
         return [{ time, position: m.type === 'SELL' || m.type === 'PLANNED_EXIT' ? 'aboveBar' : 'belowBar',
           color: m.color, shape: m.type === 'BUY' ? 'arrowUp' : m.type === 'SELL' ? 'arrowDown' : 'circle',
-          text: m.label }];
+          text: recordedPosition ? undefined : m.label }];
       }).sort((a,b) => timeValue(a.time as string | number) - timeValue(b.time as string | number));
       if (seriesMarkers.length) createSeriesMarkers(candleSeries, seriesMarkers);
     }
@@ -764,6 +768,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
     // Recorded price levels remain date-bounded. Numeric intraday Unix seconds
     // and daily ISO dates are handled without lexicographic time comparisons.
     for (const seg of tradeSegments || []) {
+      if (recordedPosition&&((seg.type==='ENTRY'&&seg.price===recordedPosition.entry)||(seg.type==='STOP'&&seg.price===recordedPosition.stop)||(seg.type==='TARGET'&&seg.price===recordedPosition.target))) continue;
       if (!marketPrice(seg.price)) continue;
       const start = seg.startTime ?? seg.startDate;
       const end = seg.endTime ?? seg.endDate;
@@ -780,10 +785,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       segSeries.setData(segBars.map(b => ({ time: b.time as Time, value: seg.price })));
     }
 
-    if (auditMode && tradePosition) {
-      const primitive = longPositionPrimitive(chart, candleSeries, cleanBars, tradeMarkers || [], tradePosition);
-      if (primitive) candleSeries.attachPrimitive(primitive);
-    }
+    if (recordedPosition) candleSeries.attachPrimitive(recordedPositionPrimitive(chart,candleSeries,recordedPosition));
 
     // 8. Crosshair hover inspection: constant-time lookups even on multi-year history.
     chart.subscribeCrosshairMove((param) => {

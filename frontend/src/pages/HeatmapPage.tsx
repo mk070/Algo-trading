@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, BookOpen, LayoutGrid, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { API_BASE, apiFetch } from '../api/client';
 import { ChartModal } from '../components/ChartModal';
+import { StockLogo } from '../components/StockLogo';
 import { FundamentalReport } from '../components/FundamentalReport';
 import { TradingViewStockHeatmap } from '../components/TradingViewStockHeatmap';
 import { isTabVisible, isMarketOpenClient } from '../utils/polling';
@@ -168,7 +169,7 @@ function HeatmapWorkspace({ market, view, onViewChange }: { market: Market; view
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.75rem),1fr))] auto-rows-fr gap-[2px] p-[2px] bg-slate-950/80">
           {s.stocks.map(st=><article key={st.symbol} className={`relative min-w-0 rounded-[3px] border px-2 py-1.5 flex flex-col justify-center gap-0.5 ${tileStyle(st.change_pct)}`}>
             <div className="flex min-w-0 items-center justify-between gap-1">
-              <button className="min-w-0 truncate text-left font-semibold text-xs sm:text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70" title={`${st.symbol} · ${st.name}`} onClick={()=>setChart(st.symbol)} aria-label={`Open chart ${st.symbol}`}>{st.symbol}</button>
+              <button className="flex min-w-0 items-center gap-1 text-left font-semibold text-xs sm:text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70" title={`${st.symbol} · ${st.name}`} onClick={()=>setChart(st.symbol)} aria-label={`Open chart ${st.symbol}`}><StockLogo symbol={st.symbol} market={market} exchange={view==='NSE'?'NSE':undefined} size={24}/><span className="min-w-0 truncate">{st.symbol}</span></button>
               <button type="button" title={`Fundamentals: ${st.name}`} aria-label={`Fundamentals ${st.symbol}`} onClick={()=>setFundamental(st.symbol)} className="shrink-0 rounded p-1 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/70"><BookOpen className="w-3.5 h-3.5"/></button>
             </div>
             <div className="flex flex-wrap items-baseline justify-between gap-x-1 gap-y-0.5 font-mono leading-tight">

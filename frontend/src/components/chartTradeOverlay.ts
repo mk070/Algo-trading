@@ -1,3 +1,5 @@
+import { axisBadge } from './chartAxisBadges';
+import { visualPriceText } from './chartDrawingModel';
 import type { CandleBar, StrategyOverlay } from '../api/client';
 import type { Time, IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer } from 'lightweight-charts';
 
@@ -29,6 +31,12 @@ export interface TradePosition {
   stop_price?: number | null;
   target_price?: number | null;
   planned_exit_date?: string | null;
+  // Backend records currently use bought stock/option premium. Explicit short
+  // positions may also be read, but never infer side from option type or P&L.
+  direction?: string | null;
+  position_side?: string | null;
+  status?: string | null;
+  exit_reason?: string | null;
 }
 
 export const marketPrice = (value: unknown): value is number =>
@@ -65,92 +73,88 @@ export function defaultTradeRange(markers: TradeMarker[], bars: CandleBar[]) {
     to: bars[Math.min(bars.length - 1, Math.max(...indexes) + 20)].time as Time };
 }
 
-/**
- * Read-only position annotation drawn inside the actual candlestick pane.
- * Attached as a Lightweight Charts primitive so pan, price-scale drag and
- * resize all re-render at the correct coordinates. No synthetic target.
- */
-export function longPositionPrimitive(chart: IChartApi, series: ISeriesApi<'Candlestick'>,
-  bars: CandleBar[], markers: TradeMarker[], position: TradePosition): ISeriesPrimitive<Time> | null {
-  const entryMarker = markers.find(m => m.type === 'BUY');
-  const exitMarker = markers.find(m => m.type === 'SELL');
-  const entryTime = entryMarker ? markerTime(entryMarker, bars) : null;
-  if (entryTime == null || !marketPrice(position.entry_price)) return null;
-  const entry = position.entry_price;
-  const exitTime = exitMarker ? markerTime(exitMarker, bars) : null;
-  // Missing closed-fill candle is not a reason to extend a closed position.
-  const lastObserved = bars[bars.length - 1]?.time as Time | undefined;
-  const endTime = exitTime ?? (position.exit_date ? null : lastObserved);
-  if (endTime == null) return null;
+export interface RecordedPositionGeometry {
+  direction:'LONG'|'SHORT'; entry:number; stop:number|null; target:number|null;
+  exit:number|null; entryTime:Time; endTime:Time; closed:boolean; status:string;
+}
+/** Exact stored fill timestamps and bounded stored segments only. An absent
+ * target remains absent; a PE contract is not a short premium position. */
+export function recordedPositionGeometry(bars:CandleBar[],markers:TradeMarker[],position:TradePosition,segments:TradeSegment[]=[]):RecordedPositionGeometry|null {
+  const side=String(position.direction??position.position_side??'').toUpperCase();
+  if(side&&!['LONG','SHORT','BUY','SELL'].includes(side))return null;
+  const sameStamp=(a:string|undefined,b:string|null|undefined)=>!!a&&!!b&&(a===b||Date.parse(a)===Date.parse(b));
+  // Legacy side=SELL identifies the closure row, not a short position. Read
+  // direction only from a position field or an unambiguous exact entry marker.
+  const entries=markers.filter(m=>['BUY','SELL'].includes(m.type)&&sameStamp(m.date,position.entry_date)&&m.price===position.entry_price);
+  const direction=side==='SHORT'||side==='SELL'||!side&&entries.some(m=>m.type==='SELL')&&!entries.some(m=>m.type==='BUY')?'SHORT':'LONG';
+  const entryKind=direction==='LONG'?'BUY':'SELL',exitKind=direction==='LONG'?'SELL':'BUY';
+  const entryMarker=markers.find(m=>m.type===entryKind&&sameStamp(m.date,position.entry_date)&&m.price===position.entry_price);
+  const entryTime=entryMarker?markerTime(entryMarker,bars):null;
+  if(entryTime==null||!marketPrice(position.entry_price))return null;
+  const entry=position.entry_price;
+  const closed=!!position.exit_date||String(position.status).toUpperCase()==='CLOSED';
+  const exitMarker=closed?markers.find(m=>m.type===exitKind&&sameStamp(m.date,position.exit_date)&&m.price===position.exit_price):null;
+  const exitTime=exitMarker?markerTime(exitMarker,bars):null;
+  if(closed&&(exitTime==null||!marketPrice(position.exit_price)))return null;
+  // Open positions extend only to the last candle covered by the persisted
+  // entry segment. Later retrospective context is not extra held exposure.
+  const bounded=segments.find(seg=>seg.type==='ENTRY'&&seg.price===entry&&timeKey(seg.startTime??seg.startDate??'')===timeKey(entryTime as string|number));
+  const endValue=bounded?.endTime??bounded?.endDate;
+  const coveredEnd=endValue==null?null:[...bars].reverse().find(b=>timeValue(b.time)<=timeValue(endValue)&&timeValue(b.time)>=timeValue(entryTime as string|number));
+  const endTime=exitTime??(coveredEnd?.time as Time|undefined)??entryTime;
+  if(timeValue(endTime as string|number)<timeValue(entryTime as string|number))return null;
+  const sign=direction==='LONG'?1:-1;
+  // Do not paint a contradictory stored level as a valid reward/risk zone.
+  const stop=marketPrice(position.stop_price)&&sign*(entry-position.stop_price)>0?position.stop_price:null;
+  const target=marketPrice(position.target_price)&&sign*(position.target_price-entry)>0?position.target_price:null;
+  const status=closed?String(position.exit_reason||'Closed').replace(/_/g,' '):'Open · recorded';
+  return {direction,entry,stop,target,exit:exitTime!=null&&marketPrice(position.exit_price)?position.exit_price:null,entryTime,endTime,closed,status};
+}
 
-  const renderer: IPrimitivePaneRenderer = {
-    draw(target) {
-      const x1 = chart.timeScale().timeToCoordinate(entryTime);
-      const x2 = chart.timeScale().timeToCoordinate(endTime);
-      const yEntry = series.priceToCoordinate(entry);
-      if (x1 == null || x2 == null || yEntry == null) return;
-      const yStop = marketPrice(position.stop_price) ? series.priceToCoordinate(position.stop_price) : null;
-      const yTarget = marketPrice(position.target_price) ? series.priceToCoordinate(position.target_price) : null;
-      const yExit = exitTime != null && marketPrice(position.exit_price) ? series.priceToCoordinate(position.exit_price) : null;
-      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
-        const halfBar = Math.max(2, chart.timeScale().options().barSpacing / 2);
-        const left = Math.max(0, Math.min(x1, x2) - halfBar);
-        const right = Math.min(mediaSize.width, Math.max(x1, x2) + halfBar);
-        if (right <= left) return;
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, mediaSize.width, mediaSize.height);
-        ctx.clip();
-        const zone = (y: number | null, color: string) => {
-          if (y == null) return;
-          ctx.fillStyle = color;
-          ctx.fillRect(left, Math.min(y, yEntry), right - left, Math.abs(y - yEntry));
-        };
-        zone(yStop, 'rgba(244,63,94,0.16)');
-        zone(yTarget, 'rgba(16,185,129,0.16)');
-        function level(y: number | null, color: string, label: string, dashed = false) {
-          if (y == null) return;
-          ctx.strokeStyle = color;
-          ctx.lineWidth = 1.2;
-          ctx.setLineDash(dashed ? [5, 4] : []);
-          ctx.beginPath();
-          ctx.moveTo(left, y);
-          ctx.lineTo(right, y);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.font = '10px sans-serif';
-          const w = ctx.measureText(label).width + 10;
-          const lx = Math.min(Math.max(0, left + 3), Math.max(0, mediaSize.width - w));
-          const ly = Math.max(0, Math.min(mediaSize.height - 14, y - 15));
-          ctx.fillStyle = '#0f172a';
-          ctx.fillRect(lx, ly, w, 14);
-          ctx.fillStyle = color;
-          ctx.fillText(label, lx + 5, ly + 10);
-        }
-        level(yEntry, '#34d399', 'Entry ' + entry.toFixed(2));
-        if (marketPrice(position.stop_price)) level(yStop, '#fb7185', 'Saved stop ' + position.stop_price.toFixed(2), true);
-        if (marketPrice(position.target_price)) level(yTarget, '#2dd4bf', 'Saved target ' + position.target_price.toFixed(2), true);
-        if (yExit != null && marketPrice(position.exit_price)) {
-          ctx.fillStyle = '#60a5fa';
-          ctx.beginPath();
-          ctx.arc(x2, yExit, 4, 0, 2 * Math.PI);
-          ctx.fill();
-          ctx.font = '11px sans-serif';
-          const label = 'Exit ' + position.exit_price.toFixed(2);
-          const width = ctx.measureText(label).width + 10;
-          const x = Math.max(0, Math.min(mediaSize.width - width, x2 - width / 2));
-          const y = Math.max(0, Math.min(mediaSize.height - 14, yExit + 7));
-          ctx.fillStyle = '#0f172a';
-          ctx.fillRect(x, y, width, 14);
-          ctx.fillStyle = '#93c5fd';
-          ctx.fillText(label, x + 5, y + 10);
-        }
-        ctx.restore();
-      });
-    },
-  };
-  const pane = { zOrder: () => 'top' as const, renderer: () => renderer };
-  return { paneViews: () => [pane] };
+/** Read-only geometry drawn against exact recorded prices, plus native axis
+ * labels; no user drawing id, persisted edits, future candles or fake target. */
+export function recordedPositionPrimitive(chart:IChartApi,series:ISeriesApi<'Candlestick'>,position:RecordedPositionGeometry):ISeriesPrimitive<Time> {
+  const {entry,stop,target,exit,entryTime,endTime,direction,status}=position;
+  const sign=direction==='LONG'?1:-1;
+  const levels=[{price:entry,color:'#64748b'},...(stop!=null?[{price:stop,color:'#f43f5e'}]:[]),...(target!=null?[{price:target,color:'#10b981'}]:[]),...(exit!=null?[{price:exit,color:'#60a5fa'}]:[])];
+  const badges=levels.filter((l,i)=>levels.findIndex(other=>other.price===l.price)===i).map(l=>axisBadge(()=>series.priceToCoordinate(l.price),visualPriceText(l.price),l.color,()=>chart.paneSize(0).height));
+  const renderer:IPrimitivePaneRenderer={draw(canvas){
+    const x1=chart.timeScale().timeToCoordinate(entryTime),x2=chart.timeScale().timeToCoordinate(endTime),yEntry=series.priceToCoordinate(entry);
+    if(x1==null||x2==null||yEntry==null)return;
+    const yStop=stop==null?null:series.priceToCoordinate(stop),yTarget=target==null?null:series.priceToCoordinate(target),yExit=exit==null?null:series.priceToCoordinate(exit);
+    canvas.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
+      // A same-bar fill has one candle of *visual* width only. Never project a
+      // closed trade into a later session, or invent an intrabar timestamp.
+      const halfBar=Math.max(2,chart.timeScale().options().barSpacing/2);
+      const left=Math.max(0,x1-halfBar),right=Math.min(mediaSize.width,x2+halfBar);
+      if(right<=left)return;
+      ctx.save();ctx.beginPath();ctx.rect(0,0,mediaSize.width,mediaSize.height);ctx.clip();
+      const zone=(level:number|null,color:string)=>{if(level!=null){ctx.fillStyle=color;ctx.fillRect(left,Math.min(level,yEntry),right-left,Math.abs(level-yEntry));}};
+      zone(yStop,'rgba(244,63,94,0.23)');zone(yTarget,'rgba(16,185,129,0.23)');
+      function line(y:number|null,color:string,dashed=false){if(y==null)return;ctx.strokeStyle=color;ctx.lineWidth=1.4;ctx.setLineDash(dashed?[4,3]:[]);ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.setLineDash([]);}
+      line(yEntry,'#94a3b8');line(yStop,'#fb7185');line(yTarget,'#34d399');
+      // Exact execution points; exit below/above a saved stop is not silently
+      // rounded to the stop. Arrow takes the color of the recorded result.
+      ctx.fillStyle='#cbd5e1';ctx.beginPath();ctx.arc(x1,yEntry,3,0,Math.PI*2);ctx.fill();
+      if(yExit!=null&&exit!=null){ctx.fillStyle=sign*(exit-entry)>=0?'#34d399':'#fb7185';ctx.beginPath();ctx.arc(x2,yExit,4,0,Math.PI*2);ctx.fill();ctx.strokeStyle='#090d16';ctx.lineWidth=1;ctx.stroke();}
+      // A single compact title avoids multiple overlapping in-pane text
+      // callouts. Precise prices are always shown by the native axis labels
+      // and recorded details, not visually inferred from the zone.
+      ctx.font='500 11px system-ui, sans-serif';const title=direction+' · '+status.slice(0,50);
+      const short=direction+' · '+(position.closed?'Closed':'Open');const text=ctx.measureText(title).width+10<mediaSize.width-8?title:short;
+      const width=ctx.measureText(text).width+10,height=19;
+      const lx=Math.max(3,Math.min(mediaSize.width-width-3,right+5));
+      const ly=Math.max(3,Math.min(mediaSize.height-height-3,Math.min(yEntry,yStop??yEntry,yTarget??yEntry,yExit??yEntry)-height-5));
+      ctx.fillStyle='#111827';ctx.fillRect(lx,ly,width,height);ctx.fillStyle='#e2e8f0';ctx.textBaseline='middle';ctx.fillText(text,lx+5,ly+height/2);
+      ctx.restore();
+    });
+  }};
+  const pane={zOrder:()=> 'top' as const,renderer:()=>renderer};
+  return {paneViews:()=>[pane],priceAxisViews:()=>badges,autoscaleInfo:(start,end)=>{
+    const a=chart.timeScale().timeToIndex(entryTime),b=chart.timeScale().timeToIndex(endTime);
+    if(a==null||b==null||a>end||b<start)return null;
+    const values=levels.map(l=>l.price);return {priceRange:{minValue:Math.min(...values),maxValue:Math.max(...values)}};
+  }};
 }
 
 
@@ -187,6 +191,7 @@ export function plannedSetupPrimitive(chart:IChartApi, series:ISeriesApi<'Candle
   const entry=plan.trigger!, stop=visible.stop ? plan.stop : null;
   const target=visible.target && marketPrice(plan.target1) && plan.target1>entry ? plan.target1 : null;
   const currency=market==='IN'?'₹':'$';
+  const badges=[{price:entry,color:'#64748b'},...(marketPrice(stop)?[{price:stop,color:'#f43f5e'}]:[]),...(marketPrice(target)?[{price:target,color:'#10b981'}]:[])].map(l=>axisBadge(()=>series.priceToCoordinate(l.price),visualPriceText(l.price),l.color,()=>chart.paneSize(0).height));
   const renderer: IPrimitivePaneRenderer = {
     draw(targetCanvas){
       const x1=chart.timeScale().timeToCoordinate(bars[index].time as Time);
@@ -217,7 +222,7 @@ export function plannedSetupPrimitive(chart:IChartApi, series:ISeriesApi<'Candle
     }
   };
   const pane={zOrder:()=> 'top' as const, renderer:()=>renderer};
-  return {paneViews:()=>[pane],autoscaleInfo:(start,end)=> {
+  return {paneViews:()=>[pane],priceAxisViews:()=>badges,autoscaleInfo:(start,end)=> {
     if(index>end||index+10<start)return null;
     return {priceRange:{minValue:marketPrice(stop)?stop:entry,maxValue:marketPrice(target)?target:entry}};
   }};

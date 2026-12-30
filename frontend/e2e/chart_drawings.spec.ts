@@ -729,3 +729,59 @@ test('Path cancel, favorite activation and real mobile touch Finish without dupl
     await page.setViewportSize({width:844,height:390});await expect(modal.getByTestId('chart-ready')).toBeVisible();await allToolsVisible(tools);
   }finally{await mobile.close();}
 });
+import {visualPriceText} from '../src/components/chartDrawingModel';
+
+async function captureChartCanvas(page:Page){
+  await page.addInitScript(()=>{
+    const trace={texts:[] as {text:string;color:string;width:number;height:number}[],guides:0};
+    (window as any).__canvasQA=trace;
+    const p=CanvasRenderingContext2D.prototype,ft=p.fillText,st=p.stroke;
+    p.fillText=function(t,x,y,maxWidth?){
+      trace.texts.push({text:t,color:String(this.fillStyle),width:this.canvas.clientWidth,height:this.canvas.clientHeight});
+      if(trace.texts.length>4000)trace.texts.splice(0,2000);
+      return maxWidth===undefined?ft.call(this,t,x,y):ft.call(this,t,x,y,maxWidth);
+    };
+    p.stroke=function(...args){if(this.strokeStyle==='#60a5fa'&&this.getLineDash().length===2)trace.guides++;return st.apply(this,args as any);};
+  });
+}
+const resetTrace=(page:Page)=>page.evaluate(()=>{(window as any).__canvasQA.texts=[];(window as any).__canvasQA.guides=0;});
+const axisText=(page:Page)=>page.evaluate(()=> (window as any).__canvasQA.texts.filter((t:any)=>t.width<230&&t.height>60).map((t:any)=>t.text) as string[]);
+const guideCount=(page:Page)=>page.evaluate(()=> (window as any).__canvasQA.guides as number);
+
+test('selected drawing exact price badges and dashed precision guide on desktop, including future no-candle space',async({page},info)=>{
+  test.setTimeout(120000);await page.setViewportSize({width:1280,height:900});await captureChartCanvas(page);
+  const {modal,tools,cloud}=await openChart(page),bar=tools.getByRole('toolbar',{name:'Drawing tools'});
+  await bar.getByRole('button',{name:'Trend line',exact:true}).click();await resetTrace(page);
+  const future=await futurePoints(page),p1=future.from,p2=future.to;await page.mouse.move(p1.x,p1.y);
+  await expect.poll(()=>guideCount(page)).toBeGreaterThan(0);expect(await stored(page)).toEqual([]);
+  await expect.poll(async()=>page.evaluate(()=> (window as any).__canvasQA.texts.some((t:any)=>/\d{2} [A-Za-z]{3} 202[67]/.test(t.text)))).toBeTruthy();
+  await modal.screenshot({path:info.outputPath('precision-guide-desktop.png')});
+  await drag(page,p1,p2);await expect.poll(async()=> (await stored(page)).length).toBe(1);
+  const anchors=(await stored(page))[0].anchors;expect(anchors.every((a:any)=>a.time>fixtureBars.at(-1)!.time)).toBeTruthy();const prices=anchors.map((a:any)=>visualPriceText(a.price));
+  await expect.poll(async()=> (await axisText(page)).filter(t=>prices.includes(t))).toEqual(expect.arrayContaining(prices));
+  await modal.screenshot({path:info.outputPath('selected-axis-prices-desktop.png')});
+  const before=await stored(page);await page.mouse.move(10,10);await resetTrace(page);await page.keyboard.press('Escape');
+  expect(await stored(page)).toEqual(before);expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
+});
+
+test('mobile touch drawing guide, exact selected position levels, landscape without browser zoom',async({browser},info)=>{
+  test.setTimeout(120000);
+  const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true,deviceScaleFactor:2});
+  try{
+    const page=await context.newPage();await captureChartCanvas(page);const {modal,tools,cloud}=await openChart(page);
+    const bar=tools.getByRole('toolbar',{name:'Drawing tools'});await bar.getByRole('button',{name:'Long position',exact:true}).tap();
+    const a=await plotPoint(page,.33,.48),b=await plotPoint(page,.69,.28);const cdp=await context.newCDPSession(page);
+    await resetTrace(page);await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:a.x,y:a.y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:b.x,y:b.y}]});
+    await expect.poll(()=>guideCount(page)).toBeGreaterThan(0);expect(await stored(page)).toEqual([]);
+    await modal.screenshot({path:info.outputPath('precision-touch-portrait.png')});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await expect.poll(async()=> (await stored(page)).length).toBe(1);const present=await stored(page);
+    const values=present[0].anchors.map((a:any)=>visualPriceText(a.price));
+    await expect.poll(async()=> (await axisText(page)).filter(t=>values.includes(t))).toEqual(expect.arrayContaining(values));
+    await page.setViewportSize({width:844,height:390});await expect.poll(async()=> (await modal.boundingBox())?.width).toBe(844);
+    await modal.screenshot({path:info.outputPath('selected-position-landscape.png')});
+    expect(await stored(page)).toEqual(present);expect(cloud.writes).toBe(0);expect(cloud.otherWrites).toBe(0);
+    expect(await page.evaluate(()=>visualViewport?.scale)).toBe(1);
+  } finally {await context.close();}
+});

@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { FnoResearchDraft } from '../components/FnoResearchDraftEditor';
 import { Activity, AlertCircle, Play } from 'lucide-react';
 import { API_BASE, fetchJson } from '../api/client';
+import { ownerSessionIdentity } from '../api/ownerBrowserSession';
 
 type Sample = { status: string; instrument_key?: string; expiry?: string; strike?: number; lot_size?: number; entry_at?: string; exit_at?: string; entry_price?: number; exit_price?: number; fees?: number; net_pnl?: number };
 type Event = { session: string; trigger_at: string; direction: string; underlying_close: number; points_after_30m: number; sampled_option: Sample };
@@ -15,7 +16,7 @@ const label = (s:string) => s.replace(/_/g,' ').toLowerCase();
 // Within the mounted browser workspace only; never write credentials or quote data to disk.
 let lastVerified: {auth:string|null; days:number; result:Result; completedAt:string}|null = null;
 window.addEventListener('algo_auth_required',()=>{lastVerified=null});
-function currentComparison(){const auth=sessionStorage.getItem('algo_trading_api_token'); if(lastVerified?.auth!==auth) lastVerified=null;return lastVerified;}
+function currentComparison(){const auth=ownerSessionIdentity(); if(lastVerified?.auth!==auth) lastVerified=null;return lastVerified;}
 export function FnoBacktestPanel() {
   const location=useLocation();
   const navigate=useNavigate();
@@ -30,9 +31,9 @@ export function FnoBacktestPanel() {
   const initiated=useRef(false);
   useEffect(()=>{
     if(currentComparison())return;
-    const controller=new AbortController();const auth=sessionStorage.getItem('algo_trading_api_token');
+    const controller=new AbortController();const auth=ownerSessionIdentity();
     fetchJson<Result>(API_BASE+'/fno/backtest/report',{signal:controller.signal}).then(data=>{
-      if(controller.signal.aborted||initiated.current||auth!==sessionStorage.getItem('algo_trading_api_token')||data.status!=='READY'||!data.saved_summary_only||!Array.isArray(data.strategies)||!Array.isArray(data.evaluated_sessions))return;
+      if(controller.signal.aborted||initiated.current||auth!==ownerSessionIdentity()||data.status!=='READY'||!data.saved_summary_only||!Array.isArray(data.strategies)||!Array.isArray(data.evaluated_sessions))return;
       const window=data.report_days??14;const at=data.completed_at??'';lastVerified={auth,days:window,result:data,completedAt:at};setResult(data);setDays(window);setResultDays(window);setCompletedAt(at);
     }).catch(()=>{/* Current comparison can still be run; no stale demo data. */});
     return()=>controller.abort();
@@ -42,9 +43,9 @@ export function FnoBacktestPanel() {
   const run=async()=>{
     initiated.current=true;setBusy(true); setSelected(null); setError('');
     try {
-      const auth=sessionStorage.getItem('algo_trading_api_token');
+      const auth=ownerSessionIdentity();
       const data=await fetchJson<Result>(API_BASE+'/fno/backtest/report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(draft?{strategy_id:draft.strategy_id,baseline_revision:draft.baseline_revision,parameters:draft.parameters,days}:{days})});
-      if(auth!==sessionStorage.getItem('algo_trading_api_token'))return;
+      if(auth!==ownerSessionIdentity())return;
       if(!Array.isArray(data.strategies)||!Array.isArray(data.evaluated_sessions)) throw new Error('Invalid comparison response.');
       if(data.status!=='READY'||!data.strategies.length){setError(data.reason||'Comparison data unavailable.');return;}
       const at=data.completed_at??new Date().toISOString();

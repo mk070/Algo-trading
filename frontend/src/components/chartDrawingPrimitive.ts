@@ -1,4 +1,6 @@
-import type { IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer, Time } from 'lightweight-charts';
+import type { IChartApi, ISeriesApi, ISeriesPrimitive, IPrimitivePaneRenderer, ISeriesPrimitiveAxisView, Time } from 'lightweight-charts';
+import { axisBadge } from './chartAxisBadges';
+import { formatExchangeTime } from './chartTime';
 import { positionTool, visualPositionRatio, visualPriceText, type ChartDrawing, type DrawingAnchor } from './chartDrawingModel';
 type Point={x:number;y:number}; type Segment={a:Point;b:Point;color?:string;opacity?:number};
 type Label={point:Point;text:string;color?:string;priority?:number;alternate?:string;maxWidth?:number;right?:boolean;center?:boolean};
@@ -127,8 +129,26 @@ export function hitDrawingPart(drawings:ChartDrawing[],chart:IChartApi,series:IS
 export function hitDrawing(drawings:ChartDrawing[],chart:IChartApi,series:ISeriesApi<'Candlestick'>,point:Point):string|null {
   return hitDrawingPart(drawings,chart,series,point)?.id??null;
 }
-export function drawingPrimitive(chart:IChartApi,series:ISeriesApi<'Candlestick'>) {
-  let drawings:ChartDrawing[]=[],selected:string|null=null,pending:DrawingAnchor[]=[],preview:ChartDrawing|null=null,update:(()=>void)|undefined;
+export function drawingPrimitive(chart:IChartApi,series:ISeriesApi<'Candlestick'>,market='IN') {
+  let drawings:ChartDrawing[]=[],selected:string|null=null,pending:DrawingAnchor[]=[],preview:ChartDrawing|null=null,guide:DrawingAnchor|null=null,update:(()=>void)|undefined;
+  let priceViews:ISeriesPrimitiveAxisView[]=[],timeViews:ISeriesPrimitiveAxisView[]=[];
+  function updateBadges(){
+    const visible=preview&&preview.id===selected?preview:drawings.find(d=>d.id===selected);
+    const levels:{price:number;color:string}[]=[];
+    if(visible&&!visible.hidden&&visible.type!=='vline'){
+      const anchors=visible.anchors;
+      // Keep a many-vertex Path usable: show end vertices, not 64 overlapping badges.
+      const indexes=anchors.length>8?[0,anchors.length-1]:anchors.map((_,i)=>i);
+      for(const i of indexes){const price=anchors[i].price;
+        const color=positionTool(visible.type)&&i===1?'#f43f5e':positionTool(visible.type)&&i===2?'#10b981':visible.style.color;
+        if(!levels.some(l=>l.price===price))levels.push({price,color});
+      }
+    }
+    if(guide&&!levels.some(l=>l.price===guide!.price))levels.push({price:guide.price,color:'#334155'});
+    priceViews=levels.map(l=>axisBadge(()=>series.priceToCoordinate(l.price),visualPriceText(l.price),l.color,()=>chart.paneSize(0).height));
+    const cursor=guide;
+    timeViews=cursor?[axisBadge(()=>chart.timeScale().timeToCoordinate(cursor.time as Time),formatExchangeTime(cursor.time as Time,market),'#334155',()=>chart.paneSize(0).width)]:[];
+  }
   const renderer:IPrimitivePaneRenderer={draw(target){target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
     const m=mapper(chart,series,mediaSize.width,mediaSize.height);
     ctx.save();ctx.beginPath();ctx.rect(0,0,mediaSize.width,mediaSize.height);ctx.clip();
@@ -151,9 +171,15 @@ export function drawingPrimitive(chart:IChartApi,series:ISeriesApi<'Candlestick'
     for(const {label,drawing} of labels)drawLabel(ctx,label,drawing,m,occupied);
     for(const {shape,drawing} of handles)for(const p of shape.handles){ctx.beginPath();ctx.arc(p.x,p.y,6,0,2*Math.PI);ctx.fillStyle=drawing.locked?'#94a3b8':'#0f172a';ctx.fill();ctx.strokeStyle='#e2e8f0';ctx.lineWidth=1.5;ctx.stroke();}
     for(const anchor of pending){const x=m.x(anchor.time),y=m.y(anchor.price);if(x!=null&&y!=null){ctx.strokeStyle='#f8fafc';ctx.lineWidth=2;ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.stroke();}}
+    if(guide){const x=m.x(guide.time),y=m.y(guide.price);
+      if(x!=null&&y!=null&&x>=0&&x<=m.width&&y>=0&&y<=m.height){
+        ctx.strokeStyle='#60a5fa';ctx.lineWidth=1;ctx.setLineDash([6,6]);ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,m.height);ctx.moveTo(0,y);ctx.lineTo(m.width,y);ctx.stroke();ctx.setLineDash([]);
+        ctx.beginPath();ctx.arc(x,y,3,0,2*Math.PI);ctx.fillStyle='#60a5fa';ctx.fill();
+      }
+    }
     ctx.restore();
   });}};
   const view={zOrder:()=> 'top' as const,renderer:()=>renderer};
-  const primitive:ISeriesPrimitive<Time>={paneViews:()=>[view],attached:p=>{update=p.requestUpdate;},detached:()=>{update=undefined;}};
-  return {primitive,setState(next:ChartDrawing[],id:string|null,points:DrawingAnchor[],ghost:ChartDrawing|null=null){drawings=next;selected=id;pending=points;preview=ghost;update?.();}};
+  const primitive:ISeriesPrimitive<Time>={paneViews:()=>[view],priceAxisViews:()=>priceViews,timeAxisViews:()=>timeViews,attached:p=>{update=p.requestUpdate;},detached:()=>{update=undefined;}};
+  return {primitive,setState(next:ChartDrawing[],id:string|null,points:DrawingAnchor[],ghost:ChartDrawing|null=null,cursor:DrawingAnchor|null=null){drawings=next;selected=id;pending=points;preview=ghost;guide=cursor;updateBadges();update?.();}};
 }
