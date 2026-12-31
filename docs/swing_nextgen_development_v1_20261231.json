@@ -1,0 +1,306 @@
+{
+  "protocol": "swing-nextgen-development-v1",
+  "development_only": true,
+  "historical_selection_sample": "CONSUMED_SURVIVOR_SUBSET_NOT_INDEPENDENT",
+  "cohort": "041d2c10332e9212b051eabd7384db14b1fb9b75bf3766e02aa9bfc2277d375d",
+  "cache_sha256": "852e805c56f0b34e24bd83a3450a03b226d4b0313fb93c9bdeb14f0ac2c60ec2",
+  "names": 533,
+  "warmup_sessions": 252,
+  "evaluation_sessions": 692,
+  "period": [
+    "2022-12-29",
+    "2025-10-13"
+  ],
+  "rules": {
+    "LIQ-MOM-7-v1": {
+      "hold": 7,
+      "atr_floor": 1.5,
+      "target_r": null,
+      "structural": false,
+      "scan_interval": 5
+    },
+    "LIQ-REV-4-v1": {
+      "hold": 4,
+      "atr_floor": 1.0,
+      "target_r": 1.5,
+      "structural": true,
+      "scan_interval": 1
+    },
+    "BREAK-RETEST-7-v1": {
+      "hold": 7,
+      "atr_floor": 1.5,
+      "target_r": 2.0,
+      "structural": true,
+      "scan_interval": 1
+    }
+  },
+  "modes": {
+    "base": {
+      "fee_multiple": 1.0,
+      "slip": 0.001
+    },
+    "stress": {
+      "fee_multiple": 1.25,
+      "slip": 0.002
+    }
+  },
+  "results": {
+    "LIQ-MOM-7-v1": {
+      "base": {
+        "natural_exits": 271,
+        "terminal_marks": 3,
+        "total_net": -173.22,
+        "natural_net": -163.5,
+        "natural_gross": 5017.91,
+        "natural_fees": 5181.41,
+        "natural_pf": 0.988,
+        "portfolio_pf": 0.9873,
+        "mean_natural_r": -0.0182,
+        "mean_natural_net": -0.6,
+        "win_pct": 42.44,
+        "mtm_drawdown_pct": 13.2164,
+        "stop_exits": 99,
+        "early_stop_exits": 35,
+        "exit_reasons": {
+          "GAP_THROUGH_STOP": 9,
+          "STOP_HIT": 90,
+          "TIME_EXIT": 172
+        },
+        "turnover_inr": 785779.32,
+        "annualized_gross_turnover_per_capital": 14.31,
+        "rejects": {
+          "SLOT": 1348,
+          "ALREADY_HELD": 155,
+          "FEE_GATE": 101,
+          "ZERO_QTY": 97,
+          "GAP_TOO_LARGE": 31
+        },
+        "diagnostics": {
+          "raw_setups": 2006
+        },
+        "gates_failed": [
+          "net>0",
+          "expectancyR>0",
+          "PF",
+          "drawdown"
+        ],
+        "development_screen_pass": false,
+        "real_money_ready": false
+      },
+      "stress": {
+        "natural_exits": 102,
+        "terminal_marks": 1,
+        "total_net": -1216.42,
+        "natural_net": -1252.0,
+        "natural_gross": 1130.21,
+        "natural_fees": 2382.21,
+        "natural_pf": 0.7896,
+        "portfolio_pf": 0.7956,
+        "mean_natural_r": -0.1246,
+        "mean_natural_net": -12.27,
+        "win_pct": 35.29,
+        "mtm_drawdown_pct": 6.8998,
+        "stop_exits": 38,
+        "early_stop_exits": 15,
+        "exit_reasons": {
+          "TIME_EXIT": 64,
+          "STOP_HIT": 35,
+          "GAP_THROUGH_STOP": 3
+        },
+        "turnover_inr": 254710.82,
+        "annualized_gross_turnover_per_capital": 4.64,
+        "rejects": {
+          "SLOT": 1322,
+          "FEE_GATE": 369,
+          "ALREADY_HELD": 64,
+          "ZERO_QTY": 107,
+          "GAP_TOO_LARGE": 41
+        },
+        "diagnostics": {
+          "raw_setups": 2006
+        },
+        "gates_failed": [
+          "net>0",
+          "expectancyR>0",
+          "PF"
+        ],
+        "development_screen_pass": false,
+        "real_money_ready": false
+      }
+    },
+    "LIQ-REV-4-v1": {
+      "base": {
+        "natural_exits": 431,
+        "terminal_marks": 1,
+        "total_net": -10402.74,
+        "natural_net": -10323.23,
+        "natural_gross": -1438.86,
+        "natural_fees": 8884.36,
+        "natural_pf": 0.4826,
+        "portfolio_pf": 0.4807,
+        "mean_natural_r": -0.2587,
+        "mean_natural_net": -23.95,
+        "win_pct": 36.66,
+        "mtm_drawdown_pct": 52.3809,
+        "stop_exits": 114,
+        "early_stop_exits": 63,
+        "exit_reasons": {
+          "STOP_HIT": 108,
+          "TIME_EXIT": 273,
+          "TARGET_HIT": 41,
+          "GAP_THROUGH_STOP": 6,
+          "TARGET_GAP_CONSERVATIVE": 3
+        },
+        "turnover_inr": 1819026.19,
+        "annualized_gross_turnover_per_capital": 33.12,
+        "rejects": {
+          "ZERO_QTY": 116,
+          "FEE_GATE": 388,
+          "SLOT": 1899,
+          "ALREADY_HELD": 113,
+          "GAP_TOO_LARGE": 57
+        },
+        "diagnostics": {
+          "raw_setups": 3005
+        },
+        "gates_failed": [
+          "net>0",
+          "expectancyR>0",
+          "PF",
+          "drawdown"
+        ],
+        "development_screen_pass": false,
+        "real_money_ready": false
+      },
+      "stress": {
+        "natural_exits": 65,
+        "terminal_marks": 0,
+        "total_net": -1883.17,
+        "natural_net": -1883.17,
+        "natural_gross": -367.94,
+        "natural_fees": 1515.23,
+        "natural_pf": 0.3499,
+        "portfolio_pf": 0.3499,
+        "mean_natural_r": -0.2989,
+        "mean_natural_net": -28.97,
+        "win_pct": 32.31,
+        "mtm_drawdown_pct": 9.4159,
+        "stop_exits": 10,
+        "early_stop_exits": 5,
+        "exit_reasons": {
+          "TIME_EXIT": 52,
+          "STOP_HIT": 9,
+          "TARGET_HIT": 3,
+          "GAP_THROUGH_STOP": 1
+        },
+        "turnover_inr": 158969.48,
+        "annualized_gross_turnover_per_capital": 2.89,
+        "rejects": {
+          "FEE_GATE": 1176,
+          "ZERO_QTY": 160,
+          "SLOT": 1506,
+          "GAP_TOO_LARGE": 82,
+          "ALREADY_HELD": 16
+        },
+        "diagnostics": {
+          "raw_setups": 3005
+        },
+        "gates_failed": [
+          "n>=100",
+          "net>0",
+          "expectancyR>0",
+          "PF"
+        ],
+        "development_screen_pass": false,
+        "real_money_ready": false
+      }
+    },
+    "BREAK-RETEST-7-v1": {
+      "base": {
+        "natural_exits": 130,
+        "terminal_marks": 5,
+        "total_net": -2769.92,
+        "natural_net": -2692.43,
+        "natural_gross": -114.15,
+        "natural_fees": 2578.28,
+        "natural_pf": 0.5774,
+        "portfolio_pf": 0.5713,
+        "mean_natural_r": -0.226,
+        "mean_natural_net": -20.71,
+        "win_pct": 38.46,
+        "mtm_drawdown_pct": 14.8045,
+        "stop_exits": 43,
+        "early_stop_exits": 11,
+        "exit_reasons": {
+          "TIME_EXIT": 80,
+          "STOP_HIT": 42,
+          "TARGET_HIT": 7,
+          "GAP_THROUGH_STOP": 1
+        },
+        "turnover_inr": 475295.18,
+        "annualized_gross_turnover_per_capital": 8.65,
+        "rejects": {
+          "FEE_GATE": 56,
+          "ZERO_QTY": 32,
+          "SLOT": 14,
+          "ALREADY_HELD": 9,
+          "GAP_TOO_LARGE": 16
+        },
+        "diagnostics": {
+          "raw_setups": 262
+        },
+        "gates_failed": [
+          "net>0",
+          "expectancyR>0",
+          "PF",
+          "drawdown"
+        ],
+        "development_screen_pass": false,
+        "real_money_ready": false
+      },
+      "stress": {
+        "natural_exits": 23,
+        "terminal_marks": 0,
+        "total_net": -212.86,
+        "natural_net": -212.86,
+        "natural_gross": 327.54,
+        "natural_fees": 540.4,
+        "natural_pf": 0.7616,
+        "portfolio_pf": 0.7616,
+        "mean_natural_r": -0.0928,
+        "mean_natural_net": -9.25,
+        "win_pct": 43.48,
+        "mtm_drawdown_pct": 2.0655,
+        "stop_exits": 3,
+        "early_stop_exits": 0,
+        "exit_reasons": {
+          "TIME_EXIT": 19,
+          "STOP_HIT": 3,
+          "TARGET_HIT": 1
+        },
+        "turnover_inr": 59335.14,
+        "annualized_gross_turnover_per_capital": 1.08,
+        "rejects": {
+          "FEE_GATE": 184,
+          "ZERO_QTY": 35,
+          "GAP_TOO_LARGE": 17,
+          "ALREADY_HELD": 1,
+          "SLOT": 2
+        },
+        "diagnostics": {
+          "raw_setups": 262
+        },
+        "gates_failed": [
+          "n>=100",
+          "net>0",
+          "expectancyR>0",
+          "PF"
+        ],
+        "development_screen_pass": false,
+        "real_money_ready": false
+      }
+    }
+  },
+  "real_money_ready": false,
+  "cache_unchanged": true
+}
