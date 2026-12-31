@@ -24,11 +24,11 @@ def _metric(label, value, unit, previous=None):
     return {"label": label, "value": value, "unit": unit, "previous": previous}
 
 
-def _filing(name, basis, published, url, location, metrics, note=None):
+def _filing(name, basis, published, url, location, metrics, note=None, *, reviewed_on=_REVIEWED):
     return {
         "company": name, "basis": basis, "period_end": _PER,
         "comparison_period_end": "2025-09-30",
-        "published_on": published, "reviewed_on": _REVIEWED,
+        "published_on": published, "reviewed_on": reviewed_on,
         "source_url": url, "source_location": location,
         "source": "Issuer filing / earnings release",
         "metrics": metrics, "note": note,
@@ -154,6 +154,47 @@ _FILINGS = {
             _metric("Net profit year-on-year growth (issuer reported)", 16, "%"),
         ],
     ),
+    "BAJFINANCE": _filing(
+        "Bajaj Finance Limited", "Consolidated Ind AS, unaudited", "2026-10-19",
+        "https://nsearchives.nseindia.com/corporate/BAJFINANCE_19102026172017_BMOutcome_19102026.pdf#page=14",
+        "Issuer filing p. 14, quarterly consolidated P&L",
+        [
+            _metric("Operating revenue", 24546.37, "INR crore", 19990.42),
+            _metric("Interest income", 21936.39, "INR crore", 17795.97),
+            _metric("Profit before tax", 8537.20, "INR crore", 6608.13),
+            _metric("Profit after tax", 6366.57, "INR crore", 4947.76),
+            _metric("Net profit attributable to owners", 6266.20, "INR crore", 4875.36),
+            _metric("Basic EPS (quarter)", 10.07, "INR per share", 7.85),
+        ], reviewed_on="2026-12-31",
+    ),
+    "FEDERALBNK": _filing(
+        "The Federal Bank Limited", "Consolidated Indian GAAP, unaudited", "2026-10-16",
+        "https://www.federal.bank.in/documents/10180/0/FBL_BM%20Outcome_Q2_S.pdf#page=11",
+        "Issuer filing p. 11, consolidated quarterly results",
+        [
+            _metric("Total income", 9903.41, "INR crore", 8321.46),
+            _metric("Interest income", 8382.84, "INR crore", 7216.18),
+            _metric("Operating profit before provisions", 2475.00, "INR crore", 1769.99),
+            _metric("Profit before tax", 2122.00, "INR crore", 1372.55),
+            _metric("Group net profit", 1498.65, "INR crore", 991.94),
+            _metric("Basic EPS (quarter)", 6.07, "INR per share", 4.04),
+        ], "Money values converted from INR lakh to crore (÷100); EPS unchanged.",
+        reviewed_on="2026-12-31",
+    ),
+    "SUNPHARMA": _filing(
+        "Sun Pharmaceutical Industries Limited", "Consolidated issuer-reported results", "2026-10-30",
+        "https://sunpharma.com/wp-content/uploads/2026/10/Press-Release-Sun-Pharma-Q2FY27-Financial-Result.pdf",
+        "Issuer press release pp. 1, 3 (quarterly results and sales/R&D table)",
+        [
+            _metric("Total sales", 16100.01, "INR crore", 14405.22),
+            _metric("EBITDA", 4743.9, "INR crore"),
+            _metric("EBITDA margin", 29.3, "%"),
+            _metric("Reported net profit", 1988.5, "INR crore"),
+            _metric("Adjusted net profit (issuer reported)", 3162.0, "INR crore"),
+            _metric("R&D expenditure", 778.42, "INR crore", 782.65),
+        ], "INR million converted to crore (÷10). Reported and adjusted profit shown separately.",
+        reviewed_on="2026-12-31",
+    ),
     "TMPV": _filing(
         "Tata Motors Passenger Vehicles Limited", "Consolidated Ind AS, unaudited", "2026-11-13",
         "https://nsearchives.nseindia.com/corporate/TATAMOTORSSJS_13112026161123_NSEBSEOutcome.pdf",
@@ -188,6 +229,17 @@ _SNAPSHOT_FIELDS = (
 
 def _finite(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def get_reviewed_issuer_filing(symbol: str, *, today: date | None = None) -> dict | None:
+    """Exact, dated local evidence for display only. No provider, DB or scoring."""
+    today = today or date.today()
+    filing = _FILINGS.get(symbol.strip().upper())
+    if filing is None or date.fromisoformat(filing["published_on"]) > today or date.fromisoformat(filing["reviewed_on"]) > today:
+        return None
+    record = deepcopy(filing)
+    record["freshness"] = "HISTORICAL" if (today - date.fromisoformat(record["period_end"])).days > 120 else "DATED"
+    return record
 
 
 def get_india_fundamental_report(symbol: str, db: Session, *, today: date | None = None) -> dict:
@@ -228,13 +280,7 @@ def get_india_fundamental_report(symbol: str, db: Session, *, today: date | None
             "total_fields": len(metrics),
         }
 
-    filing = _FILINGS.get(symbol)
-    if filing and (date.fromisoformat(filing["published_on"]) > today or
-                   date.fromisoformat(filing["reviewed_on"]) > today):
-        filing = None
-    filing = deepcopy(filing)
-    if filing:
-        filing["freshness"] = "HISTORICAL" if (today - date.fromisoformat(filing["period_end"])).days > 120 else "DATED"
+    filing = get_reviewed_issuer_filing(symbol, today=today)
     has_evidence = bool(filing or (record and record["recorded_fields"] > 0))
     return {
         "symbol": symbol, "market": "IN", "report_kind": "INDIA_FUNDAMENTAL_EVIDENCE_V1",

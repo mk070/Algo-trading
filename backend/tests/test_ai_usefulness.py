@@ -99,3 +99,40 @@ def test_headline_only_never_returns_invented_number_or_company():
     r=run_news_intelligence({"id":1,"symbol":"TEST","title":"TEST earnings release","source":"nse_rss","url":"https://example.test/filing"},provider)
     assert r.summary=="TEST earnings release" and r.key_facts==["TEST earnings release"]
     assert r.affected_companies==["TEST"] and r.requires_follow_up
+
+
+def test_local_research_separate_dated_issuer_facts_without_score_or_external_ai(mem_db):
+    from datetime import date
+    from app.api.routes_plan import get_opportunity_dossier
+    from app.models import Instrument, FundamentalSnapshot
+    mem_db.add_all([
+        Instrument(symbol="BAJFINANCE", market="IN", name="Bajaj Finance"),
+        Instrument(symbol="BAJFINANCE", market="US", name="Unrelated fixture"),
+    ])
+    mem_db.flush()
+    with patch("app.engine.india_fundamental_report.date", wraps=date) as clock, \
+         patch("yfinance.Ticker", side_effect=AssertionError("No external fundamentals fetch")):
+        clock.today.return_value = date(2026, 12, 31)
+        india = get_opportunity_dossier("BAJFINANCE", "IN", mem_db)
+        us = get_opportunity_dossier("BAJFINANCE", "US", mem_db)
+    filing = india["ai_thesis"]["issuer_filing"]
+    assert filing["period_end"] == "2026-09-30"
+    assert filing["metrics"][0]["value"] == 24546.37
+    assert india["ai_thesis"]["analysis_source"] == "RULE_BASED_EVIDENCE"
+    assert india["fundamentals"] is None
+    assert "Fundamental checklist unavailable" in str(india["ai_thesis"]["bear_case"])
+    assert us["ai_thesis"]["issuer_filing"] is None
+    assert mem_db.query(FundamentalSnapshot).count() == 0
+
+
+def test_ai_cached_get_exposes_local_filing_without_external_research(mem_db):
+    from datetime import date
+    from app.api.routes_ai import get_research_assessment
+    with patch("app.engine.india_fundamental_report.date", wraps=date) as clock, \
+         patch("app.ai.orchestrator.run_full_research", side_effect=AssertionError("No AI call on GET")):
+        clock.today.return_value = date(2026, 12, 31)
+        local = get_research_assessment("SUNPHARMA", "IN", mem_db)
+        other = get_research_assessment("SUNPHARMA", "US", mem_db)
+    assert local["status"] == "NOT_ANALYZED" and local["market"] == "IN"
+    assert local["issuer_filing"]["metrics"][0]["value"] == 16100.01
+    assert other["issuer_filing"] is None

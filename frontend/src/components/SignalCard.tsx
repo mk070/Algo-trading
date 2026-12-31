@@ -1,4 +1,5 @@
 import { HintPopover } from './HintPopover';
+import { IssuerFilingEvidence } from './IssuerFilingEvidence';
 import { VisibleStockQuote } from './VisibleStockQuote';
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Copy, Check, ExternalLink, GitCommit, LockKeyhole, ShieldAlert, Sparkles, TrendingUp, BookOpen, X, AlertTriangle, Info } from 'lucide-react';
@@ -531,6 +532,8 @@ export const SignalCard: React.FC<SignalCardProps> = ({
                     </div>
                   )}
                 </div>
+
+                <IssuerFilingEvidence filing={dossier.ai_thesis?.issuer_filing} />
 
                 {/* AI Research Thesis: Bull vs Bear Case */}
                 {dossier.ai_thesis && (

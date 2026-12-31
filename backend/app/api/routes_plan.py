@@ -773,6 +773,10 @@ def get_opportunity_dossier(
         )
 
     # Dynamic AI Research Dossier Synthesis (Phase 3.4 & 3.5)
+    issuer_filing = None
+    if market == "IN":
+        from app.engine.india_fundamental_report import get_reviewed_issuer_filing
+        issuer_filing = get_reviewed_issuer_filing(sym)
     ai_thesis = ai_research_assistant.analyze_candidate_thesis(
         symbol=sym,
         sector=sector,
@@ -788,6 +792,7 @@ def get_opportunity_dossier(
             "risk_pct": round((trigger - stop) / trigger * 100.0, 1) if (trigger and stop and trigger > stop) else None,
         },
         sector_trend=sec_trend,
+        issuer_filing=issuer_filing,
     )
 
     return {

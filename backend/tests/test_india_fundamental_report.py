@@ -83,3 +83,27 @@ def test_http_route_contract():
     r = response.json()
     assert r["symbol"] == "RELIANCE" and r["filing"]["metrics"][0]["value"] == 332861
     assert TestClient(app).get("/api/fundamentals/RELIANCE%20OTHER?market=IN").status_code == 422
+
+
+def test_dec31_new_holdings_exact_dated_issuer_evidence(mem_db):
+    expected = {
+        "BAJFINANCE": ("2026-10-19", "Operating revenue", 24546.37, 19990.42),
+        "FEDERALBNK": ("2026-10-16", "Total income", 9903.41, 8321.46),
+        "SUNPHARMA": ("2026-10-30", "Total sales", 16100.01, 14405.22),
+    }
+    with patch("yfinance.Ticker", side_effect=AssertionError("No provider fetch")):
+        for symbol, (published, label, latest, prior) in expected.items():
+            assert get_india_fundamental_report(symbol, mem_db, today=TODAY)["filing"] is None
+            report = get_india_fundamental_report(symbol, mem_db, today=date(2026, 12, 31))
+            filing = report["filing"]
+            assert filing["reviewed_on"] == "2026-12-31"
+            assert filing["period_end"] == "2026-09-30"
+            assert filing["published_on"] == published
+            assert report["status"] == "PARTIAL" and report["stored_snapshot"] is None
+            assert filing["metrics"][0] == {"label": label, "value": latest, "previous": prior, "unit": "INR crore"}
+            assert "overall_score" not in report and "verdict" not in report
+        sun = get_india_fundamental_report("SUNPHARMA", mem_db, today=date(2026, 12, 31))
+        profits = {m["label"]: m["value"] for m in sun["filing"]["metrics"]}
+        assert profits["Reported net profit"] == 1988.5
+        assert profits["Adjusted net profit (issuer reported)"] == 3162.0
+    assert mem_db.query(FundamentalSnapshot).count() == 0

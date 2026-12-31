@@ -47,6 +47,7 @@ class AiResearchAssistant:
         fundamental_lights: Optional[Dict[str, Any]] = None,
         setup_details: Optional[Dict[str, Any]] = None,
         sector_trend: Optional[str] = None,
+        issuer_filing: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Generates balanced Bullish vs Bearish theses with dynamic primary evidence citations,
         fundamental factor checks, news catalysts, and explicit invalidation thresholds.
@@ -132,7 +133,12 @@ class AiResearchAssistant:
 
             citations.append(f"Fundamental Snapshot (as of {fundamental_lights.get('as_of', 'Latest')})")
         else:
-            bear_points.append("Fundamental coverage unavailable: no verified fundamental snapshot stored.")
+            bear_points.append("Fundamental checklist unavailable: no verified ratio snapshot stored."
+                               if issuer_filing else "Fundamental coverage unavailable: no verified fundamental snapshot stored.")
+        # Historical issuer facts are separate context, never substitute for
+        # current ratios, qualitative classifications or score inputs.
+        if issuer_filing:
+            citations.append(f"Issuer filing (period {issuer_filing['period_end']}; published {issuer_filing['published_on']})")
 
         # 4. News Catalysts & Disclosures (Phase 3.1 & 3.4 & 3.5)
         # RED: adverse evidence in bear points (NEVER positive).
@@ -215,6 +221,7 @@ class AiResearchAssistant:
             },
             "key_risks": risks,
             "data_sources": citations,
+            "issuer_filing": issuer_filing,
         }
 
     def post_trade_evaluation(

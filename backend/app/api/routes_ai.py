@@ -177,6 +177,8 @@ def get_research_assessment(
 ):
     """Get the latest AI research assessment for a symbol (does not consume quota)."""
     clean_symbol = _validate_symbol(symbol)
+    from app.engine.india_fundamental_report import get_reviewed_issuer_filing
+    filing = get_reviewed_issuer_filing(clean_symbol) if market == "IN" else None
     try:
         from app.ai.models import AiResearchAssessment
         row = (
@@ -190,13 +192,15 @@ def get_research_assessment(
             .first()
         )
         if not row:
-            return {"status": "NOT_ANALYZED", "symbol": clean_symbol, "message": "No AI research assessment found."}
+            return {"status": "NOT_ANALYZED", "symbol": clean_symbol, "market": market, "issuer_filing": filing, "message": "No AI research assessment found."}
 
         evidence = json.loads(row.evidence_json) if row.evidence_json else []
         risks = json.loads(row.risks_json) if row.risks_json else []
         return {
             "status": "OK",
             "symbol": clean_symbol,
+            "market": market,
+            "issuer_filing": filing,
             "final_status": row.final_status,
             "summary": row.summary,
             "evidence": evidence,

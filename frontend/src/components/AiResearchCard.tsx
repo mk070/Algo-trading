@@ -13,9 +13,11 @@
  * is always displayed.
  */
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { apiClient } from '../api/client';
 import { HintPopover } from './HintPopover';
+import { IssuerFilingEvidence } from './IssuerFilingEvidence';
+import type { IssuerFiling } from '../types';
 
 type ResearchStatus = 'WATCH' | 'MONITOR' | 'REJECT' | 'INSUFFICIENT_DATA';
 
@@ -127,12 +129,17 @@ export function AiResearchCard({
   const [analyzing, setAnalyzing] = useState(false);
   const [canAnalyze, setCanAnalyze] = useState(false);
   const [quota, setQuota] = useState<AiStatusPayload['quota']>();
+  const [filing, setFiling] = useState<{ symbol: string; market: string; value: IssuerFiling } | null>(null);
+  const loadSequence = useRef(0);
 
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
+    setFiling(null);
     setState({ kind: 'loading' });
     try {
       const statusData = aiStatus ?? (await getSharedAiStatus().catch(() => ({ ai_agents_enabled: false, gemini_enabled: false } as AiStatusPayload)));
 
+      if (loadSequence.current !== sequence) return;
       setQuota(statusData.quota);
       const enabled = statusData.ai_agents_enabled && statusData.gemini_enabled && statusData.provider_status?.gemini_configured !== false;
       const available = enabled && !statusData.quota?.quota_exhausted;
@@ -145,6 +152,7 @@ export function AiResearchCard({
 
       if (variant === 'news' && newsEventId) {
         const newsResp = await apiClient.getAiNewsAnalysis(newsEventId);
+        if (loadSequence.current !== sequence) return;
         if (newsResp.status === 'NOT_ANALYZED') {
           setState(noCache());
           return;
@@ -171,6 +179,10 @@ export function AiResearchCard({
         variant === 'full' ? apiClient.getAiResearchFull(symbol, market).catch(() => null) : Promise.resolve(null),
       ]);
 
+      if (loadSequence.current !== sequence) return;
+      if (data.issuer_filing && data.symbol === symbol.toUpperCase() && data.market === market) {
+        setFiling({symbol, market, value: data.issuer_filing});
+      }
       if (data.status === 'NOT_ANALYZED' && (!fullResp || fullResp.status === 'NOT_ANALYZED')) {
         setState(noCache());
         return;
@@ -193,6 +205,7 @@ export function AiResearchCard({
         fullAgents: fullResp?.agents || undefined,
       });
     } catch (err: unknown) {
+      if (loadSequence.current !== sequence) return;
       const msg = err instanceof Error ? err.message : String(err);
       setState({ kind: 'error', message: msg });
     }
@@ -200,6 +213,7 @@ export function AiResearchCard({
 
   useEffect(() => {
     if (symbol) void load();
+    return () => { loadSequence.current++; };
   }, [symbol, load]);
 
   const triggerAnalysis = async () => {
@@ -247,7 +261,8 @@ export function AiResearchCard({
       </div>
 
       {/* Body */}
-      <div className="px-4 py-3">
+      <div className="px-4 py-3 space-y-3">
+        {variant !== "news" && filing?.symbol === symbol && filing.market === market && <IssuerFilingEvidence filing={filing.value} />}
         {state.kind === 'idle' || state.kind === 'loading' ? (
           <div className="flex items-center gap-2 py-2 text-xs text-slate-400">
             <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-violet-400 border-t-transparent" />

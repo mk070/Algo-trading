@@ -86,6 +86,19 @@ export interface EvidenceProvenance {
   cohort_sample_size?: number | null;
 }
 
+export interface IssuerFiling {
+  company: string;
+  basis: string;
+  period_end: string;
+  published_on: string;
+  reviewed_on: string;
+  source_url: string;
+  source_location: string;
+  freshness: 'DATED' | 'HISTORICAL';
+  note?: string | null;
+  metrics: { label: string; value: number; previous: number | null; unit: string }[];
+}
+
 export interface OpportunityDossier {
   symbol: string;
   market: string;
@@ -125,6 +138,7 @@ export interface OpportunityDossier {
     };
     key_risks: string[];
     data_sources: string[];
+    issuer_filing?: IssuerFiling | null;
   } | null;
   disclaimer: string;
 }

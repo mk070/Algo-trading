@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Bot, CheckCircle2, ChevronRight, FileText, Info, ShieldAlert, Sparkles, TrendingDown, TrendingUp } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { IssuerFilingEvidence } from './IssuerFilingEvidence';
 
 interface AiResearchNotesProps {
   selectedSymbol?: string;
@@ -72,6 +73,8 @@ export const AiResearchNotes: React.FC<AiResearchNotesProps> = ({ selectedSymbol
           Stored Evidence Only — Zero Order Authority
         </div>
       </div>
+
+      <IssuerFilingEvidence filing={data.issuer_filing} />
 
       {/* Opposing Theses Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
