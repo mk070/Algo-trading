@@ -1,10 +1,11 @@
-import { expect, test, type BrowserContext } from '@playwright/test';
+import { chromium, expect, test, type BrowserContext } from '@playwright/test';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-// This suite deliberately runs a feature-enabled production bundle, not the
-// default local/dev workspace or feature-OFF release build.
-test.skip(process.env.NITI_OWNER_SESSION_E2E !== '1', 'Build with VITE_OWNER_BROWSER_SESSION=true; run with NITI_OWNER_SESSION_E2E=1.');
+// This suite runs a compiled production-mode bundle. The default canonical
+// build and the explicit true build exercise persistence; the explicit false
+// build runs the dedicated kill-switch fixture.
+test.skip(process.env.NITI_OWNER_SESSION_E2E !== '1', 'Build production bundle; run with NITI_OWNER_SESSION_E2E=1.');
 test.describe.configure({timeout:120_000});
 const site='https://algo-trading-xi-opal.vercel.app';
 const render='https://algo-trading-g9j5.onrender.com';
@@ -16,10 +17,10 @@ const fixtureRule={id:'S01',name:'Remembered workspace fixture',description:'Off
 // Serve the compiled, production-mode frontend at a synthetic HTTPS origin.
 // Browser routes are entirely mocked (including Render CORS); no production
 // endpoints, owner credential, database, or provider are touched.
-async function fixture(context:BrowserContext){
+async function fixture(context:BrowserContext, initialActive=false){
   const dir=path.resolve(process.cwd(),'dist');
   expect(existsSync(path.join(dir,'index.html')), 'Build frontend before running this production fixture').toBeTruthy();
-  let active=false, restores=0, logins=0, locks=0;
+  let active=initialActive, restores=0, logins=0, locks=0;
   const authorized:string[]=[];
   await context.route(url=>url.origin===site,async r=>{
     const req=r.request(),u=new URL(req.url()),headers=await req.allHeaders();
@@ -119,4 +120,96 @@ test('expired remembered cookie prompts for token without mounting private pages
   await expect(reopened.getByLabel('API token')).toBeVisible();
   expect(calls.authorized.length).toBe(before);
   await expect(reopened.getByRole('heading',{name:fixtureRule.name})).toHaveCount(0);
+});
+
+
+// A production build can be opened using a Vercel deployment alias. The
+// canonical-only backend would reject a remembered login there, so keep the
+// existing tab-only authentication flow instead of locking out that visitor.
+test('feature-enabled deployment alias retains ordinary token login',async({context,page})=>{
+  const alias='https://nitiarc-deploy-fixture.vercel.app';
+  const dir=path.resolve(process.cwd(),'dist');
+  let authRequests=0;
+  await context.route('**/*',async r=>{
+    const u=new URL(r.request().url());
+    if(u.pathname.startsWith('/api/auth/session')){authRequests++;return r.abort();}
+    if(u.origin!==alias)return r.abort();
+    const candidate=path.join(dir,u.pathname);
+    const file=u.pathname.startsWith('/assets/') || u.pathname==='/nitiarc.svg' ? candidate : path.join(dir,'index.html');
+    return r.fulfill({path:file});
+  });
+  await page.goto(alias+'/strategy-lab',{waitUntil:'domcontentloaded'});
+  await expect(page.getByRole('heading',{name:'Private workspace access'})).toBeVisible();
+  await expect(page.getByRole('checkbox',{name:/Keep me signed in/})).toHaveCount(0);
+  await expect(page.getByText(/held only for this browser session/)).toBeVisible();
+  expect(authRequests).toBe(0);
+});
+
+// Persist a real isolated Chrome profile, not serialized fixture storage.
+// Recreate the whole browser, analogous to closing/reopening the installed app.
+// The simulated server continues recognizing the previously issued device.
+test('remembered owner cookie survives whole browser shutdown and restart',async({},testInfo)=>{
+  const profile=testInfo.outputPath('owner-device-profile');
+  let context=await chromium.launchPersistentContext(profile,{channel:'chrome',headless:true,viewport:{width:390,height:844}});
+  try {
+    let calls=await fixture(context);
+    const page=context.pages()[0] || await context.newPage();
+    await page.goto(site+'/strategy-lab',{waitUntil:'domcontentloaded'});
+    await page.getByLabel('API token').fill(owner);
+    await page.getByRole('button',{name:'Unlock workspace'}).click();
+    await expect(page.getByRole('heading',{name:fixtureRule.name})).toBeVisible();
+    expect(calls.logins).toBe(1);
+    await context.close();
+    context=await chromium.launchPersistentContext(profile,{channel:'chrome',headless:true,viewport:{width:390,height:844}});
+    calls=await fixture(context,true);
+    const reopened=context.pages()[0] || await context.newPage();
+    await reopened.goto(site+'/strategy-lab',{waitUntil:'domcontentloaded'});
+    await expect(reopened.getByRole('heading',{name:fixtureRule.name})).toBeVisible();
+    expect(calls.logins).toBe(0);
+    expect(calls.restores).toBeGreaterThan(0);
+    await expect(reopened.getByLabel('API token')).toHaveCount(0);
+    expect(await reopened.evaluate(()=>[sessionStorage.getItem('algo_trading_api_token'),localStorage.getItem('algo_trading_api_token'),document.cookie])).toEqual([null,null,'']);
+  } finally { await context.close(); }
+});
+
+// The emergency build-time kill switch retains the old tab-only login even
+// on the canonical HTTPS origin. Mock all requests: no real owner token.
+test('explicit false kill switch retains canonical session-only login',async({context,page})=>{
+  test.skip(process.env.NITI_OWNER_SESSION_KILL_SWITCH_E2E !== '1','Build with VITE_OWNER_BROWSER_SESSION=false for this fixture.');
+  const dir=path.resolve(process.cwd(),'dist');
+  let authRequests=0;
+  const authorized:string[]=[];
+  await context.route('**/*',async r=>{
+    const req=r.request(),u=new URL(req.url());
+    if(u.pathname.startsWith('/api/auth/session')){authRequests++;return r.abort();}
+    if(u.origin===site){
+      const candidate=path.join(dir,u.pathname);
+      const file=u.pathname.startsWith('/assets/') || u.pathname==='/nitiarc.svg' ? candidate : path.join(dir,'index.html');
+      return r.fulfill({path:file});
+    }
+    if(u.origin===render){
+      const cors={'access-control-allow-origin':site,'access-control-allow-headers':'authorization,content-type,accept','access-control-allow-methods':'GET,POST,PUT,DELETE,OPTIONS'};
+      if(req.method()==='OPTIONS')return r.fulfill({status:204,headers:cors});
+      expect((await req.allHeaders()).authorization).toBe('Bearer '+owner);
+      authorized.push(u.pathname);
+      if(u.pathname==='/api/stream')return r.fulfill({headers:cors,contentType:'text/event-stream',body:'data: {\"type\":\"CONNECTED\"}\n\n'});
+      if(u.pathname==='/api/lab/strategies')return r.fulfill({headers:cors,json:[fixtureRule]});
+      return r.fulfill({headers:cors,json:[]});
+    }
+    return r.abort();
+  });
+  await page.goto(site+'/strategy-lab',{waitUntil:'domcontentloaded'});
+  await expect(page.getByRole('heading',{name:'Private workspace access'})).toBeVisible();
+  await expect(page.getByRole('checkbox',{name:/Keep me signed in/})).toHaveCount(0);
+  await page.getByLabel('API token').fill(owner);
+  await page.getByRole('button',{name:'Unlock workspace'}).click();
+  await expect(page.getByRole('heading',{name:fixtureRule.name})).toBeVisible();
+  await expect.poll(()=>authorized.includes('/api/lab/strategies')).toBeTruthy();
+  expect(await page.evaluate(()=>[sessionStorage.getItem('algo_trading_api_token'),localStorage.getItem('algo_trading_api_token'),document.cookie])).toEqual([owner,null,'']);
+  expect(authRequests).toBe(0);
+  await page.close();
+  const reopened=await context.newPage();
+  await reopened.goto(site+'/strategy-lab',{waitUntil:'domcontentloaded'});
+  await expect(reopened.getByLabel('API token')).toBeVisible();
+  expect(authRequests).toBe(0);
 });

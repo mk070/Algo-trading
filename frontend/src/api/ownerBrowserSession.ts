@@ -9,11 +9,15 @@ let grant: { token: string; expiresAt: number } | null = null;
 let generation = 0;
 let refreshing: Promise<boolean> | null = null;
 let pendingLockBearer: string | null = null;
-// Safe deployment sequence: backend can ship while the existing tab-only
-// login remains usable; enable persistent sessions only after the canonical
-// first-party Vercel cookie and Origin transport smoke has passed.
-export const hostedOwnerSession = import.meta.env.PROD && import.meta.env.VITE_OWNER_BROWSER_SESSION === 'true' &&
-  window.location.protocol === 'https:' &&
+// The canonical production transport smoke passed before enabling by default.
+// Explicit false (or an invalid value) retains the original session-only login.
+// Vercel production deployment URLs and aliases can share a production build,
+// but the backend only permits the exact canonical HTTPS workspace Origin.
+// Keep ordinary session-only login on any other host, even with the flag on.
+const ownerSessionOrigin = (import.meta.env.VITE_OWNER_SESSION_ORIGIN || 'https://algo-trading-xi-opal.vercel.app').trim();
+const ownerSessionFlag = import.meta.env.VITE_OWNER_BROWSER_SESSION;
+export const hostedOwnerSession = import.meta.env.PROD && (ownerSessionFlag === undefined || ownerSessionFlag === 'true') &&
+  window.location.protocol === 'https:' && window.location.origin === ownerSessionOrigin &&
   !['localhost','127.0.0.1','[::1]','::1'].includes(window.location.hostname.toLowerCase());
 
 const getFlag = (key: string) => { try { return localStorage.getItem(key) === '1'; } catch { return false; } };
