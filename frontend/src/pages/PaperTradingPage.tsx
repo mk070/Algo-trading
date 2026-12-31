@@ -1,9 +1,9 @@
+import { StockLogo } from '../components/StockLogo';
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
-  BarChart3,
   CalendarDays,
   CheckCircle2,
   Clock,
@@ -213,8 +213,8 @@ function ChartAction({ symbol, description, onClick }: { symbol: string; descrip
   return <button type="button" onClick={event => { event.stopPropagation(); onClick(); }}
     aria-label={description}
     className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 text-left font-medium text-indigo-300 hover:text-indigo-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400 rounded">
-    <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-    <span>{symbol}</span>
+    <StockLogo symbol={symbol} market="IN" exchange="NSE" size={24}/>
+    <span className="min-w-0 break-words">{symbol}</span>
   </button>;
 }
 
@@ -222,7 +222,7 @@ function HoldingCard({h,onOpen,configured}:{h:Holding;onOpen:()=>void;configured
   const canChart=chartId(h.id);
   return <article data-testid={'paper-holding-'+(h.id??h.strategy_id+'-'+h.symbol)} onClick={canChart?onOpen:undefined} className={'min-w-0 rounded-lg border border-slate-800 bg-slate-950/25 p-3 space-y-3 '+(canChart?'cursor-pointer hover:border-indigo-700/60':'')}>
     <div className="flex items-start justify-between gap-3"><div className="min-w-0">
-      {canChart?<ChartAction symbol={h.symbol} description={'View holding chart for '+h.symbol+', '+h.strategy_id} onClick={onOpen}/>:<h3 className="font-semibold text-sm text-white break-words">{h.symbol}</h3>}
+      {canChart?<ChartAction symbol={h.symbol} description={'View holding chart for '+h.symbol+', '+h.strategy_id} onClick={onOpen}/>:<h3 className="flex min-w-0 items-center gap-2 font-semibold text-sm text-white break-words"><StockLogo symbol={h.symbol} market="IN" exchange="NSE" size={24}/><span className="min-w-0 break-words">{h.symbol}</span></h3>}
       <p className="text-[11px] text-slate-400 break-words">{h.strategy_id} · {configured?'Configured strategy':'Outside configured cohort'}</p>
     </div><div className="shrink-0 text-right"><span className="inline-flex rounded-md border border-indigo-800/60 bg-indigo-950/30 text-indigo-200 text-[11px] px-2 py-1">Open holding</span><p className="mt-1 text-[10px] text-slate-400">Unrealized P&amp;L</p><p className={'font-semibold text-sm tabular-nums '+tone(h.unrealized_pnl)}>{currency(h.unrealized_pnl)}</p></div></div>
     {h.is_stale_data&&<p className="text-xs text-amber-300">Stale valuation; latest market price not verified.</p>}
@@ -237,7 +237,7 @@ function TradeRecordCard({t,onOpen,configured}:{t:PaperTrade;onOpen:()=>void;con
   const canChart=chartId(t.id),closed=t.side==='SELL',entry=t.side==='BUY';
   return <article data-testid={'paper-trade-'+(t.id??t.strategy_id+'-'+t.symbol+'-'+t.exec_date)} onClick={canChart?onOpen:undefined} className={'min-w-0 rounded-lg border border-slate-800 bg-slate-950/25 p-3 space-y-3 '+(canChart?'cursor-pointer hover:border-indigo-700/60':'')}>
     <div className="flex items-start justify-between gap-3"><div className="min-w-0">
-      {canChart?<ChartAction symbol={t.symbol} description={'View '+t.side+' paper trade chart for '+t.symbol+', '+t.strategy_id+', '+t.exec_date} onClick={onOpen}/>:<h3 className="font-semibold text-sm text-white break-words">{t.symbol}</h3>}
+      {canChart?<ChartAction symbol={t.symbol} description={'View '+t.side+' paper trade chart for '+t.symbol+', '+t.strategy_id+', '+t.exec_date} onClick={onOpen}/>:<h3 className="flex min-w-0 items-center gap-2 font-semibold text-sm text-white break-words"><StockLogo symbol={t.symbol} market="IN" exchange="NSE" size={24}/><span className="min-w-0 break-words">{t.symbol}</span></h3>}
       <p className="text-[11px] text-slate-400 break-words">{t.strategy_id} · {configured?'Configured strategy':'Outside configured cohort'}</p>
     </div><div className="shrink-0 text-right"><span className={'inline-flex rounded-md border text-[11px] px-2 py-1 '+(closed?'border-slate-700 bg-slate-800/60 text-slate-200':'border-indigo-800/60 bg-indigo-950/30 text-indigo-200')}>{closed?'Closed trade':entry?'Entry record':'Recorded event'}</span><p className="mt-1 text-[10px] text-slate-400">Net realized P&amp;L</p><p className={'font-semibold text-sm tabular-nums '+tone(closed?t.net_pnl:null)}>{currency(closed?t.net_pnl:null)}</p></div></div>
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -363,7 +363,7 @@ function StudyDashboard({ detail, names, showLegacySignals }: { detail: PaperDet
             <thead className="text-slate-400 text-left border-b border-slate-800"><tr>{['Strategy', 'Symbol', 'Signal date', 'Planned entry', 'Stop', 'Paper quantity', 'Reason'].map(n => <th className="px-3 py-2 whitespace-nowrap" key={n}>{n}</th>)}</tr></thead>
             <tbody>{signals.map((s, i) => (
               <tr key={`${s.strategy_id}-${s.symbol}-${s.signal_date}-${i}`} className="border-b border-slate-800/60 text-slate-300">
-                <td className="px-3 py-2 text-indigo-300">{s.strategy_id}</td><td className="px-3 py-2 text-white">{s.symbol}</td><td className="px-3 py-2 whitespace-nowrap">{s.signal_date}</td>
+                <td className="px-3 py-2 text-indigo-300">{s.strategy_id}</td><td className="px-3 py-2 text-white"><span className="inline-flex items-center gap-2"><StockLogo symbol={s.symbol} market="IN" exchange="NSE" size={24}/>{s.symbol}</span></td><td className="px-3 py-2 whitespace-nowrap">{s.signal_date}</td>
                 <td className="px-3 py-2">{currency(s.planned_entry)}</td><td className="px-3 py-2">{currency(s.stop_price)}</td><td className="px-3 py-2">{units(s.research_qty)}</td><td className="px-3 py-2">{s.signal_reason || '—'}</td>
               </tr>
             ))}</tbody>

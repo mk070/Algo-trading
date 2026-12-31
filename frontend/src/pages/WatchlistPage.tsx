@@ -155,7 +155,7 @@ function StockRow({
 }: {
   row: WatchlistItemData;
   market: 'IN' | 'US';
-  onOpenChart: (sym: string) => void;
+  onOpenChart: (sym: string, logoExchange?: string | null) => void;
   onRemove: (id: number) => void;
   onOpenFundamentals: (sym: string) => void;
   expanded: boolean;
@@ -279,7 +279,7 @@ function StockRow({
         <td className="px-3 py-2.5 text-right">
           <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
             <button
-              onClick={() => onOpenChart(row.symbol)}
+              onClick={() => onOpenChart(row.symbol, row.exchange)}
               className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-indigo-300 border border-slate-700 transition-colors"
               title="Open Chart"
             >
@@ -378,6 +378,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
 
   // Chart modal
   const [chartSymbol, setChartSymbol] = useState<string | null>(null);
+  const [chartLogoExchange, setChartLogoExchange] = useState<string | null>(null);
 
   // Search filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -852,7 +853,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
                     key={row.id}
                     row={itemsError ? { ...row, freshness: 'PREVIOUS SNAPSHOT', is_realtime: false, dist_trigger_pct: null, dist_stop_pct: null } : row}
                     market={currentMarket}
-                    onOpenChart={setChartSymbol}
+                    onOpenChart={(symbol, exchange) => {setChartSymbol(symbol);setChartLogoExchange(exchange ?? null);}}
                     onRemove={handleRemoveItem}
                     onOpenFundamentals={setFundamentalSymbol}
                     expanded={expandedRows.has(row.symbol)}
@@ -1022,6 +1023,7 @@ const WatchlistWorkspace: React.FC<WatchlistPageProps> = ({ currentMarket }) => 
         isOpen={Boolean(chartSymbol)}
         onClose={() => setChartSymbol(null)}
         symbol={chartSymbol}
+        logoExchange={chartLogoExchange}
         market={currentMarket}
       />
     </div>

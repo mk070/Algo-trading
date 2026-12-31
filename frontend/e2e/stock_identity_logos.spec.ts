@@ -112,3 +112,45 @@ test('configured CDN requests only exact qualified listings and preserves fallba
   await expect(page.getByRole('link', { name: 'Logos provided by Logo.dev' })).toHaveAttribute('href','https://www.logo.dev');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
 });
+
+test('paper setup, holding and recorded chart use the same logo; search keeps catalog exchange', async ({page}) => {
+  test.skip(!process.env.VITE_LOGO_DEV_PUBLISHABLE_KEY, 'Run with offline fixture CDN key');
+  await page.setViewportSize({width:390,height:844});
+  await setup(page);
+  const paths: string[] = [];
+  await page.route('https://img.logo.dev/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    paths.push(path);
+    return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#157d6a"/></svg>'});
+  });
+  const day='2026-12-30', study={id:'stock-logo-fixture',name:'Logo profile fixture',status:'ACTIVE',start_date:'2026-12-28',capital:20000,is_test:false,risk_pct:.5,max_positions:5};
+  const bars=[{time:'2026-12-29',open:99,high:105,low:98,close:101,volume:100},{time:day,open:101,high:106,low:100,close:104,volume:110}];
+  const hist={status:'READY',source:'persisted_research',price_basis:'raw_research',has_more:false};
+  await page.route('**/api/lab/study', route => route.fulfill({json:[study]}));
+  await page.route('**/api/lab/study/stock-logo-fixture/paper', route => route.fulfill({json:{study,strategies:[{strategy_id:'S01',holding_days:7,config_hash:'fixture'}],holdings:[{id:42,symbol:'TITAN',strategy_id:'S01',qty:1,entry_date:day,entry_price:100,stop_price:95,unrealized_pnl:4}],daily:[],recent_trades:[],tomorrow_orders:[],staleness:{is_stale:false,status:'DONE'}}}));
+  await page.route('**/api/lab/paper-watchlist', route => route.fulfill({json:{storage_available:true,session_date:day,server_time:day+'T12:00:00Z',source_data_through_date:day,setups:[{symbol:'TITAN',order_key:'logo-setup',study_id:study.id,strategy_id:'S01',signal_date:day,next_session:'2026-12-31',status:'PENDING'}]}}));
+  await page.route('**/api/lab/trade/holding/42/chart*', route => route.fulfill({json:{symbol:'TITAN',timeframe:'1D',bars,history:hist,trade_info:{entry_date:day,entry_price:100,stop_price:95,target_price:null},markers:[],segments:[]}}));
+  await page.route('**/api/search*', route => route.fulfill({json:[{symbol:'TITAN',name:'Titan Company',market:'IN',exchange:'NSE',sector:'Consumer'}]}));
+  await page.route('**/api/bars/TITAN*', route => route.fulfill({json:{symbol:'TITAN',market:'IN',timeframe:'1D',bars,history:{...hist,source:'upstox',price_basis:'provider_reported_ohlc'},feed_status:'DELAYED',provider:'upstox'}}));
+  await page.goto('/paper-trading');
+  const card=page.getByTestId('paper-setup-logo-setup');
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.locator('[data-stock-logo-symbol="TITAN"]')).toHaveAttribute('data-stock-logo-provider','logo.dev');
+  const holding=page.getByTestId('paper-holding-42');
+  await holding.scrollIntoViewIfNeeded();
+  await expect(holding.locator('[data-stock-logo-symbol="TITAN"]')).toHaveAttribute('data-stock-logo-provider','logo.dev');
+  await holding.getByRole('button',{name:/View holding chart/}).click();
+  const recorded=page.getByRole('dialog',{name:'TRADE VIEW: TITAN'});
+  await expect(recorded.locator('.chart-symbol [data-stock-logo-symbol="TITAN"]')).toHaveAttribute('data-stock-logo-provider','logo.dev');
+  await expect(recorded.getByRole('button',{name:'Close (Esc)'})).toBeVisible();
+  await recorded.getByRole('button',{name:'Close (Esc)'}).click();
+  await page.locator('header').getByRole('button',{name:'Search stocks',exact:true}).click();
+  const search=page.getByRole('dialog',{name:'Instrument search'});
+  await search.getByRole('searchbox').fill('TITAN');
+  await search.getByRole('button',{name:'Open TITAN chart'}).click();
+  const chart=page.getByRole('dialog',{name:'MARKET CHART: TITAN'});
+  await expect(chart.locator('.chart-symbol [data-stock-logo-symbol="TITAN"]')).toHaveAttribute('data-stock-logo-provider','logo.dev');
+  expect(paths).toContain('/ticker/TITAN.NS');
+  expect(paths.every(x=>x==='/ticker/TITAN.NS')).toBe(true);
+  expect(await chart.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+});

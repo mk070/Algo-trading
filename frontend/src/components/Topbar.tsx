@@ -11,6 +11,7 @@ export interface WorkspaceTab {
   to?: string;
   symbol?: string;
   market?: 'IN' | 'US';
+  logoExchange?: string | null;
   closable?: boolean;
 }
 

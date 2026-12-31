@@ -12,6 +12,7 @@ import {
   TrendingDown, TrendingUp, X,
 } from 'lucide-react';
 import { ChartModal } from './ChartModal';
+import { StockLogo } from './StockLogo';
 
 export interface TradeCardData {
   id: number;
@@ -104,7 +105,7 @@ export const TradeCard: React.FC<{ trade: TradeCardData; className?: string }> =
         {/* Header row */}
         <div className="flex items-start justify-between gap-2 mb-3">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="font-bold text-white font-mono text-sm truncate">{trade.symbol}</span>
+            {trade.source==='paper'&&<StockLogo symbol={trade.symbol} market="IN" exchange="NSE" size={24}/>}<span className="font-bold text-white font-mono text-sm truncate">{trade.symbol}</span>
             <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
               {trade.source === 'paper' ? 'PAPER' : 'BACKTEST'}
             </span>

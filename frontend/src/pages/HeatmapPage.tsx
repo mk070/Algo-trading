@@ -190,7 +190,7 @@ function HeatmapWorkspace({ market, view, onViewChange }: { market: Market; view
     </>}
 
     {fundamental && <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/80"><div className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-xl bg-slate-900 p-4 border border-slate-800"><button aria-label="Close fundamentals" onClick={()=>setFundamental(null)} className="absolute top-4 right-4 p-2"><X className="w-4 h-4"/></button><FundamentalReport symbol={fundamental} market={market}/></div></div>}
-    {chart && <ChartModal isOpen onClose={()=>setChart(null)} symbol={chart} market={market}/>}
+    {chart && <ChartModal isOpen onClose={()=>setChart(null)} symbol={chart} market={market} logoExchange={view==='NSE'?'NSE':undefined}/>}
   </div>;
 }
 export function HeatmapPage({currentMarket,onMarketChange}:HeatmapPageProps) {

@@ -145,6 +145,7 @@ const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) =
   const [isCustomAlertsOpen, setIsCustomAlertsOpen] = useState(false);
   const [globalChartSymbol, setGlobalChartSymbol] = useState<string | null>(null);
   const [globalChartMarket, setGlobalChartMarket] = useState<'IN' | 'US'>('IN');
+  const [globalChartLogoExchange, setGlobalChartLogoExchange] = useState<string | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -183,6 +184,7 @@ const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) =
     } else if (tab.symbol) {
       setGlobalChartMarket(tab.market ?? currentMarket);
       setGlobalChartSymbol(tab.symbol);
+      setGlobalChartLogoExchange(tab.logoExchange ?? null);
     }
   };
 
@@ -205,17 +207,19 @@ const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) =
     } else if (fallback.symbol) {
       setGlobalChartMarket(fallback.market ?? currentMarket);
       setGlobalChartSymbol(fallback.symbol);
+      setGlobalChartLogoExchange(fallback.logoExchange ?? null);
     }
     setActiveTabId(fallback.id);
   };
 
-  const handleOpenChartTab = (symbol: string) => {
+  const handleOpenChartTab = (symbol: string, logoExchange?: string | null) => {
     const tabId = `chart-${currentMarket}-${symbol}`;
     setActiveTabs(prev => prev.some(tab => tab.id === tabId)
-      ? prev : [...prev, { id: tabId, label: symbol, symbol, market: currentMarket, closable: true }]);
+      ? prev.map(tab => tab.id === tabId && logoExchange ? { ...tab, logoExchange } : tab) : [...prev, { id: tabId, label: symbol, symbol, market: currentMarket, logoExchange, closable: true }]);
     setActiveTabId(tabId);
     setGlobalChartMarket(currentMarket);
     setGlobalChartSymbol(symbol);
+    setGlobalChartLogoExchange(logoExchange ?? null);
   };
 
   const handleAddToWatchlist = async (symbol: string) => {
@@ -386,6 +390,7 @@ const Workspace: React.FC<{onLockWorkspace: () => void}> = ({onLockWorkspace}) =
           isOpen={Boolean(globalChartSymbol)}
           onClose={closeGlobalChart}
           symbol={globalChartSymbol}
+          logoExchange={globalChartLogoExchange}
           market={globalChartMarket}
         /></Suspense></WorkspaceErrorBoundary>}
 

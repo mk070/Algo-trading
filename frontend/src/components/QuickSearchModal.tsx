@@ -22,8 +22,8 @@ interface QuickSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentMarket: 'IN' | 'US';
-  onSelectSymbol: (symbol: string) => void;
-  onOpenChart?: (symbol: string) => void;
+  onSelectSymbol: (symbol: string, logoExchange?: string | null) => void;
+  onOpenChart?: (symbol: string, logoExchange?: string | null) => void;
   onAddToWatchlist?: (symbol: string) => void;
   onViewNews?: (symbol: string) => void;
 }
@@ -112,10 +112,10 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
     });
   };
 
-  const openChart = (symbol: string) => {
+  const openChart = (symbol: string, logoExchange?: string | null) => {
     // Submit exactly the selected catalog identity; chart opening is not a
     // watchlist lookup and must work for instruments not yet in a watchlist.
-    (onOpenChart ?? onSelectSymbol)(symbol);
+    (onOpenChart ?? onSelectSymbol)(symbol, logoExchange);
     onClose();
   };
 
@@ -132,7 +132,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
       moveSelection(e.key === 'ArrowDown' ? 1 : -1);
     } else if (e.key === 'Enter' && results[selectedIndex] && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      openChart(results[selectedIndex].symbol);
+      openChart(results[selectedIndex].symbol, results[selectedIndex].exchange);
     }
   };
 
@@ -227,7 +227,7 @@ export const QuickSearchModal: React.FC<QuickSearchModalProps> = ({
                   title="Open candlestick chart"
                   onPointerEnter={e => { if (e.pointerType === 'mouse') setSelectedIndex(idx); }}
                   onFocus={() => setSelectedIndex(idx)}
-                  onClick={() => openChart(res.symbol)}
+                  onClick={() => openChart(res.symbol, res.exchange)}
                   className="flex min-h-[60px] min-w-0 flex-1 touch-manipulation items-center gap-2 rounded-lg px-2 py-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-400"
                 >
                   <StockLogo symbol={res.symbol} market={currentMarket} exchange={res.exchange} size={28} />

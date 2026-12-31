@@ -1,3 +1,4 @@
+import { StockLogo } from './StockLogo';
 import { formatExchangeTick,formatExchangeTime } from "./chartTime";
 import { exchangeLabel } from '../utils/exchangeLabel';
 import { ChartDrawingWorkspace } from './ChartDrawingWorkspace';
@@ -54,6 +55,8 @@ export interface CandleChartProps {
   market?: 'IN' | 'US';
   /** Recorded contract exchange, for display only. */
   recordedExchangeLabel?: string;
+  /** Display-only exchange from selected instrument or verified research context. */
+  logoExchange?: string | null;
   verifiedDrawingInstrument?: string | null;
   initialTimeframe?: string;
   bars?: CandleBar[];
@@ -114,6 +117,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
   symbol,
   market = 'IN',
   recordedExchangeLabel,
+  logoExchange,
   verifiedDrawingInstrument,
   initialTimeframe = '1D',
   bars: initialBars,
@@ -1020,6 +1024,7 @@ export const CandleChart: React.FC<CandleChartProps> = ({
       <div className="chart-primary-toolbar px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800/90 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <div className="chart-primary-items flex flex-wrap items-center gap-2 sm:gap-3">
           <div className="chart-symbol flex items-center gap-1.5 shrink-0 pl-2 border-l border-slate-800">
+            {!verifiedDrawingInstrument && <StockLogo symbol={symbol} market={market} exchange={logoExchange ?? exchangeLabel(symbol, market)} size={20}/>}
             <span className="font-extrabold text-white text-base tracking-tight">{symbol}</span>
             <span data-testid="chart-header-exchange" className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
               {recordedExchangeLabel ?? exchangeLabel(symbol, market)}

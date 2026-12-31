@@ -36,6 +36,7 @@ interface ChartModalProps {
   onClose: () => void;
   symbol: string | null;
   market: 'IN' | 'US';
+  logoExchange?: string | null;
   trigger?: number;
   stop?: number;
   target?: number;
@@ -85,7 +86,7 @@ const visibleModal = () => Array.from(document.querySelectorAll<HTMLElement>('[r
 const chartFocusables = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector))
   .filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0 && !control.closest('[inert],[aria-hidden="true"]'));
 
-export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol, market, trigger, stop, target, tradeContext, setupContext }) => {
+export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol, market, logoExchange, trigger, stop, target, tradeContext, setupContext }) => {
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [showRecordedDetails,setShowRecordedDetails] = useState(false);
   const recordedDetailsId = useId();
@@ -303,9 +304,9 @@ export const ChartModal: React.FC<ChartModalProps> = ({ isOpen, onClose, symbol,
             : !hasBars ? <div role="status" className="text-slate-300 text-center p-8"><p>No verified candles for this recorded trade.</p><p className="text-xs text-slate-400 mt-2">{history?.note || tradeData.message || 'The recorded details remain available; no proxy chart or fabricated bars are shown.'}</p></div>
             : <CandleChart key={path} symbol={actualSymbol} market={market}
                 initialTimeframe={tradeData.timeframe || (fno ? '15m' : '1D')} bars={tradeData.bars}
-                auditMode recordedExchangeLabel={fno ? 'NSE' : undefined} verifiedDrawingInstrument={verifiedDrawingInstrument} history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
+                auditMode logoExchange={!fno&&market==='IN'&&history?.source==='persisted_research'&&history?.price_basis==='raw_research'?'NSE':undefined} recordedExchangeLabel={fno ? 'NSE' : undefined} verifiedDrawingInstrument={verifiedDrawingInstrument} history={history} provider={tradeData.provider || history?.source} historyLoader={fno ? undefined : loadHistory}
                 fullHeight={true} tradeMarkers={tradeData.markers} tradeSegments={tradeData.segments} tradePosition={tradeData.trade_info || null}/>
-          ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen} modalActions={modalActions} liveEnabled={liveVisible}/>}
+          ) : <CandleChart key={`${market}:${symbol}:${setupContext?.signal_id ?? 'stock'}`} symbol={symbol} market={market} logoExchange={logoExchange} trigger={trigger} stop={stop} target={target} strategyOverlay={setupContext} fullHeight={isFullScreen} modalActions={modalActions} liveEnabled={liveVisible}/>}
         </div>
         </div>
       </div>
