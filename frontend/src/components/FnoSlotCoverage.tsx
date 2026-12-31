@@ -33,7 +33,7 @@ export function FnoSlotCoverage({value,stale}:{value:unknown;stale:boolean}){
   const available=isCoverage(value);
   const state=typeof value==='object'&&value!==null?(value as {status?:unknown}).status:null;
   return <section aria-label="Archived quote coverage" data-testid="fno-slot-coverage" className="rounded-lg border border-slate-800 bg-slate-950/35 px-3 py-3 space-y-2.5">
-    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-xs font-semibold text-slate-100">15-minute quote coverage</h3><p className="text-[11px] text-slate-400">Paper observation evidence · not trades</p></div>
+    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-xs font-semibold text-slate-100">15-minute quote coverage</h3><p className="text-[11px] text-slate-400">Scheduled entry-scan evidence · not continuous risk checks</p></div>
       {available&&<span className="text-sm font-semibold tabular-nums text-slate-100">{value.verified} / {value.expected} verified</span>}
     </div>
     {available?<>

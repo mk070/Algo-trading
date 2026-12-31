@@ -406,6 +406,8 @@ def test_web_push_source_claim_when_telegram_disabled(bot, mem_db, monkeypatch):
     """Qualified source existing semantics remain, even without Telegram config."""
     monkeypatch.setattr(settings, "lab_telegram_signals_enabled", False)
     monkeypatch.setattr(lab_signals, "push_ready", lambda: True)
+    wakes = []
+    monkeypatch.setattr(lab_signals, "request_awake_drain", lambda: wakes.append(mem_db.query(Alert).count()))
     _seed(mem_db)
     result = _deliver(mem_db)
     assert result["claimed"] == 1 and result["delivered"] == 0
@@ -414,3 +416,6 @@ def test_web_push_source_claim_when_telegram_disabled(bot, mem_db, monkeypatch):
     data = json.loads(row.payload_json)
     assert data["push_eligible"] is True and data["paper_only"] is True and data["kind"] == "ENTRY"
     assert "WATCH ONLY" in row.body
+    assert wakes == [1]
+    _deliver(mem_db)
+    assert wakes == [1]

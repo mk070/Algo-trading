@@ -111,10 +111,13 @@ def test_notification(body: Endpoint, response: Response, db: Session = Depends(
     _private(response)
     try:
         return web_push.send_connection_test(db, body.endpoint)
+    except web_push.ConnectionTestCooldown as exc:
+        raise HTTPException(429, f"TEST_COOLDOWN:{exc.retry_after}",
+                            headers={"Retry-After": str(exc.retry_after)}) from None
     except RuntimeError:
         raise HTTPException(503, "Push delivery unavailable") from None
     except ValueError:
-        raise HTTPException(429, "Device unavailable or test cooldown active") from None
+        raise HTTPException(409, "This device is not registered for the current push configuration") from None
 
 
 @router.get("/inbox", dependencies=[Depends(_owner)])

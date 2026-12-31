@@ -27,7 +27,7 @@ from app.models import Alert, SettingKV
 from app.settings import settings
 from app.notify.telegram import telegram_notifier
 from app.notify.signal_delivery import paper_alerts_enabled
-from app.notify.web_push import ready as push_ready
+from app.notify.web_push import ready as push_ready, request_awake_drain
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
 from app.fno.strategy_rules import (BASE_STRATEGIES, MAX_STRATEGIES, VARIANT_ID, default_parameters,
                                     template_catalog, validate_name, validate_parameters)
@@ -383,7 +383,14 @@ def _record_event(db: Session, event: dict) -> Optional[dict]:
         event["alert_id"] = alert.id
     db.add(SettingKV(key=key, value_json=_json(event), updated_at=aware_time(event["observed_at"])))
     db.flush()
+    if push_eligible:
+        db.info["fno_push_wake"] = True
     return event
+
+
+def _wake_push_after_commit(db):
+    if db.info.pop("fno_push_wake", False):
+        request_awake_drain()
 
 
 def _event(db: Session, account: dict, kind: str, key: str, now: dt.datetime, session: str, **details) -> Optional[dict]:
@@ -489,6 +496,13 @@ def _process_open(db: Session, acc: dict, snapshot: dict, now: dt.datetime):
             _review(db, acc, now, "Exit due but no fresh executable bid; no fabricated fill. Full premium remains at risk.", False)
         return
     quote_time = aware_time(quote["quote_timestamp"])
+    # A delayed or conflicting repeated book must not overwrite a newer mark
+    # or create a retrospective stop after a more recent observation.
+    last_mark_at = pos.get("last_mark_at")
+    if last_mark_at and quote_time <= aware_time(last_mark_at):
+        if due and quote_time < planned:
+            _review(db, acc, now, "Time exit due; waiting for a genuinely newer executable bid", False)
+        return
     price = executable_price(quote["bid"], quote["tick_size"], "SELL")
     _mark(acc, quote)
     acc.update(last_status="OPEN", last_reason="Fresh executable bid mark; virtual position open")
@@ -639,6 +653,7 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
         row.value_json = _json(state)
         row.updated_at = at
         db.commit()  # account/ledger/alerts atomically committed before any outbound delivery
+        _wake_push_after_commit(db)
         try:
             from app.fno.archive import archive_observation
             archive_observation(db, snapshot, at)  # independent bounded sample; never affects paper fills
@@ -653,7 +668,90 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
         return _response(state, _recent_events(db), at)
     except Exception as e:
         db.rollback()
+        db.info.pop("fno_push_wake", None)
         logger.warning("F&O observation failed closed (%s)", type(e).__name__)
         return _response(None, [], at, status="DATA_UNAVAILABLE", reason="Paper observation/storage failed closed; inspect readiness before retrying", storage_available=False)
     finally:
         _run_lock.release()
+
+
+def run_open_risk_observation(db: Session, *, now=None, fetch=None) -> dict:
+    """Separate optional risk-only observation; never create or fill an entry.
+
+    Uses a fresh dedicated session. Fetch outside the account row lock. The
+    shared process lock and locked persisted position identity are rechecked
+    before applying only the existing exit logic. No full-scan archive/candidate
+    coverage is created from these observations. No broker orders are possible.
+    """
+    at = aware_time(now)
+    if not (_enabled() and settings.fno_risk_monitor_enabled):
+        return {"status": "DISABLED", "observed_positions": 0, "closed_positions": 0}
+    if not regular_market_open(at):
+        return {"status": "MARKET_CLOSED", "observed_positions": 0, "closed_positions": 0}
+    def lineage(pos):
+        return (pos["signal_key"], pos["session_date"], pos["entered_at"],
+                pos["contract"]["instrument_key"])
+    try:
+        before = _read_state(db)
+        expected = {sid: lineage(a["open_position"]) for sid, a in (before or {}).get("accounts", {}).items()
+                    if a.get("open_position") and a["open_position"]["session_date"] == at.astimezone(IST).date().isoformat()}
+        # Release the read snapshot before any I/O. Never initialize missing state.
+        db.commit()
+        if not expected:
+            return {"status": "NO_OPEN_POSITIONS", "observed_positions": 0, "closed_positions": 0}
+        if fetch is None:
+            from app.fno.provider import risk_provider
+            fetch = risk_provider.get_open_risk_snapshot
+        started = time.monotonic()
+        snapshot = fetch(sorted({x[-1] for x in expected.values()}), now=at)
+        at = at + dt.timedelta(seconds=time.monotonic() - started) if now is not None else aware_time()
+        if not regular_market_open(at):
+            return {"status": "MARKET_CLOSED", "observed_positions": 0, "closed_positions": 0}
+        if not isinstance(snapshot, dict) or snapshot.get("risk_only") is not True:
+            return {"status": "RISK_BOOK_UNAVAILABLE", "observed_positions": 0, "closed_positions": 0}
+        if not _run_lock.acquire(blocking=False):
+            return {"status": "ENTRY_SCAN_BUSY", "observed_positions": 0, "closed_positions": 0}
+        try:
+            row = db.query(SettingKV).filter(SettingKV.key == STATE_KEY).with_for_update().populate_existing().first()
+            state = _state(row)
+            if state is None:
+                db.commit()
+                return {"status": "STATE_CHANGED", "observed_positions": 0, "closed_positions": 0}
+            before_json = _json(state)
+            observed = closed = attempted = 0
+            for sid, identity in expected.items():
+                acc = state["accounts"].get(sid)
+                pos = acc.get("open_position") if acc else None
+                if not pos or lineage(pos) != identity:
+                    continue
+                attempted += 1
+                old_mark = pos.get("last_mark_at")
+                _process_open(db, acc, snapshot, at)
+                new_pos = acc.get("open_position")
+                if new_pos is None:
+                    closed += 1
+                    observed += 1
+                elif new_pos.get("last_mark_at") != old_mark:
+                    observed += 1
+            if before_json != _json(state):
+                row.value_json = _json(state)
+                row.updated_at = at
+                db.commit()
+                _wake_push_after_commit(db)
+                try:
+                    _deliver_committed_events(db, at)
+                except Exception:
+                    db.rollback()
+                    logger.warning("Risk-only observation committed; Telegram delivery unavailable")
+            else:
+                db.commit()
+            return {"status": "OBSERVED" if observed else "NO_NEW_EXECUTABLE_BOOK",
+                    "attempted_positions": attempted, "observed_positions": observed,
+                    "closed_positions": closed}
+        finally:
+            _run_lock.release()
+    except Exception as exc:
+        db.rollback()
+        db.info.pop("fno_push_wake", None)
+        logger.warning("Risk-only observation failed closed (%s)", type(exc).__name__)
+        return {"status": "DATA_UNAVAILABLE", "observed_positions": 0, "closed_positions": 0}

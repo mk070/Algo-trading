@@ -40,6 +40,19 @@ export const PushNotificationsCard: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [testFeedback, setTestFeedback] = useState('');
+  const [testCooldownUntil, setTestCooldownUntil] = useState(0);
+  const [testWaitSeconds, setTestWaitSeconds] = useState(0);
+  useEffect(() => {
+    const remaining = () => Math.max(0, Math.ceil((testCooldownUntil-Date.now())/1000));
+    setTestWaitSeconds(remaining());
+    if (!remaining()) return;
+    const timer = window.setInterval(() => {
+      const seconds = remaining();
+      setTestWaitSeconds(seconds);
+      if (!seconds) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [testCooldownUntil]);
   const [expanded, setExpanded] = useState<number | null>(noticeId);
   const installed = isInstalled();
   const needsInstall = isIOS() && !installed;
@@ -144,7 +157,7 @@ export const PushNotificationsCard: React.FC = () => {
     try {
       await pushApi('unsubscribe', 'POST', {endpoint: device.endpoint});
       await device.unsubscribe();
-      setDevice(null); setRegistered(false);
+      setDevice(null); setRegistered(false); setTestCooldownUntil(0); setTestWaitSeconds(0);
       setStatus(await pushApi<Status>('status'));
     } catch {
       // Locally unsubscribe even if the server is offline, so new deliveries
@@ -157,12 +170,22 @@ export const PushNotificationsCard: React.FC = () => {
   };
 
   const testDevice = async () => {
-    if (!device || !registered || busy || !status?.delivery_ready) return;
+    if (!device || !registered || busy || !status?.delivery_ready || testWaitSeconds > 0) return;
     setBusy(true); setTestFeedback('');
     try {
       const result = await pushApi<{accepted: boolean; test_only: true}>('subscription/test', 'POST', {endpoint: device.endpoint});
+      setTestCooldownUntil(Date.now() + 300000);
       setTestFeedback(result.accepted ? 'Push service accepted the test. Confirm it appeared on this device.' : 'Test delivery not confirmed.');
-    } catch { setTestFeedback('Test unavailable or 5-minute cooldown active.'); }
+    } catch (e) {
+      const cooldown = e instanceof Error && /^TEST_COOLDOWN:(\d{1,3})$/.exec(e.message);
+      if (cooldown) {
+        const seconds = Math.max(1, Math.min(300, Number(cooldown[1])));
+        setTestCooldownUntil(Date.now()+seconds*1000);
+        setTestFeedback('Manual test cooldown active. Paper signal notifications are unaffected.');
+      } else {
+        setTestFeedback('Test unavailable. Check delivery and device registration.');
+      }
+    }
     finally { setBusy(false); }
   };
 
@@ -187,11 +210,12 @@ export const PushNotificationsCard: React.FC = () => {
         onClick={enable} className="min-h-[44px] px-3 rounded-lg bg-emerald-900 text-emerald-200 disabled:opacity-40 text-xs font-semibold">
         Enable this device
       </button>}
-      {registered && <button type="button" disabled={busy || !status?.delivery_ready} onClick={testDevice}
-        className="min-h-[44px] px-3 rounded-lg border border-emerald-800 text-emerald-300 text-xs font-semibold disabled:opacity-40">Test this device</button>}
+      {registered && <button type="button" disabled={busy || !status?.delivery_ready || testWaitSeconds > 0} onClick={testDevice}
+        className="min-h-[44px] px-3 rounded-lg border border-emerald-800 text-emerald-300 text-xs font-semibold disabled:opacity-40">{testWaitSeconds > 0 ? `Test again in ${Math.floor(testWaitSeconds/60)}:${String(testWaitSeconds%60).padStart(2,'0')}` : 'Test this device'}</button>}
       {device && <button type="button" disabled={busy} onClick={disable} className="min-h-[44px] px-3 rounded-lg border border-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1.5"><BellOff className="w-4 h-4" />Disable this device</button>}
       {status?.configured && <span className="text-xs text-slate-500 self-center">{status.device_count}/{status.device_limit} devices</span>}
     </div>
+    {registered && testWaitSeconds > 0 && <p className="text-[11px] text-slate-400">Manual test cooldown only · paper alerts continue.</p>}
     {testFeedback && <p role="status" className="text-xs text-slate-300">{testFeedback}</p>}
     {error && <p role="alert" className="text-xs text-amber-300">{error}</p>}
     <div className="border-t border-slate-800 pt-3 space-y-2">

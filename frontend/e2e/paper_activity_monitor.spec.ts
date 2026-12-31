@@ -252,3 +252,16 @@ test('F&O full 24-window archive coverage shows gap, current window and future s
   await expect(coverage.getByText('Last saved read; window statuses may be stale.',{exact:true})).toBeVisible();
   expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
 });
+
+test('risk polling evidence is separate from fifteen-minute archive counts',async({page})=>{
+  await page.setViewportSize({width:375,height:812});
+  const calls=await setup(page,'fno',()=>({...fno,risk_monitor:{enabled:true,mode:'AWAKE_BACKEND_BOUNDED_BOOK_POLLING',interval_seconds:10,always_on:false,durable_coverage:false,last_check:{status:'OBSERVED',checked_at:now,observed_positions:1,closed_positions:0}}}));
+  await page.goto('/fno-signals');
+  const panel=page.getByTestId('fno-activity-monitor');
+  const risk=panel.getByLabel('Open position risk checks');
+  await expect(risk.getByText('Experimental polling')).toBeVisible();
+  await expect(risk.getByText('Nominal 10s while backend awake · not continuous stream')).toBeVisible();
+  await expect(risk.getByText('1 observed positions',{exact:false})).toBeVisible();
+  await expect(cell(panel,'Verified observations')).toContainText('1');
+  expect(calls.some(c=>c.startsWith('POST'))).toBeFalsy();
+});

@@ -178,3 +178,29 @@ def test_preopen_depth_is_not_a_current_session_quote():
     import pytest
     with pytest.raises(p.StaleData):
         p._quote_timestamp((opening-dt.timedelta(seconds=5)).isoformat(), opening+dt.timedelta(seconds=1))
+
+
+def test_open_risk_snapshot_only_requests_exact_held_book_no_spot_or_candles():
+    provider,_=provider_fixture()
+    result=provider.get_open_risk_snapshot([HELD],now=NOW)
+    assert result['risk_only'] and result['status']=='RISK_ONLY'
+    assert result['market_open'] and result['spot'] is None and result['completed_candles']==[]
+    assert [x['instrument_key'] for x in result['contracts']]==[HELD]
+    assert result['contracts'][0]['selection_eligible'] is False
+    calls=provider._get.call_args_list
+    assert [c.args[0] for c in calls]==['/v2/market/status/NFO','/v2/option/contract','/v2/market-quote/quotes']
+    assert calls[-1].args[1]=={'instrument_key':HELD}
+
+
+def test_risk_snapshot_empty_closed_or_invalid_no_provider_call():
+    provider,_=provider_fixture()
+    for keys,now in [([],NOW),(['NSE_EQ|NOT_VALID'],NOW),([HELD],NOW-dt.timedelta(days=2))]:
+        result=provider.get_open_risk_snapshot(keys,now=now)
+        assert not result['contracts']
+    provider._get.assert_not_called()
+
+
+def test_risk_only_provider_does_not_share_entry_snapshot_lock():
+    assert p.risk_provider is not p.fno_provider
+    assert p.risk_provider._snapshot_lock is not p.fno_provider._snapshot_lock
+    assert p.risk_provider.secondary is None

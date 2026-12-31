@@ -178,7 +178,17 @@ def paper_monitor(response: Response, day: Optional[dt.date] = None, db: Session
     day = day or today
     if day > today or day < today - dt.timedelta(days=90):
         raise HTTPException(status_code=422, detail="Select a date within the last 90 days.")
-    return monitor_summary(db, day, now, readiness(response, db))
+    result = monitor_summary(db, day, now, readiness(response, db))
+    from app.fno.risk_monitor import status as risk_status
+    return {**result, "risk_monitor": risk_status()}
+
+
+@router.get("/risk-monitor-status")
+def risk_monitor_status(response: Response) -> Dict[str, Any]:
+    """Process-local risk polling diagnostics, not durable scan coverage."""
+    from app.fno.risk_monitor import status
+    _no_cache(response)
+    return status()
 
 
 @router.post("/run")

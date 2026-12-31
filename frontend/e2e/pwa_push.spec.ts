@@ -72,6 +72,8 @@ test('installable manifest, actual worker registration, opt-in and exact inbox n
   expect(await page.evaluate(()=> (window as any).permissionRequests)).toBe(1);
   await card.getByRole('button',{name:'Test this device'}).click();
   await expect(card.getByText('Push service accepted the test.',{exact:false})).toBeVisible();
+  await expect(card.getByRole('button',{name:/Test again in/})).toBeDisabled();
+  await expect(card.getByText('Manual test cooldown only · paper alerts continue.')).toBeVisible();
   await card.getByRole('button',{name:'Disable this device'}).click();
   await expect(enable).toBeVisible();
   expect(mutations).toEqual(['register','test','unsubscribe']);

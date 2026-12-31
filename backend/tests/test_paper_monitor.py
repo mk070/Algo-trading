@@ -278,3 +278,16 @@ def test_fno_postgres_event_filter_compiles_with_jsonb_and_timezone_aware_cast()
     compiled=str(select(SettingKV.key).where(valid,parsed>=NOW,parsed<NOW+dt.timedelta(days=1)).compile(dialect=postgresql.dialect()))
     assert "JSONB" in compiled and "->>" in compiled
     assert "TIMESTAMP WITH TIME ZONE" in compiled and "updated_at" not in compiled
+
+
+def test_risk_monitor_status_is_private_read_only_and_does_not_claim_stream(mem_db, monkeypatch):
+    monkeypatch.setattr(settings,'app_token','fixture-owner-monitor-token')
+    monkeypatch.setattr(settings,'fno_risk_monitor_enabled',False)
+    client=TestClient(app)
+    assert client.get('/api/fno/risk-monitor-status').status_code==401
+    r=client.get('/api/fno/risk-monitor-status',headers=HEADER)
+    assert r.status_code==200
+    data=r.json()
+    assert not data['enabled'] and not data['always_on'] and not data['durable_coverage'] and data['paper_only']
+    assert data['last_check'] is None
+    assert mem_db.query(SettingKV).count()==0

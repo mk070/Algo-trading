@@ -553,6 +553,11 @@ def start_scheduler():
                 coalesce=True,
                 replace_existing=True,
             )
+        if settings.fno_paper_enabled and settings.fno_risk_monitor_enabled:
+            from app.fno.risk_monitor import POLL_SECONDS, scheduled_risk_check
+            scheduler.add_job(scheduled_risk_check, IntervalTrigger(seconds=POLL_SECONDS),
+                              id="fno_open_risk_poll", max_instances=1, coalesce=True,
+                              replace_existing=True, misfire_grace_time=2)
         scheduler.start()
         logger.info("Background job scheduler started.")
 

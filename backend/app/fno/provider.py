@@ -458,6 +458,48 @@ class UpstoxFNOProvider:
         except Exception:
             return result  # No raw SDK/HTTP exception, no synthetic quote.
 
+    def get_open_risk_snapshot(self, instrument_keys: Iterable[str], now: Optional[dt.datetime] = None) -> dict:
+        """Exact held-contract books only: no candles, ATM scan, or secondary calls.
+
+        Used by an optional bounded paper risk observer. Not a stream and not
+        a substitute for the regular entry-candidate snapshot. The same market
+        and book proof checks remain mandatory on every observation.
+        """
+        from app.fno.engine import regular_market_open
+        started = time.monotonic()
+        clock = now if now is not None else dt.datetime.now(UTC)
+        if clock.tzinfo is None or clock.utcoffset() is None:
+            return self._empty("DATA_UNAVAILABLE", "TIMEZONE_AWARE_CLOCK_REQUIRED", dt.datetime.now(UTC), False)
+        clock = clock.astimezone(UTC)
+        def current_time():
+            return clock + dt.timedelta(seconds=time.monotonic() - started)
+        if not regular_market_open(clock):
+            return self._empty("MARKET_CLOSED", "NSE_SESSION_CLOSED", clock, False)
+        requested = set()
+        try:
+            for key in instrument_keys:
+                if not isinstance(key, str) or not OPTION_KEY.fullmatch(key):
+                    return self._empty("DATA_UNAVAILABLE", "INVALID_OPEN_CONTRACT_KEY", clock, False)
+                requested.add(key)
+                if len(requested) > MAX_OPEN_CONTRACTS:
+                    return self._empty("DATA_UNAVAILABLE", "TOO_MANY_OPEN_CONTRACT_KEYS", clock, False)
+        except TypeError:
+            return self._empty("DATA_UNAVAILABLE", "INVALID_OPEN_CONTRACT_KEY", clock, False)
+        if not requested:
+            return self._empty("NO_OPEN_POSITIONS", "NO_HELD_CONTRACT_REQUESTED", clock, False)
+        if not self._snapshot_lock.acquire(blocking=False):
+            return self._empty("DATA_UNAVAILABLE", "FNO_SNAPSHOT_ALREADY_RUNNING", clock, False, requested)
+        try:
+            if not self._market_is_open(current_time()):
+                return self._empty("MARKET_CLOSED", "NFO_EXCHANGE_NOT_IN_NORMAL_SESSION", current_time(), False)
+            result = self._held_only("RISK_ONLY", "EXACT_HELD_CONTRACT_BOOKS_ONLY", current_time,
+                                     True, requested, regular_market_open)
+            return {**result, "risk_only": True}
+        except Exception:
+            return self._empty("DATA_UNAVAILABLE", "RISK_BOOK_UNAVAILABLE", current_time(), False, requested)
+        finally:
+            self._snapshot_lock.release()
+
     def get_snapshot(self, now: Optional[dt.datetime] = None, open_contract_keys: Optional[Iterable[str]] = None,
                      instrument_keys: Optional[Iterable[str]] = None) -> dict:
         """Return a safe serializable snapshot. Only READY contains actionable data."""
@@ -584,6 +626,9 @@ from app.fno.secondary import AngelOneFNOSecondary
 
 angelone_secondary = AngelOneFNOSecondary()
 fno_provider = UpstoxFNOProvider(secondary=angelone_secondary)
+# Separate bounded exact-book cache/lock: a risk fetch must not seize the
+# entry-snapshot lock. Both use the same account-wide request layer.
+risk_provider = UpstoxFNOProvider()
 
 
 def get_snapshot(now=None, open_contract_keys=None, instrument_keys=None) -> dict:

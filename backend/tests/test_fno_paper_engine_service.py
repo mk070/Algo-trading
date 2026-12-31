@@ -374,6 +374,8 @@ def test_muted_fno_alerts_do_not_pause_observation_or_replay(mem_db, enable, mon
 
 def test_web_push_source_without_telegram_preserves_paper_account(mem_db, enable, monkeypatch):
     monkeypatch.setattr(service, "push_ready", lambda: True)
+    wakes = []
+    monkeypatch.setattr(service, "request_awake_drain", lambda: wakes.append(mem_db.query(Alert).count()))
     sent = MagicMock()
     monkeypatch.setattr(service.telegram_notifier, "send_message", sent)
     result = service.run_paper_signals(mem_db, _snapshot(), BASE)
@@ -383,3 +385,73 @@ def test_web_push_source_without_telegram_preserves_paper_account(mem_db, enable
     assert len(rows) == 2 and all(r.type == "FNO_PAPER_SIGNAL" for r in rows)
     assert all(json.loads(r.payload_json)["push_eligible"] is True for r in rows)
     assert sent.call_count == 0
+    assert wakes == [2]
+    service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert wakes == [2]
+
+
+def test_risk_only_monitor_exits_between_candle_scans_without_overwriting_entry_evidence(mem_db, enable, monkeypatch):
+    monkeypatch.setattr(settings, "fno_risk_monitor_enabled", True)
+    service.run_paper_signals(mem_db, _snapshot(), BASE)
+    entry_at = BASE + dt.timedelta(minutes=5)
+    service.run_paper_signals(mem_db, _snapshot(entry_at), entry_at)
+    before = service._read_state(mem_db)
+    at = entry_at + dt.timedelta(seconds=11)
+    fetch_calls = []
+    def fetch(keys, now):
+        fetch_calls.append(keys)
+        return _snapshot(now, contracts=[_contract(now, bid=12., ask=12.2)],
+                         risk_only=True, status="RISK_ONLY", completed_candles=[], spot=None)
+    out = service.run_open_risk_observation(mem_db, now=at, fetch=fetch)
+    assert len(fetch_calls)==1 and len(fetch_calls[0])==1
+    assert out["closed_positions"]==2 and out["observed_positions"]==2
+    after = service._read_state(mem_db)
+    assert before["last_observation"]==after["last_observation"]
+    assert before["candidates"]==after["candidates"]
+    assert all(a["open_position"] is None for a in after["accounts"].values())
+    exits=[e for e in service._recent_events(mem_db) if e["event_type"]=="EXIT"]
+    assert len(exits)==2 and all(e["reason"]=="OBSERVED_PREMIUM_STOP" and e["target_price"] is None for e in exits)
+    assert service.run_open_risk_observation(mem_db, now=at, fetch=fetch)["status"]=="NO_OPEN_POSITIONS"
+    assert len(fetch_calls)==1
+
+
+def test_risk_only_monitor_cannot_fill_pending_or_fabricate_quote(mem_db, enable, monkeypatch):
+    monkeypatch.setattr(settings,"fno_risk_monitor_enabled",True)
+    service.run_paper_signals(mem_db,_snapshot(),BASE)
+    before=service._read_state(mem_db)
+    def no_fetch(*a,**k): raise AssertionError("pending must not trigger a risk provider request")
+    assert service.run_open_risk_observation(mem_db,now=BASE+dt.timedelta(seconds=10),fetch=no_fetch)["status"]=="NO_OPEN_POSITIONS"
+    assert service._read_state(mem_db)==before
+    entry_at=BASE+dt.timedelta(minutes=5)
+    service.run_paper_signals(mem_db,_snapshot(entry_at),entry_at)
+    at=entry_at+dt.timedelta(seconds=10)
+    def stale(keys,now):
+        return _snapshot(now,contracts=[_contract(now,bid=10,ask=10.2,quote_timestamp=(now-dt.timedelta(minutes=1)).isoformat())],risk_only=True,status="RISK_ONLY")
+    out=service.run_open_risk_observation(mem_db,now=at,fetch=stale)
+    assert out["closed_positions"]==0
+    assert all(a["open_position"] for a in service._read_state(mem_db)["accounts"].values())
+
+
+def test_risk_monitor_does_not_replay_older_or_duplicate_mark_as_exit(mem_db, enable, monkeypatch):
+    monkeypatch.setattr(settings,"fno_risk_monitor_enabled",True)
+    service.run_paper_signals(mem_db,_snapshot(),BASE)
+    entry_at=BASE+dt.timedelta(minutes=5)
+    service.run_paper_signals(mem_db,_snapshot(entry_at),entry_at)
+    mark_at=entry_at+dt.timedelta(seconds=10)
+    def fresh(keys,now):
+        return _snapshot(now,contracts=[_contract(now,bid=20,ask=20.2)],risk_only=True,status="RISK_ONLY")
+    assert service.run_open_risk_observation(mem_db,now=mark_at,fetch=fresh)["observed_positions"]==2
+    def old(keys,now):
+        return _snapshot(now,contracts=[_contract(now,bid=10,ask=10.2,quote_timestamp=(mark_at-dt.timedelta(seconds=2)).isoformat())],risk_only=True,status="RISK_ONLY")
+    out=service.run_open_risk_observation(mem_db,now=mark_at+dt.timedelta(seconds=2),fetch=old)
+    assert out["closed_positions"]==0 and out["observed_positions"]==0
+    assert all(a["open_position"] for a in service._read_state(mem_db)["accounts"].values())
+
+
+def test_risk_monitor_disabled_and_closed_do_not_call_or_initialize(mem_db, enable, monkeypatch):
+    def fail(*a,**kw): raise AssertionError("unexpected network")
+    monkeypatch.setattr(settings,"fno_risk_monitor_enabled",False)
+    assert service.run_open_risk_observation(mem_db,now=BASE,fetch=fail)["status"]=="DISABLED"
+    monkeypatch.setattr(settings,"fno_risk_monitor_enabled",True)
+    assert service.run_open_risk_observation(mem_db,now=BASE.replace(hour=0),fetch=fail)["status"]=="MARKET_CLOSED"
+    assert service._read_state(mem_db) is None

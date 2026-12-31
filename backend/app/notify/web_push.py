@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import math
 import re
 import uuid
 from html.parser import HTMLParser
@@ -317,6 +318,12 @@ def _transport(subscription, data, ttl):
         return int(response.status_code)
 
 
+class ConnectionTestCooldown(ValueError):
+    def __init__(self, retry_after):
+        self.retry_after = max(1, min(300, math.ceil(retry_after)))
+        super().__init__("Connection test cooldown")
+
+
 def send_connection_test(db, endpoint, *, now=None, transport=_transport):
     """Explicit device test: no trading Alert, no retries, no signal relabeling."""
     if not ready():
@@ -326,7 +333,7 @@ def send_connection_test(db, endpoint, *, now=None, transport=_transport):
     if not row or not row.active or row.vapid_key_id != key_id():
         raise ValueError("Device not registered")
     if row.last_test_at and now - aware(row.last_test_at) < dt.timedelta(minutes=5):
-        raise ValueError("Connection test cooldown")
+        raise ConnectionTestCooldown(300 - (now - aware(row.last_test_at)).total_seconds())
     subscription = {"endpoint": row.endpoint, "keys": {"p256dh": row.p256dh, "auth": row.auth}}
     row.last_test_at = now
     db.commit()  # reserve cooldown before the outbound request
@@ -421,3 +428,26 @@ def scheduled_drain():
         except Exception as exc:
             db.rollback()
             logger.warning("Web Push worker unavailable (%s)", type(exc).__name__)
+
+
+def request_awake_drain():
+    """Wake the existing bounded worker after a durable eligible alert commit.
+
+    This schedules work; it performs no transport or strategy operation in the
+    caller's transaction. Periodic draining remains the retry fallback. Never
+    compete with a configured signed hosted dispatcher.
+    """
+    if not ready() or settings.web_push_qstash_enabled:
+        return False
+    try:
+        from app.scheduler.jobs import scheduler
+        if not scheduler.running:
+            return False
+        job = scheduler.get_job("web_push_outbox")
+        if job is None:
+            return False
+        job.modify(next_run_time=now_utc())
+        return True
+    except Exception as exc:
+        logger.warning("Early Web Push wake unavailable (%s)", type(exc).__name__)
+        return False

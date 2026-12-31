@@ -229,8 +229,9 @@ def test_connection_test_is_not_a_signal_and_cooldown(mem_db, configured):
     data = json.loads(sender.call_args.args[1])
     assert data["test"] and "paper_only" not in data and "id" not in data
     assert mem_db.query(Alert).count() == 0 and mem_db.query(PushDelivery).count() == 0
-    with pytest.raises(ValueError):
-        push.send_connection_test(mem_db, ENDPOINT, now=NOW, transport=sender)
+    with pytest.raises(push.ConnectionTestCooldown) as exc:
+        push.send_connection_test(mem_db, ENDPOINT, now=NOW+dt.timedelta(seconds=15), transport=sender)
+    assert exc.value.retry_after == 285
     assert sender.call_count == 1
 
 
@@ -275,3 +276,31 @@ def test_disabled_after_migration_still_allows_device_opt_out(mem_db, configured
     assert client.post("/api/push/unsubscribe", headers=OWNER, json={"endpoint": ENDPOINT}).json() == {"registered": False}
     mem_db.expire_all()
     assert mem_db.query(PushDevice).one().active is False
+
+
+def test_early_push_wake_only_schedules_existing_awake_worker(configured, monkeypatch):
+    from app.scheduler import jobs
+    scheduler=Mock()
+    scheduler.running=True
+    job=Mock()
+    scheduler.get_job.return_value=job
+    monkeypatch.setattr(jobs,'scheduler',scheduler)
+    monkeypatch.setattr(settings,'web_push_qstash_enabled',False)
+    assert push.request_awake_drain() is True
+    scheduler.get_job.assert_called_once_with('web_push_outbox')
+    job.modify.assert_called_once_with(next_run_time=NOW)
+    monkeypatch.setattr(settings,'web_push_qstash_enabled',True)
+    assert push.request_awake_drain() is False
+    assert job.modify.call_count==1
+    monkeypatch.setattr(settings,'web_push_enabled',False)
+    assert push.request_awake_drain() is False
+
+
+def test_explicit_api_cooldown_has_retry_after_not_delivery_unavailable(mem_db, configured):
+    device(mem_db,configured)
+    row=mem_db.query(PushDevice).one()
+    row.last_test_at=NOW-dt.timedelta(seconds=125)
+    mem_db.commit()
+    r=TestClient(app).post('/api/push/subscription/test',headers=OWNER,json={'endpoint':ENDPOINT})
+    assert r.status_code==429 and r.headers['Retry-After']=='175'
+    assert r.json()['detail']=='TEST_COOLDOWN:175'

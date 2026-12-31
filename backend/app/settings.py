@@ -288,6 +288,8 @@ class AppSettings(BaseSettings):
     swing_shadow_observer_enabled: bool = Field(default=False, alias="SWING_SHADOW_OBSERVER_ENABLED")
     # Separate research-only NIFTY options virtual accounts; never order execution.
     fno_paper_enabled: bool = Field(default=False, alias="FNO_PAPER_ENABLED")
+    # Experimental exact-held-book risk polling, not continuous streaming.
+    fno_risk_monitor_enabled: bool = Field(default=False, alias="FNO_RISK_MONITOR_ENABLED")
     fno_telegram_enabled: bool = Field(default=False, alias="FNO_TELEGRAM_ENABLED")
 
     # News & Regulatory Disclosures

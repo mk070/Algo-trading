@@ -25,7 +25,7 @@ from app.lab.paper_target_display import paper_target_display, time_exit_text
 from app.models import Alert
 from app.notify.telegram import telegram_notifier
 from app.notify.signal_delivery import paper_alerts_enabled
-from app.notify.web_push import ready as push_ready
+from app.notify.web_push import ready as push_ready, request_awake_drain
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -323,6 +323,8 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
         .filter(LabStrategy.id.in_(sorted(required))).all()
     }
     db.commit()
+    if any(payload.get("push_eligible") is True for _, _, payload in claimed):
+        request_awake_drain()
 
     # Bundling changes only the outgoing presentation, not durable claims.
     delivered_count = 0
