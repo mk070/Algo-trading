@@ -3,3 +3,5 @@
 fa0d2887d3afff6b2d25835ccb3478603a5ffae5:backend/tests/test_owner_browser_session.py:generic-api-key:14
 # Frontend localStorage key name, not a token or credential.
 fa0d2887d3afff6b2d25835ccb3478603a5ffae5:frontend/src/api/ownerBrowserSession.ts:generic-api-key:6
+# Reviewed offline pytest owner-token fixture only; never a deployed credential.
+adb3a0c06c312773bcbb540d88130e5dbe219a8d:backend/tests/test_qstash_fno_scheduler.py:generic-api-key:190
