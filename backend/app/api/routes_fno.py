@@ -88,7 +88,7 @@ def _metadata(now: dt.datetime) -> Dict[str, Any]:
     return {**calendar, "paper_only": True, "enabled": enabled,
             "provider_configured": configured, "telegram_enabled": bool(settings.fno_telegram_enabled),
             "telegram_configured": telegram_notifier.is_configured(), "alerts_enabled": bool(settings.alerts_enabled),
-            "run_allowed": enabled and configured and calendar["calendar_open"],
+            "run_allowed": enabled and configured and calendar["calendar_open"] and settings.fno_scheduler_mode == "existing",
             "mode": "INTRADAY_LONG_OPTIONS_PAPER", "experimental": True}
 
 
@@ -200,13 +200,59 @@ def risk_monitor_status(response: Response) -> Dict[str, Any]:
     return status()
 
 
+@router.get("/scheduler-status")
+def scheduler_status(response: Response, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Owner-private preflight; no quotes, claim creation or mode changes."""
+    from app.fno.scheduler_claim import AUTHORITY_KEY, ACTIVE_KEY, SLOT_PREFIX, strategy_hash, _value, _read
+    from app.fno.service import strategy_definitions
+    from app.models import SettingKV
+    _no_cache(response)
+    now = _now()
+    try:
+        authority = _value(_read(db, AUTHORITY_KEY))
+        active = _value(_read(db, ACTIVE_KEY))
+        fingerprint = strategy_hash(strategy_definitions(db))
+        day = now.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
+        claims = db.query(SettingKV).filter(SettingKV.key.startswith(SLOT_PREFIX + day + ":", autoescape=True)).limit(45).all()
+        return {"paper_only": True, "guard_enabled": bool(settings.fno_scheduler_guard_enabled),
+                "runtime_mode": settings.fno_scheduler_mode, "authority": authority,
+                "active": active, "config_hash": fingerprint,
+                "today_claims": [_value(row.value_json) for row in claims],
+                "risk_monitor_enabled": bool(settings.fno_risk_monitor_enabled),
+                "full_cutover_ready": False, "cutover_blocker": "ISOLATED_POSTGRESQL_AND_MARKET_SESSION_PROOF_REQUIRED"}
+    except Exception:
+        db.rollback()
+        return {"paper_only": True, "status": "SCHEDULER_STORAGE_UNAVAILABLE",
+                "guard_enabled": bool(settings.fno_scheduler_guard_enabled), "runtime_mode": settings.fno_scheduler_mode,
+                "full_cutover_ready": False, "cutover_blocker": "SCHEDULER_STORAGE_UNAVAILABLE"}
+
+
 @router.post("/run")
 def run_paper(response: Response, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Evaluate the current completed candle using server time, not client inputs."""
-    from app.fno.monitor import record_attempt
     _no_cache(response)
     started = _now()
-    result = _run_paper_impl(started, db)
+    # Default rollout is inert: exact pre-guard path, no scheduler control-row
+    # read/write or extra response field. Mode alone cannot activate QStash.
+    if not settings.fno_scheduler_guard_enabled:
+        if settings.fno_scheduler_mode == "existing":
+            return run_paper_job(started, db)
+        return {**_metadata(started), "status": "SCHEDULER_BLOCKED", "reason": "GUARD_DISABLED", "run_allowed": False}
+    from app.fno.scheduler_claim import admit, finish
+    claim = admit(db, runtime_mode=settings.fno_scheduler_mode, writer="existing", now=started,
+                  guard_enabled=True)
+    if not claim.granted:
+        return {**_metadata(started), "status": "SCHEDULER_BLOCKED", "reason": claim.status, "run_allowed": False}
+    result = run_paper_job(started, db)
+    outcome = finish(db, claim, _now(), result)
+    return {**result, "scheduler_claim": outcome}
+
+
+def run_paper_job(started: dt.datetime, db: Session, *, scheduled_slot=None, followup_lineage=()):
+    """Single reviewed implementation and best-effort audit for both dispatchers."""
+    from app.fno.monitor import record_attempt
+    result = (_run_paper_impl(started, db) if scheduled_slot is None
+              else _run_paper_impl(started, db, scheduled_slot=scheduled_slot, followup_lineage=followup_lineage))
     try:
         # The paper service commits independently. Best-effort telemetry cannot change its outcome.
         from app.db import SessionLocal
@@ -217,7 +263,7 @@ def run_paper(response: Response, db: Session = Depends(get_db)) -> Dict[str, An
     return {**result, "monitor_audit_status": audit["status"], "monitor_audit_reason": audit["reason"]}
 
 
-def _run_paper_impl(now: dt.datetime, db: Session) -> Dict[str, Any]:
+def _run_paper_impl(now: dt.datetime, db: Session, *, scheduled_slot=None, followup_lineage=()) -> Dict[str, Any]:
     data = _metadata(now)
     if not data["calendar_verified"]:
         return {**data, "status": "DATA_UNAVAILABLE", "reason": "CALENDAR_UNVERIFIED"}
@@ -233,11 +279,15 @@ def _run_paper_impl(now: dt.datetime, db: Session) -> Dict[str, Any]:
         from app.fno.service import run_paper_signals
         # The service timestamps actual post-fetch observations using its own
         # server clock; do not freeze quote validation at HTTP request start.
-        result = run_paper_signals(db=db)
+        result = (run_paper_signals(db=db) if scheduled_slot is None
+                  else run_paper_signals(db=db, scheduled_slot=scheduled_slot, followup_lineage=followup_lineage))
     except Exception as exc:
         db.rollback()
         logger.warning("F&O paper evaluation failed closed (%s)", type(exc).__name__)
-        return {**data, "status": "DATA_UNAVAILABLE", "reason": "Paper evaluation could not complete."}
+        result = {**data, "status": "DATA_UNAVAILABLE", "reason": "Paper evaluation could not complete."}
+        if settings.fno_scheduler_guard_enabled or scheduled_slot is not None:
+            result["storage_available"] = False
+        return result
     return _augment(result, _now())
 
 

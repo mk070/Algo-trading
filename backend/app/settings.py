@@ -289,6 +289,8 @@ class AppSettings(BaseSettings):
     # Separate hosted, explicit evidence-only pilot; never a startup scheduler.
     swing_hosted_observation_enabled: bool = Field(default=False, alias="SWING_HOSTED_OBSERVATION_ENABLED")
     # Separate research-only NIFTY options virtual accounts; never order execution.
+    fno_scheduler_guard_enabled: bool = Field(default=False, alias="FNO_SCHEDULER_GUARD_ENABLED")
+    fno_scheduler_mode: str = Field(default="existing", alias="FNO_SCHEDULER_MODE")
     fno_paper_enabled: bool = Field(default=False, alias="FNO_PAPER_ENABLED")
     # Experimental exact-held-book risk polling, not continuous streaming.
     fno_continuous_observation_enabled: bool = Field(default=False, alias="FNO_CONTINUOUS_OBSERVATION_ENABLED")

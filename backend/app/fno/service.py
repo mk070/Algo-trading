@@ -593,7 +593,7 @@ def _deliver_committed_events(db: Session, now: dt.datetime):
         db.commit()
 
 
-def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = None) -> dict:
+def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = None, *, scheduled_slot=None, followup_lineage=()) -> dict:
     """One read-only observation -> deterministic persisted paper events; no broker orders."""
     at = aware_time(now)
     if not _enabled():
@@ -606,8 +606,22 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
         return current
     try:
         existing = _read_state(db)
+        followup = scheduled_slot is not None and scheduled_slot.phase == "followup"
+        if scheduled_slot is not None:
+            from app.fno.scheduler_claim import strategy_hash
+            if snapshot is not None or not scheduled_slot.permitted(at) or strategy_hash(_definitions(existing)) != scheduled_slot.config_hash:
+                db.rollback()
+                return _response(existing, [], at, status="SLOT_REJECTED", reason="Signed slot expired or saved rules changed")
         if not regular_market_open(at):
             return _response(existing, _recent_events(db), at, status="MARKET_CLOSED", reason="No regular NSE market observation outside session")
+        if followup:
+            from app.fno.scheduler_claim import matching_pending
+            if not any(matching_pending(acc, followup_lineage, at) for acc in (existing or {}).get("accounts", {}).values()):
+                db.rollback()
+                return _response(existing, [], at, status="FOLLOWUP_NO_PENDING", reason="No original timely pending signal")
+            # Release read transaction during provider I/O; actual identity
+            # and rules will be rechecked under the persisted account lock.
+            db.commit()
         fetched = snapshot is None
         if fetched:
             from app.fno.provider import get_snapshot
@@ -616,14 +630,57 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
                 for position in (acc.get("open_position"), acc.get("pending_signal")):
                     if position:
                         keys.add(position["contract"]["instrument_key"])
+            if followup:
+                keys = {a["pending_signal"]["contract"]["instrument_key"] for a in (existing or {}).get("accounts", {}).values()
+                        if matching_pending(a, followup_lineage, at)}
             started = time.monotonic()
             snapshot = get_snapshot(now=at, open_contract_keys=keys)
             # Quote timestamps may be later than the request start. Use the post-fetch observation clock.
             at = at + dt.timedelta(seconds=time.monotonic() - started) if now is not None else aware_time()
+        if scheduled_slot is not None and not scheduled_slot.permitted(at):
+            db.rollback()
+            return _response(existing, [], at, status="SLOT_REJECTED", reason="Signed slot expired during provider observation")
         row, state = _locked_state(db)
+        if scheduled_slot is not None and (not scheduled_slot.permitted(aware_time())
+                or strategy_hash(_definitions(state)) != scheduled_slot.config_hash):
+            db.rollback()
+            return _response(existing, [], at, status="SLOT_REJECTED", reason="Signed slot expired or locked rules changed")
         # Evaluate the configuration actually locked for this observation; no stale settings race.
         definitions = _definitions(state)
         verdict = evaluate_snapshot(snapshot, at, definitions=definitions)
+        if followup:
+            # Only exact original pending lineage under the lock. Never create
+            # candidates, touch existing open risk or update the 15m archive.
+            refreshed = aware_time()
+            matching = [a for a in state["accounts"].values() if matching_pending(a, followup_lineage, refreshed)]
+            if not matching:
+                db.rollback()
+                return _response(existing, [], at, status="FOLLOWUP_NO_PENDING", reason="Original pending signal changed")
+            prior = _json(state)
+            expiry_deadlines = [aware_time(a["pending_signal"]["expires_at"]) for a in matching]
+            for acc in matching:
+                _process_pending(db, acc, snapshot, verdict, at)
+            if prior == _json(state):
+                db.rollback()
+                return _response(existing, [], at, status="FOLLOWUP_NO_CHANGE", reason="No later executable book resulted in a change")
+            # All matching updates are committed atomically, or none if the
+            # actual clock passes any original expiry or signed window.
+            final_at = aware_time()
+            if not scheduled_slot.permitted(final_at) or any(final_at >= expiry for expiry in expiry_deadlines):
+                db.rollback()
+                db.info.pop("fno_push_wake", None)
+                return _response(existing, [], at, status="SLOT_REJECTED", reason="Follow-up expired before ledger commit")
+            row.value_json = _json(state)
+            row.updated_at = at
+            db.commit()
+            _wake_push_after_commit(db)
+            try:
+                _deliver_committed_events(db, at)
+            except Exception:
+                db.rollback()
+                logger.warning("F&O committed follow-up retained; notification unavailable")
+            return _response(state, _recent_events(db), at, status="FOLLOWUP_OBSERVED",
+                             reason="Bounded original pending observation; no new candidate or archive")
         for acc in state["accounts"].values():
             already_candidate = acc.get("candidate_session") == verdict.get("session_date")
             candidate = next((c for c in verdict["candidates"] if c["strategy_id"] == acc["strategy_id"]), None)
@@ -654,6 +711,10 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
         state["candidates"] = verdict["candidates"]
         row.value_json = _json(state)
         row.updated_at = at
+        if scheduled_slot is not None and not scheduled_slot.permitted(aware_time()):
+            db.rollback()
+            db.info.pop("fno_push_wake", None)
+            return _response(existing, [], at, status="SLOT_REJECTED", reason="Signed slot expired before ledger commit")
         db.commit()  # account/ledger/alerts atomically committed before any outbound delivery
         _wake_push_after_commit(db)
         if fetched and settings.fno_continuous_observation_enabled:

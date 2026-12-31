@@ -241,6 +241,8 @@ app.include_router(ai_router, prefix="/api", tags=["AI Research"], dependencies=
 # ordinary protected API and app lifecycle are unchanged. Disabled by default.
 from app.api.routes_qstash_timing import router as qstash_timing_router
 app.include_router(qstash_timing_router)
+from app.api.routes_qstash_fno import router as qstash_fno_router
+app.include_router(qstash_fno_router)
 
 from app.api.routes_web_push import router as push_router, queue_router as push_queue_router
 app.include_router(push_router, dependencies=protected_api)
