@@ -39,6 +39,7 @@ MAX_AGE_MS = 20_000
 # timestamps, never substitute receipt time. Reject more than 2s future skew.
 MAX_CLOCK_SKEW_MS = 2_000
 NORMAL_OPEN = 2
+OBSERVATION_KEY = "NSE_INDEX|Nifty 50"
 SUBSCRIBER_LIFETIME_SEC = 15 * 60
 AUTH_URL = "https://api.upstox.com/v3/feed/market-data-feed/authorize"
 SEARCH_URL = "https://api.upstox.com/v2/instruments/search"
@@ -484,6 +485,23 @@ class ChartStreamHub:
         self.subscribers: set[Subscriber] = set()
         self.thread = None
         self.stopping = False
+        self.observer = None
+        self.observer_active = False
+
+    def set_observer(self, observer):
+        """One optional server-owned, lower-priority NIFTY display-only tap."""
+        with self.cv:
+            if self.stopping:
+                return
+            old = self.observer
+            self.observer = observer
+            self.observer_active = False
+            if observer is not None and (self.thread is None or not self.thread.is_alive()):
+                self.thread = threading.Thread(target=self._run, name="private_chart_stream", daemon=True)
+                self.thread.start()
+            self.cv.notify_all()
+        if old is not None and old is not observer:
+            self._publish_observer(old, {"type": "status", "status": "DISABLED", "reason": "OBSERVER_REMOVED"})
 
     def subscribe(self, symbol, market, key, loop, *, mode="full") -> Subscriber:
         if mode not in ("full", "ltpc"):
@@ -527,8 +545,13 @@ class ChartStreamHub:
             for sub in self.subscribers:
                 sub.abort()
             self.subscribers.clear()
+            observer = self.observer
+            self.observer = None
+            self.observer_active = False
             self.cv.notify_all()
             worker = self.thread
+        if observer is not None:
+            self._publish_observer(observer, {"type": "status", "status": "DISABLED", "reason": "HUB_SHUTDOWN"})
         if worker and worker is not threading.current_thread():
             worker.join(timeout=6.)
 
@@ -544,11 +567,42 @@ class ChartStreamHub:
     def _desired(self):
         with self.cv:
             self.subscribers = {s for s in self.subscribers if not s.closed}
-            return self._modes(self.subscribers)
+            modes = self._modes(self.subscribers)
+            observer = self.observer
+            # Browser demand always wins. A new visible quote can displace
+            # this optional server tap; it cannot exceed the existing limits.
+            ltpc_refs = {s.key for s in self.subscribers if s.mode == "ltpc"}
+            active = observer is not None and (
+                OBSERVATION_KEY in modes or (
+                    len(self.subscribers) < self.max_subscribers
+                    and len(ltpc_refs) < self.max_ltpc_keys))
+            changed = active != self.observer_active
+            self.observer_active = active
+            if active:
+                modes.setdefault(OBSERVATION_KEY, "ltpc")
+        if observer is not None and changed:
+            self._publish_observer(observer, {"type": "status",
+                              "status": "CONNECTING" if active else "CAPACITY",
+                              "reason": "SHARED_HUB_ADMITTED" if active else "VISIBLE_CHART_PRIORITY"})
+        elif observer is not None and not active:
+            self._publish_observer(observer, {"type": "status", "status": "CAPACITY", "reason": "VISIBLE_CHART_PRIORITY"})
+        return modes
+
+    @staticmethod
+    def _publish_observer(observer, event):
+        try:
+            observer.publish(event)
+        except Exception:
+            # An optional observation must not interrupt charts.
+            pass
 
     def _broadcast(self, event, key=None):
         with self.cv:
             viewers = [s for s in self.subscribers if not s.closed and (key is None or s.key == key)]
+            observer = self.observer if self.observer_active and key in (None, OBSERVATION_KEY) else None
+        if observer is not None:
+            # In-memory, constant-size callback; no external work on receive thread.
+            self._publish_observer(observer, event)
         for sub in viewers:
             sub.publish(event)
 
@@ -584,7 +638,8 @@ class ChartStreamHub:
                 if not desired:
                     close()
                     with self.cv:
-                        self.cv.wait_for(lambda: self.stopping or bool(self.subscribers))
+                        self.cv.wait_for(lambda: self.stopping or bool(self.subscribers) or
+                                         (self.observer is not None and self.max_ltpc_keys > 0 and self.max_subscribers > 0))
                     continue
                 if not continuous_open(self.now()):
                     close()

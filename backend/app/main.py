@@ -102,6 +102,11 @@ async def lifespan(app: FastAPI):
             from app.providers.chart_stream import hub as chart_hub
             chart_hub.close()
         return
+    if settings.fno_paper_enabled and settings.fno_continuous_observation_enabled:
+        from app.fno.continuous_observation import observer
+        observer.reset()
+        chart_hub.set_observer(observer)
+
     # Cache instruments in non-blocking background thread on boot so Uvicorn starts immediately
     import threading
     def _async_load_instruments():

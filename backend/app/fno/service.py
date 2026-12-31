@@ -608,7 +608,8 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
         existing = _read_state(db)
         if not regular_market_open(at):
             return _response(existing, _recent_events(db), at, status="MARKET_CLOSED", reason="No regular NSE market observation outside session")
-        if snapshot is None:
+        fetched = snapshot is None
+        if fetched:
             from app.fno.provider import get_snapshot
             keys = set()
             for acc in (existing or {}).get("accounts", {}).values():
@@ -621,7 +622,8 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
             at = at + dt.timedelta(seconds=time.monotonic() - started) if now is not None else aware_time()
         row, state = _locked_state(db)
         # Evaluate the configuration actually locked for this observation; no stale settings race.
-        verdict = evaluate_snapshot(snapshot, at, definitions=_definitions(state))
+        definitions = _definitions(state)
+        verdict = evaluate_snapshot(snapshot, at, definitions=definitions)
         for acc in state["accounts"].values():
             already_candidate = acc.get("candidate_session") == verdict.get("session_date")
             candidate = next((c for c in verdict["candidates"] if c["strategy_id"] == acc["strategy_id"]), None)
@@ -654,6 +656,12 @@ def run_paper_signals(db: Session, snapshot: Optional[dict] = None, now: Any = N
         row.updated_at = at
         db.commit()  # account/ledger/alerts atomically committed before any outbound delivery
         _wake_push_after_commit(db)
+        if fetched and settings.fno_continuous_observation_enabled:
+            try:
+                from app.fno.continuous_observation import observer
+                observer.capture_reference(snapshot, verdict, definitions, at)
+            except Exception:
+                logger.warning("F&O provisional range reference unavailable")
         try:
             from app.fno.archive import archive_observation
             archive_observation(db, snapshot, at)  # independent bounded sample; never affects paper fills

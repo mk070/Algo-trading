@@ -180,7 +180,16 @@ def paper_monitor(response: Response, day: Optional[dt.date] = None, db: Session
         raise HTTPException(status_code=422, detail="Select a date within the last 90 days.")
     result = monitor_summary(db, day, now, readiness(response, db))
     from app.fno.risk_monitor import status as risk_status
-    return {**result, "risk_monitor": risk_status()}
+    from app.fno.continuous_observation import status as observation_status
+    return {**result, "risk_monitor": risk_status(), "continuous_observation": observation_status(now)}
+
+
+@router.get("/continuous-observation-status")
+def continuous_observation_status(response: Response) -> Dict[str, Any]:
+    """Current process-only fixed underlying display evidence; no upstream I/O."""
+    from app.fno.continuous_observation import status
+    _no_cache(response)
+    return status(_now())
 
 
 @router.get("/risk-monitor-status")

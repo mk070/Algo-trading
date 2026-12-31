@@ -265,3 +265,21 @@ test('risk polling evidence is separate from fifteen-minute archive counts',asyn
   await expect(cell(panel,'Verified observations')).toContainText('1');
   expect(calls.some(c=>c.startsWith('POST'))).toBeFalsy();
 });
+
+test('continuous NIFTY watch reports last read only and never inflates 15m coverage',async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  let fresh=true;
+  const calls=await setup(page,'fno',()=>({...fno,continuous_observation:{enabled:true,status:fresh?'FRESH':'DISCONNECTED',quote:fresh?{price:25100,exchange_ts:now}:null,distinct_trade_timestamps:31,observed_gap_transitions:2,provisional_reference:fresh?{completed_bar_end:now,levels:[{strategy_id:'RULE_FIXTURE',strategy_revision:1,kind:'OPENING_RANGE',high:25020,low:24980,relation:'ABOVE'}]}:null}}));
+  await page.goto('/fno-signals');
+  const panel=page.getByTestId('fno-activity-monitor');
+  const watch=panel.getByLabel('Continuous underlying observation');
+  await expect(watch.getByText('At last read: Fresh',{exact:true})).toBeVisible();
+  await expect(watch.getByText('Above Opening range',{exact:true})).toBeVisible();
+  await expect(watch.getByText('31 distinct trade timestamps',{exact:false})).toBeVisible();
+  await expect(watch.getByText('not confirmed signals',{exact:false})).toBeVisible();
+  await expect(cell(panel,'Verified observations')).toContainText('1');
+  fresh=false; await panel.getByRole('button',{name:'Refresh F&O activity'}).click();
+  await expect(watch.getByText('At last read: Disconnected',{exact:true})).toBeVisible();
+  await expect(watch.getByText('Above Opening range',{exact:true})).toHaveCount(0);
+  expect(calls.filter(c=>!c.startsWith('GET '))).toEqual([]);
+});

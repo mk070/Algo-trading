@@ -65,3 +65,45 @@ capabilities. No production database migration.
    and true forward paper outcomes before considering reliable live signals.
    Keep real money off; actual execution would need independent broker-side
    risk controls and regulatory/market-data permission review.
+
+## Opt-in shared NIFTY session observation
+
+`FNO_CONTINUOUS_OBSERVATION_ENABLED=false` remains OFF pending provider
+session proof. When enabled with paper mode on a healthy backend, the existing
+chart hub admits one fixed, lower-priority NIFTY 50 index LTPC subscription
+even without a browser. It uses the exact same upstream socket, no additional
+provider REST scans or symbol resolution. Browser subscriptions retain priority
+and established caps; capacity exhaustion invalidates the optional observation.
+This process-local tap records only latest verified display quote, distinct
+original trade timestamps, and observed transitions out of a fresh state.
+It cannot establish tick completeness or durable uptime coverage; gaps can
+occur during process restart or coalesced provider frames.
+
+Only an actual completed-bar paper scan that has committed and produced a READY
+verdict can supply a bounded provisional range reference. It expires at the next
+15-minute bar close (or entry cutoff), reflects the saved strategy revision at
+that scan, and has no EMA confirmation or opening-range cross confirmation.
+Price above/below a reference is a location observation, not a candidate or a
+fill. A reconnect, stale timestamp, capacity suppression, or session closure
+hides the live quote. The existing held-book risk polling is separate and still
+requires executable quotes; this stream cannot exit or enter a position.
+The 24 sampled archive windows remain historical evidence for the current frozen
+15-minute strategies, not a limit on live display observation.
+
+## Actual QStash strategy evaluation is a separate rollout
+
+The January 1 timing-only endpoint has no DB/provider/strategy imports; do not
+change it into an evaluation callback. A separate explicit flag and exact
+HTTPS endpoint must validate the signed canonical URL and exact bounded body,
+including a session date, strategy job kind, intended UTC slot and config
+identity. QStash HMAC/JWT body authentication does not make arbitrary header
+or arrival-time claims authoritative. Reject unverified holiday/calendar,
+late/duplicate/future slots; persist an atomic per-slot claim with restart-safe
+state and lease, before invoking the existing reviewed evaluation path. Handle
+ambiguous commit/notification outcomes without blindly replaying. Audit intended
+slot, actual start/complete, provider provenance, result and durable event ID;
+keep it distinct from timing receipts. Prevent duplicate GitHub/host/QStash
+writers before cutover. A genuine later book observation for a pending entry
+requires its own reviewed coordinator and locked lineage check. No QStash timing
+trial change, strategy-rule change, new worker deployment, or activation in this
+candidate.
