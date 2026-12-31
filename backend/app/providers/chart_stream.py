@@ -31,6 +31,8 @@ UTC = dt.timezone.utc
 MAX_KEYS = 6  # full-chart unique keys
 MAX_LTPC_KEYS = 40  # quote-only visible unique keys
 MAX_FULL_REFERENCES = 12
+MAX_OBSERVATION_KEYS = 8  # exact saved Swing targets per one bounded lease
+OBSERVATION_LEASE_SECONDS = 20 # hard upstream deadline, independent of caller cleanup
 MAX_SUBSCRIBERS = 96  # per-key references, not provider connections
 LTPC_MIN_INTERVAL_SEC = 0.75
 MAX_FRAME = 1_048_576
@@ -487,6 +489,9 @@ class ChartStreamHub:
         self.stopping = False
         self.observer = None
         self.observer_active = False
+        self.observation_subscribers: set[Subscriber] = set()
+        self.observation_states: dict[Subscriber, bool] = {}
+        self.observation_deadlines: dict[Subscriber, float] = {}
 
     def set_observer(self, observer):
         """One optional server-owned, lower-priority NIFTY display-only tap."""
@@ -525,10 +530,49 @@ class ChartStreamHub:
             self.cv.notify_all()
         return sub
 
+    def _prune_observations(self):
+        """Called under cv. A forgotten/cancelled lease cannot create lasting demand."""
+        now = time.monotonic()
+        for sub in list(self.observation_subscribers):
+            if sub.closed or now >= self.observation_deadlines.get(sub, 0.):
+                sub.abort()
+                self.observation_subscribers.discard(sub)
+                self.observation_states.pop(sub, None)
+                self.observation_deadlines.pop(sub, None)
+
+    def subscribe_observation(self, symbol, market, key, loop, *, mode="ltpc") -> Subscriber:
+        """Authorised internal evidence only; caller owns a bounded lease.
+
+        Background references cannot consume the visible admission budget.
+        Never resolve missing keys here, never request executable depth.
+        """
+        if (mode != "ltpc" or market != "IN" or not isinstance(key, str)
+                or not key.startswith("NSE_EQ|") or not _ISIN.fullmatch(key.split("|", 1)[1])
+                or not isinstance(symbol, str) or not _SYMBOL.fullmatch(symbol)):
+            raise StreamUnavailable("NSE_EQUITY_OBSERVATION_IDENTITY_REQUIRED")
+        sub = Subscriber(symbol, market, key, loop, mode="ltpc")
+        with self.cv:
+            if self.stopping:
+                raise StreamUnavailable("STREAM_SHUTTING_DOWN")
+            self._prune_observations()
+            if (len(self.observation_subscribers) >= MAX_OBSERVATION_KEYS or
+                    any(s.key == key for s in self.observation_subscribers)):
+                raise StreamUnavailable("BOUNDED_OBSERVATION_CAP")
+            self.observation_subscribers.add(sub)
+            self.observation_deadlines[sub] = time.monotonic() + OBSERVATION_LEASE_SECONDS
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._run, name="private_chart_stream", daemon=True)
+                self.thread.start()
+            self.cv.notify_all()
+        return sub
+
     def unsubscribe(self, sub):
         sub.abort()
         with self.cv:
             self.subscribers.discard(sub)
+            self.observation_subscribers.discard(sub)
+            self.observation_states.pop(sub, None)
+            self.observation_deadlines.pop(sub, None)
             self.cv.notify_all()
 
     def startup(self):
@@ -542,9 +586,12 @@ class ChartStreamHub:
     def close(self):
         with self.cv:
             self.stopping = True
-            for sub in self.subscribers:
+            for sub in self.subscribers | self.observation_subscribers:
                 sub.abort()
             self.subscribers.clear()
+            self.observation_subscribers.clear()
+            self.observation_states.clear()
+            self.observation_deadlines.clear()
             observer = self.observer
             self.observer = None
             self.observer_active = False
@@ -580,6 +627,29 @@ class ChartStreamHub:
             self.observer_active = active
             if active:
                 modes.setdefault(OBSERVATION_KEY, "ltpc")
+                if modes[OBSERVATION_KEY] == "ltpc":
+                    ltpc_refs.add(OBSERVATION_KEY)
+
+            # Third priority: bounded exact Swing observation. Share an
+            # already-visible key before admitting new LTPC demand; a new
+            # visible subscriber is never rejected because of this lease.
+            self._prune_observations()
+            room = max(0, self.max_subscribers - len(self.subscribers) - int(active))
+            states = []
+            ordered = sorted(self.observation_subscribers, key=lambda s:(s.key not in modes, s.key))
+            for sub in ordered:
+                admitted = room > 0 and (sub.key in modes or len(ltpc_refs) < self.max_ltpc_keys)
+                if admitted:
+                    room -= 1
+                    if sub.key not in modes:
+                        modes[sub.key] = "ltpc"
+                        ltpc_refs.add(sub.key)
+                if self.observation_states.get(sub) is not admitted:
+                    states.append((sub, admitted))
+                self.observation_states[sub] = admitted
+        for sub, admitted in states:
+            sub.publish({"type": "status", "status": "CONNECTING" if admitted else "CAPACITY",
+                         "reason": "SHARED_HUB_ADMITTED" if admitted else "VISIBLE_OR_NIFTY_PRIORITY"})
         if observer is not None and changed:
             self._publish_observer(observer, {"type": "status",
                               "status": "CONNECTING" if active else "CAPACITY",
@@ -599,11 +669,13 @@ class ChartStreamHub:
     def _broadcast(self, event, key=None):
         with self.cv:
             viewers = [s for s in self.subscribers if not s.closed and (key is None or s.key == key)]
+            observations = [s for s, admitted in self.observation_states.items()
+                            if admitted and not s.closed and (key is None or s.key == key)]
             observer = self.observer if self.observer_active and key in (None, OBSERVATION_KEY) else None
         if observer is not None:
             # In-memory, constant-size callback; no external work on receive thread.
             self._publish_observer(observer, event)
-        for sub in viewers:
+        for sub in viewers + observations:
             sub.publish(event)
 
     def _status(self, status, reason, key=None):
@@ -639,7 +711,8 @@ class ChartStreamHub:
                     close()
                     with self.cv:
                         self.cv.wait_for(lambda: self.stopping or bool(self.subscribers) or
-                                         (self.observer is not None and self.max_ltpc_keys > 0 and self.max_subscribers > 0))
+                                         ((self.observer is not None or bool(self.observation_subscribers))
+                                           and self.max_ltpc_keys > 0 and self.max_subscribers > 0))
                     continue
                 if not continuous_open(self.now()):
                     close()

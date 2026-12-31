@@ -212,6 +212,8 @@ async def sample_plan(plan: Plan, *, clock=now_utc, stream_hub=hub, instrument_r
     started = clock()
     samples = {t.target_id:{**asdict(t), "state":"NO_OBSERVATION", "reason":"NO_FRESH_POST_START_QUOTE",
                             "sample_count":0, "first":None, "last":None,
+                            "first_pending_entry_touch":None, "first_holding_stop_touch":None,
+                            "last_feed_status":None, "observed_gap_transitions":0, "last_observed_gap":None,
                             "candidate_validation":"NOT_EVALUATED", "risk_validation":"NOT_EVALUATED"}
                for t in plan.targets}
     grouped = {}
@@ -275,8 +277,19 @@ async def sample_plan(plan: Plan, *, clock=now_utc, stream_hub=hub, instrument_r
                     event=task.result()
                     at=clock()
                     if isinstance(event,dict) and event.get("type")=="status":
-                        mark(symbol, str(event.get("reason") or "STREAM_STATUS_UNAVAILABLE")[:80])
-                        if event.get("status")=="MARKET_CLOSED":
+                        reason = str(event.get("reason") or "STREAM_STATUS_UNAVAILABLE")[:80]
+                        state = event.get("status")
+                        mark(symbol, reason)
+                        if state in ("CONNECTING","CAPACITY","STALE","DISCONNECTED","MARKET_CLOSED","DISABLED"):
+                            for t in grouped[symbol]:
+                                row = samples[t.target_id]
+                                # Count only observed transitions, not an assertion
+                                # that every upstream dropout was delivered.
+                                if row["last_feed_status"] == "FRESH" and state != "MARKET_CLOSED":
+                                    row["observed_gap_transitions"] += 1
+                                    row["last_observed_gap"] = {"at":at.isoformat(),"reason":reason}
+                                row["last_feed_status"] = state
+                        if state=="MARKET_CLOSED":
                             finish_reason="SESSION_ENDED"
                             continue
                     item=verify_quote(event,symbol,key,started,at,previous.get(symbol))
@@ -290,6 +303,11 @@ async def sample_plan(plan: Plan, *, clock=now_utc, stream_hub=hub, instrument_r
                             row["sample_count"]+=1
                             row["first"]=row["first"] or fact
                             row["last"]=fact
+                            row["last_feed_status"]="FRESH"
+                            if t.kind=="PENDING_SETUP" and fact["entry_relation"]=="AT_OR_ABOVE_ENTRY_REFERENCE":
+                                row["first_pending_entry_touch"]=row["first_pending_entry_touch"] or fact
+                            if t.kind=="RECORDED_HOLDING" and fact["stop_relation"]=="AT_OR_BELOW_STOP_REFERENCE":
+                                row["first_holding_stop_touch"]=row["first_holding_stop_touch"] or fact
                     if samples[grouped[symbol][0].target_id]["sample_count"] < MAX_SAMPLES_PER_SYMBOL:
                         tasks[asyncio.create_task(subscribers[symbol].queue.get())]=(symbol,key)
                     else:
@@ -308,6 +326,7 @@ async def sample_plan(plan: Plan, *, clock=now_utc, stream_hub=hub, instrument_r
             "session_date":plan.session_date,"data_through_date":plan.data_through_date,
             "started_at":started.isoformat(),"finished_at":clock().isoformat(),
             "target_count":len(samples),"observed_target_count":observed,"excluded_count":plan.excluded_count,
+            "coverage_kind":"BOUNDED_SAMPLE_NOT_CONTINUOUS","continuity_proven":False,
             "coverage":"ALL_TARGETS_SAMPLED" if samples and observed==len(samples) and not plan.excluded_count else
                        "PARTIAL_TARGET_SAMPLE" if observed else "NO_OBSERVATIONS",
             "records":list(samples.values())}
@@ -330,7 +349,8 @@ class ShadowObserver:
                 return self.result.copy()
             return {"status":"NO_SAMPLE","study_id":study_id,"records":[]}
 
-    async def sample(self,study_id, *, clock=now_utc, loader=read_plan, sampler=sample_plan):
+    async def sample(self,study_id, *, clock=now_utc, loader=read_plan, sampler=sample_plan,
+                     loader_timeout=None):
         if not continuous_open(clock()):
             return {"status":"MARKET_CLOSED","study_id":study_id,"records":[]}
         if not self.lock.acquire(blocking=False):
@@ -342,7 +362,8 @@ class ShadowObserver:
             with self.state_lock:
                 self.running_study=study_id
             try:
-                plan=await asyncio.to_thread(loader,study_id,clock())
+                load=asyncio.to_thread(loader,study_id,clock())
+                plan=await load if loader_timeout is None else await asyncio.wait_for(load,timeout=loader_timeout)
                 if plan.status!="READY":
                     result={**asdict(plan),"records":[]}
                     result.pop("targets",None)

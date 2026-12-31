@@ -524,6 +524,32 @@ async def swing_shadow_session_stop(request: Request, response: Response, study_
     return _shadow_envelope(await session.stop(study_id), enabled=True)
 
 
+@router.get("/swing-observation/scope", dependencies=[Depends(require_monitor_owner)])
+def hosted_swing_scope(response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    """Read the saved-study scope only; no stream demand."""
+    from app.lab.swing_hosted_observation import scope
+    response.headers["Cache-Control"]="private, no-store"
+    return scope(study_id)
+
+
+@router.get("/swing-observation/status", dependencies=[Depends(require_monitor_owner)])
+def hosted_swing_status(response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    """Read the previous process-local bounded sample; no new observation."""
+    from app.lab.swing_hosted_observation import status
+    response.headers["Cache-Control"]="private, no-store"
+    return status(study_id)
+
+
+@router.post("/swing-observation/sample", dependencies=[Depends(require_monitor_owner)])
+async def hosted_swing_sample(response: Response, study_id: str = Query(..., min_length=1,max_length=64)):
+    """Explicit opt-in hosted LTPC observation; never an evaluation or execution."""
+    from app.lab.swing_hosted_observation import enabled, sample
+    response.headers["Cache-Control"]="private, no-store"
+    if not enabled():
+        raise HTTPException(status_code=403, detail="Hosted Swing observation pilot is disabled.")
+    return await sample(study_id)
+
+
 @router.post("/jobs/nightly")
 def run_nightly_evaluation(db: Session = Depends(get_db), study_id: Optional[str] = None):
     def evaluate():

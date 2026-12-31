@@ -286,6 +286,8 @@ class AppSettings(BaseSettings):
     lab_paper_enabled: bool = Field(default=False, alias="LAB_PAPER_ENABLED")
     # Development-only, explicit bounded price evidence; no scheduler or fills.
     swing_shadow_observer_enabled: bool = Field(default=False, alias="SWING_SHADOW_OBSERVER_ENABLED")
+    # Separate hosted, explicit evidence-only pilot; never a startup scheduler.
+    swing_hosted_observation_enabled: bool = Field(default=False, alias="SWING_HOSTED_OBSERVATION_ENABLED")
     # Separate research-only NIFTY options virtual accounts; never order execution.
     fno_paper_enabled: bool = Field(default=False, alias="FNO_PAPER_ENABLED")
     # Experimental exact-held-book risk polling, not continuous streaming.
