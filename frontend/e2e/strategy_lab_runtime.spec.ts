@@ -126,3 +126,39 @@ test('lock workspace removes token and stops protected loaders until owner unloc
   await page.getByLabel('API token').fill('lock-fixture');await page.getByRole('button',{name:'Unlock workspace'}).click();
   await expect(page.getByText(strategy.name)).toBeVisible();expect(registryReads).toBeGreaterThan(count);
 });
+
+test('mobile Strategy Master shows executable stop and holding rules, gated historical evidence, and no ignored registry flags', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  const rows=[
+    {...strategy,id:'S02',name:'Donchian fixture',description:'Stop at channel low',config_hash:'9648f86efc756da085937d0a62d5a447',parameters:{donchian_len:20,vol_multiplier:1.5,stop_atr_mult:1.5,stop_at_channel_low:true,holding_days:[4,7,10,15]},parameter_specs:[{key:'stop_atr_mult',label:'Stop distance (ATR multiple)',min:0.5,max:4,step:0.1,integer:false,default:1.5}]},
+    {...strategy,id:'S04',name:'RSI time-only fixture',config_hash:'269823709742f7d413fe29c2cd3c7167',parameters:{rsi_len:2,rsi_oversold:10,holding_days:[4,7]}},
+    {...strategy,id:'S09',name:'Changed NR7 fixture',config_hash:'changed-parameters',parameters:{nr_bars:7,stop_atr_mult:2,holding_days:[4,7],entry_buffer_pct:0.1},parameter_specs:[{key:'stop_atr_mult',label:'Stop distance (ATR multiple)',min:0.5,max:4,step:0.1,integer:false,default:2}]},
+  ];
+  await page.route(u=>u.pathname.startsWith('/api/'), route=>{
+    const path=new URL(route.request().url()).pathname;
+    expect(route.request().method()).toBe('GET');
+    if(path==='/api/lab/strategies')return route.fulfill({json:rows});
+    if(path==='/api/stream')return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"CONNECTED"}\n\n'});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/strategy-lab');
+  const don=page.locator('article').filter({has:page.getByRole('heading',{name:'Donchian fixture'})});
+  const rsi=page.locator('article').filter({has:page.getByRole('heading',{name:'RSI time-only fixture'})});
+  const nr7=page.locator('article').filter({has:page.getByRole('heading',{name:'Changed NR7 fixture'})});
+  await expect(don.getByText(/1.5.*daily ATR14 below fill/)).toBeVisible();
+  await expect(don.getByText('4 / 7 / 10 / 15',{exact:true})).toBeVisible();
+  await expect(don.getByText('Gate failed',{exact:true})).toBeVisible();
+  await expect(don.getByText('230 exits',{exact:true})).toBeVisible();
+  await expect(rsi.getByText(/No price stop/)).toBeVisible();
+  await expect(rsi.getByText('No executable trades',{exact:true})).toBeVisible();
+  await expect(nr7.getByText('Gate failed',{exact:true})).toHaveCount(0);
+  await don.getByText('Rule details and parameters',{exact:true}).click();
+  await expect(don.getByText(/Close above prior 20-session high/)).toBeVisible();
+  await expect(don.getByText(/stop at channel low/i)).toHaveCount(0);
+  await nr7.getByText('Rule details and parameters',{exact:true}).click();
+  await expect(nr7.getByText(/No intraday buy-stop trigger/)).toBeVisible();
+  await page.getByText('Why stops may hit early',{exact:true}).click();
+  await expect(page.getByText(/Wider stops reduce permitted quantity/)).toBeVisible();
+  await expect(page.getByText(/0\/10 passed historical gates/)).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
+});
