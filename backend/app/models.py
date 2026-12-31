@@ -272,6 +272,45 @@ class Alert(Base):
     acknowledged = Column(Boolean, default=False)
     retry_count = Column(Integer, default=0)
     last_reminder_ts = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (Index("idx_alert_type_ts", "type", "ts"),)
+
+
+class PushDevice(Base):
+    """Owner-only opt-in device. Never expose endpoint/key material via reads."""
+    __tablename__ = "push_devices"
+
+    id = Column(String(64), primary_key=True)
+    endpoint = Column(Text, nullable=False)
+    p256dh = Column(String(100), nullable=False)
+    auth = Column(String(32), nullable=False)
+    vapid_key_id = Column(String(64), nullable=False)
+    active = Column(Boolean, nullable=False, default=True)
+    registered_at = Column(DateTime(timezone=True), nullable=False)
+    last_changed_at = Column(DateTime(timezone=True), nullable=False)
+    last_test_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class PushDelivery(Base):
+    """Durable per-source-event/device delivery claim. A push acceptance is
+    not proof the OS presented a notification."""
+    __tablename__ = "push_deliveries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    alert_id = Column(Integer, ForeignKey("alerts.id", ondelete="CASCADE"), nullable=False)
+    device_id = Column(String(64), ForeignKey("push_devices.id", ondelete="CASCADE"), nullable=False)
+    status = Column(String(24), nullable=False, default="PENDING")
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    lease_until = Column(DateTime(timezone=True), nullable=True)
+    claim_token = Column(String(36), nullable=True)
+    last_error = Column(String(32), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        UniqueConstraint("alert_id", "device_id", name="uq_push_alert_device"),
+        Index("idx_push_delivery_due", "status", "next_attempt_at"),
+        Index("idx_push_delivery_device", "device_id"),
+    )
 
 
 class NewsEvent(Base):

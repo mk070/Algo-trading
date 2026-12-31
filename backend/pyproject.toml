@@ -29,6 +29,7 @@ dependencies = [
     "tenacity>=8.2.3",
     "apscheduler>=3.10.4",
     "python-multipart>=0.0.9",
+    "pywebpush>=2.0.3,<3",
     "pytest>=8.1.0",
     "pytest-asyncio>=0.23.5",
 ]

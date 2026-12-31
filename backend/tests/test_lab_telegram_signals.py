@@ -400,3 +400,17 @@ def test_signal_delivery_preferences_are_owner_only_and_live_locked(mem_db, monk
     assert paper_alerts_enabled(mem_db) is False
     assert client.put(endpoint, headers=headers, json={"paper_alerts": True}).json()["paper_alerts"] is True
     assert paper_alerts_enabled(mem_db) is True
+
+
+def test_web_push_source_claim_when_telegram_disabled(bot, mem_db, monkeypatch):
+    """Qualified source existing semantics remain, even without Telegram config."""
+    monkeypatch.setattr(settings, "lab_telegram_signals_enabled", False)
+    monkeypatch.setattr(lab_signals, "push_ready", lambda: True)
+    _seed(mem_db)
+    result = _deliver(mem_db)
+    assert result["claimed"] == 1 and result["delivered"] == 0
+    bot.send_message.assert_not_called()
+    row = mem_db.query(Alert).filter_by(type="LAB_PAPER_SIGNAL").one()
+    data = json.loads(row.payload_json)
+    assert data["push_eligible"] is True and data["paper_only"] is True and data["kind"] == "ENTRY"
+    assert "WATCH ONLY" in row.body

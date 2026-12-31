@@ -541,6 +541,18 @@ def start_scheduler():
         # No automatic source adapter exists. Do not wake Neon or falsely
         # record successful refreshes for a nonexistent ingestion method.
         logger.info("Automatic fundamental refresh unavailable; verified manual import only.")
+        from app.notify.web_push import ready as push_ready, scheduled_drain
+        # If a verified hosted QStash dispatcher is configured, do not create a
+        # competing local job. Otherwise wake only while this backend is awake.
+        if push_ready() and not settings.web_push_qstash_enabled:
+            scheduler.add_job(
+                scheduled_drain,
+                IntervalTrigger(seconds=60),
+                id="web_push_outbox",
+                max_instances=1,
+                coalesce=True,
+                replace_existing=True,
+            )
         scheduler.start()
         logger.info("Background job scheduler started.")
 

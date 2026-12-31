@@ -237,6 +237,11 @@ app.include_router(ai_router, prefix="/api", tags=["AI Research"], dependencies=
 from app.api.routes_qstash_timing import router as qstash_timing_router
 app.include_router(qstash_timing_router)
 
+from app.api.routes_web_push import router as push_router, queue_router as push_queue_router
+app.include_router(push_router, dependencies=protected_api)
+# Exact callback authenticates its own QStash signature; disabled by default.
+app.include_router(push_queue_router)
+
 
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
@@ -272,6 +277,19 @@ FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "di
 if FRONTEND_DIST.exists():
     if (FRONTEND_DIST / "assets").exists():
         app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+    if (FRONTEND_DIST / "icons").exists():
+        app.mount("/icons", StaticFiles(directory=FRONTEND_DIST / "icons"), name="pwa-icons")
+
+    @app.get("/nitiarc-push-sw.js", include_in_schema=False)
+    def pwa_worker():
+        return FileResponse(FRONTEND_DIST / "nitiarc-push-sw.js", media_type="application/javascript",
+                            headers={"Cache-Control": "no-cache"})
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def pwa_manifest():
+        return FileResponse(FRONTEND_DIST / "manifest.webmanifest", media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):

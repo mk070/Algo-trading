@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "NitiArc | Algo Trading Workspace",
+  "short_name": "NitiArc",
+  "description": "Private algorithmic trading workspace",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d0f0e",
+  "theme_color": "#0d0f0e",
+  "icons": [
+    {"src": "/icons/nitiarc-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/icons/nitiarc-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

@@ -25,7 +25,7 @@ test('paper preference persists, live stays locked, mobile controls remain acces
     return route.fulfill({json:{}});
   });
   await page.goto('/settings');
-  const paper = page.getByRole('switch',{name:'Paper Telegram alerts'});
+  const paper = page.getByRole('switch',{name:'Paper alerts'});
   const live = page.getByRole('switch',{name:'Real-money signals'});
   await expect(paper).toHaveAttribute('aria-checked','true');
   await expect(live).toBeDisabled();

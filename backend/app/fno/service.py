@@ -27,6 +27,7 @@ from app.models import Alert, SettingKV
 from app.settings import settings
 from app.notify.telegram import telegram_notifier
 from app.notify.signal_delivery import paper_alerts_enabled
+from app.notify.web_push import ready as push_ready
 from app.virtual_capital import VIRTUAL_CAPITAL_INR
 from app.fno.strategy_rules import (BASE_STRATEGIES, MAX_STRATEGIES, VARIANT_ID, default_parameters,
                                     template_catalog, validate_name, validate_parameters)
@@ -371,10 +372,12 @@ def _record_event(db: Session, event: dict) -> Optional[dict]:
         return None
     event = dict(event)
     event["telegram_status"] = "PENDING" if event["event_type"] in NOTIFY_KINDS and _telegram_enabled() and paper_alerts_enabled(db) else "DISABLED_OR_NOT_APPLICABLE"
-    if event["telegram_status"] == "PENDING":
+    push_eligible = bool(event["event_type"] in NOTIFY_KINDS and push_ready() and paper_alerts_enabled(db))
+    if event["telegram_status"] == "PENDING" or push_eligible:
+        alert_payload = {**event, "push_eligible": True} if push_eligible else event
         alert = Alert(ts=aware_time(event["observed_at"]), type="FNO_PAPER_" + event["event_type"], symbol="NIFTY", market="IN",
                       title=f"F&O paper {event['event_type']} {event['event_id'][:12]}", body=_event_body(event),
-                      payload_json=_json(event), delivered_telegram=False, acknowledged=True, retry_count=0)
+                      payload_json=_json(alert_payload), delivered_telegram=False, acknowledged=True, retry_count=0)
         db.add(alert)
         db.flush()
         event["alert_id"] = alert.id

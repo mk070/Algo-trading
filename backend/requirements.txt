@@ -23,3 +23,5 @@ curl_cffi>=0.7.0
 
 
 protobuf>=5.28,<8
+
+pywebpush>=2.0.3,<3

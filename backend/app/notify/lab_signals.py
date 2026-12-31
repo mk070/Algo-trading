@@ -25,6 +25,7 @@ from app.lab.paper_target_display import paper_target_display, time_exit_text
 from app.models import Alert
 from app.notify.telegram import telegram_notifier
 from app.notify.signal_delivery import paper_alerts_enabled
+from app.notify.web_push import ready as push_ready
 from app.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -154,9 +155,12 @@ def _digest_batches(claimed, study_name, session, next_session, strategy_names, 
 
 
 def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: dt.datetime) -> Dict[str, Any]:
-    if not _enabled():
+    telegram_enabled = _enabled() and telegram_notifier.is_configured()
+    push_enabled = (push_ready() and settings.lab_paper_enabled
+                    and not settings.forward_paper_trading_enabled)
+    if not _enabled() and not push_enabled:
         return _report("SUPPRESSED", "LAB_SIGNAL_GATE_DISABLED")
-    if not telegram_notifier.is_configured():
+    if not telegram_enabled and not push_enabled:
         return _report("SUPPRESSED", "TELEGRAM_NOT_CONFIGURED")
     if now.tzinfo is None:
         return _report("SUPPRESSED", "TIMEZONE_REQUIRED")
@@ -294,11 +298,14 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
     already = {r[0] for r in db.query(Alert.title).filter(Alert.type == _ALERT_TYPE, Alert.title.in_(sorted(titles))).all()}
     claims = []
     duplicate_count = 0
+    allowed_at_claim = paper_alerts_enabled(db)
     for signal in signals:
         if signal["title"] in already:
             duplicate_count += 1
             continue
         already.add(signal["title"])
+        if push_enabled and allowed_at_claim:
+            signal["payload"]["push_eligible"] = True
         row = Alert(type=_ALERT_TYPE, symbol=signal["symbol"], market=_MARKET,
                     title=signal["title"], body=signal["body"], payload_json=json.dumps(signal["payload"]),
                     delivered_telegram=False, acknowledged=False, retry_count=0)
@@ -315,7 +322,6 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
         for sid, name in db.query(LabStrategy.id, LabStrategy.name)
         .filter(LabStrategy.id.in_(sorted(required))).all()
     }
-    allowed_at_claim = paper_alerts_enabled(db)
     db.commit()
 
     # Bundling changes only the outgoing presentation, not durable claims.
@@ -328,7 +334,7 @@ def _deliver_persisted_lab_signals(db, study_id: str, evaluation_id: str, now: d
         if muted:
             muted_count += len(batch)
         try:
-            if _enabled() and not muted:
+            if telegram_enabled and _enabled() and not muted:
                 # No retry on unknown/failed delivery. An HTTP timeout can mean
                 # Telegram delivered the message, so retrying could duplicate it.
                 sent = bool(telegram_notifier.send_message(message))

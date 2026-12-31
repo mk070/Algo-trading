@@ -267,6 +267,18 @@ class AppSettings(BaseSettings):
     telegram_bot_token: Optional[str] = Field(default=None, alias="TELEGRAM_BOT_TOKEN")
     telegram_chat_id: Optional[str] = Field(default=None, alias="TELEGRAM_CHAT_ID")
 
+    # Web Push is shipping disabled: no network delivery or subscriptions
+    # until the owner configures matching VAPID keys and opts in on each device.
+    web_push_enabled: bool = Field(default=False, alias="WEB_PUSH_ENABLED")
+    web_push_vapid_public_key: Optional[str] = Field(default=None, alias="WEB_PUSH_VAPID_PUBLIC_KEY")
+    web_push_vapid_private_key: Optional[str] = Field(default=None, alias="WEB_PUSH_VAPID_PRIVATE_KEY", repr=False)
+    web_push_vapid_subject: Optional[str] = Field(default=None, alias="WEB_PUSH_VAPID_SUBJECT")
+    # Separate hosted queue callback; never a strategy/evaluation endpoint.
+    web_push_qstash_enabled: bool = Field(default=False, alias="WEB_PUSH_QSTASH_ENABLED")
+    web_push_qstash_url: Optional[str] = Field(default=None, alias="WEB_PUSH_QSTASH_URL")
+    web_push_qstash_current_key: Optional[str] = Field(default=None, alias="QSTASH_CURRENT_SIGNING_KEY", repr=False)
+    web_push_qstash_next_key: Optional[str] = Field(default=None, alias="QSTASH_NEXT_SIGNING_KEY", repr=False)
+
     # Paper Trading Scheduler Gate (Phase 5: Default Disabled until explicitly approved by owner)
     forward_paper_trading_enabled: bool = Field(default=False, alias="FORWARD_PAPER_TRADING_ENABLED")
 

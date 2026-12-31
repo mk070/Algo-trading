@@ -161,9 +161,24 @@ def inspect_db_schema(connection) -> Dict[str, Any]:
         if "alembic_version" in existing:
             current_heads = frozenset(connection.execute(text("SELECT version_num FROM alembic_version")).scalars())
     migration_pending = bool(expected_heads and current_heads != expected_heads)
-    ready = not (missing_tables or missing_columns or migration_pending)
+    # Web Push 012 is additive and deliberately disabled for the first hosted
+    # rollout. Allow ONLY its exact verified predecessor, missing precisely
+    # the two new notification tables, with no missing existing columns.
+    # Unknown revisions, partial migrations and any other schema drift still
+    # fail closed. The optional migration remains explicitly pending.
+    push_migration_deferred = (
+        connection.dialect.name == "postgresql"
+        and not settings.web_push_enabled
+        and not settings.web_push_qstash_enabled
+        and expected_heads == frozenset({"012_web_push"})
+        and current_heads == frozenset({"011_ai_research_agents"})
+        and set(missing_tables) == {"push_devices", "push_deliveries"}
+        and not missing_columns
+    )
+    ready = push_migration_deferred or not (missing_tables or missing_columns or migration_pending)
     return {
         "status": "READY" if ready else "MIGRATIONS_REQUIRED",
+        "web_push_migration_deferred": push_migration_deferred,
         "missing_tables": missing_tables,
         "missing_columns": missing_columns,
         "migration_revisions": sorted(current_heads),

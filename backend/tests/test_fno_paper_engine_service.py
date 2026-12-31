@@ -370,3 +370,16 @@ def test_muted_fno_alerts_do_not_pause_observation_or_replay(mem_db, enable, mon
     set_paper_alerts(mem_db, True)
     service.run_paper_signals(mem_db, _snapshot(), BASE)
     send.assert_not_called()
+
+
+def test_web_push_source_without_telegram_preserves_paper_account(mem_db, enable, monkeypatch):
+    monkeypatch.setattr(service, "push_ready", lambda: True)
+    sent = MagicMock()
+    monkeypatch.setattr(service.telegram_notifier, "send_message", sent)
+    result = service.run_paper_signals(mem_db, _snapshot(), BASE)
+    assert len(result["events"]) == 2
+    assert all(a["cash"] == 20000 and a["open_position"] is None for a in result["accounts"])
+    rows = mem_db.query(Alert).all()
+    assert len(rows) == 2 and all(r.type == "FNO_PAPER_SIGNAL" for r in rows)
+    assert all(json.loads(r.payload_json)["push_eligible"] is True for r in rows)
+    assert sent.call_count == 0
