@@ -227,3 +227,59 @@ def test_candidate_draft_parameters_are_consumed_and_baselines_unchanged():
     assert replay_session(trend,reclaim)["EMA_RECLAIM_V1"]==(2,1)
     assert replay_session(trend,reclaim,("EMA_RECLAIM_V1",params))==replay_session(trend,reclaim)
     assert "EMA_RECLAIM_V1" not in replay_session(trend,reclaim,("EMA_RECLAIM_V1",{**params,"touch_atr":.05}))
+
+
+@pytest.mark.parametrize("d", [1, -1])
+def test_trend_orb_first_close_and_extension(d):
+    dates = regular_dates(5)
+    def candle(date, i, price):
+        return bar(date, i, price, price+.5, price-.5, price)
+    history = [candle(date, i, 100+d*(25*k+i-100)*.05)
+               for k, date in enumerate(dates[:-1]) for i in range(25)]
+    date = dates[-1]
+    day = [candle(date, i, 100) for i in range(2)]
+    def breakout(i, move):
+        end = 100+d*move
+        return bar(date, i, 100, max(100, end)+.05, min(100, end)-.05, end)
+    sid = "TREND_ORB_V1"
+    valid = day+[breakout(2, .9)]
+    assert m.replay_session(history, valid)[sid] == (2, d)
+    assert sid not in m.replay_session(history, day+[breakout(2, 1.6), breakout(3, .9)])
+    assert sid not in m.replay_session(history, day+[breakout(2, 1.1)], (sid, {"min_extension": .1, "max_extension": .5}))
+    assert sid not in m.replay_session(history, day+[breakout(2, .6), breakout(3, .9)])
+    assert sid not in m.replay_session(history, [candle(date, i, 100) for i in range(9)]+[breakout(9, .9)])
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+@pytest.mark.parametrize("trending", [True, False])
+def test_regime_orb_confirmation_and_mirrors(direction, trending):
+    dates = regular_dates(5)
+    date = dates[-1]
+    history = []
+    for k in range(100):
+        c = 100 + ((k-100)*.05 if trending else (k%2)*.1)
+        history.append(bar(dates[k//25], k%25, c, c+.5, c-.5, c))
+    day = [bar(date, 0), bar(date, 1)]
+    if trending:
+        day += [bar(date, 2, 100, 101, 99.8, 100.9), bar(date, 3, 100.9, 101.4, 100.7, 101.3)]
+    else:
+        day += [bar(date, 2, 100, 100.8, 99.9, 100), bar(date, 3, 100, 100.2, 99.7, 99.8)]
+    if direction < 0:
+        def mirror(b):
+            return m.Bar(b.start, 200-b.open, 200-b.low, 200-b.high, 200-b.close)
+        history, day = list(map(mirror, history)), list(map(mirror, day))
+    sid = "REGIME_ORB_V1"
+    assert sid not in m.replay_session(history, day[:3])
+    expected = (3, direction if trending else -direction)
+    assert m.replay_session(history, day)[sid] == expected
+    assert m.replay_session(history, day+[bar(date, 4, 100, 120, 80, 90)])[sid] == expected
+    ambiguous = day[:2]+[bar(date, 2, 100, 102, 98, 100)]+day[2:]
+    assert sid not in m.replay_session(history, ambiguous)
+
+
+def test_offline_ema_allows_opening_signal_only_with_full_warmup():
+    dates = regular_dates(5)
+    history = [bar(day, i) for day in dates[:-1] for i in range(25)]
+    day = [bar(dates[-1], 0, 100, 102, 100, 101)]
+    assert m.replay_session(history, day) == {"CONTROL_EMA50": (0, 1)}
+    assert not m.replay_session(history[1:], day)

@@ -472,7 +472,9 @@ class HistoricalReportRequest(BaseModel):
 
 def _aggregate_comparison(result, days):
     fields = ("status", "reason", "start_date", "end_date", "source", "archive_samples", "virtual_capital", "fee_model_date", "fee_source", "evaluated_sessions", "missing_sessions", "warmup_sessions", "history_requests", "history_unavailable_from", "option_profit_validated", "mode")
-    strategy_fields = ("strategy_id", "name", "kind", "revision", "enabled", "parameters", "baseline_id", "baseline_revision", "baseline_parameters", "draft_fingerprint", "trigger_count", "directional_hits", "directional_hit_rate", "closed_sample_count", "unresolved_sample_count", "closed_sample_net_pnl", "closed_sample_fees", "closed_sample_win_rate", "option_profit_validated")
+    strategy_fields = ("strategy_id", "name", "kind", "revision", "enabled", "parameters", "baseline_id", "baseline_revision", "baseline_parameters", "draft_fingerprint", "trigger_count", "directional_hits", "directional_hit_rate", "closed_sample_count", "unresolved_sample_count", "closed_sample_net_pnl",
+                       "closed_sample_expectancy", "closed_sample_two_tick_stress_net", "execution_diagnostic",
+                       "mean_signed_points", "directional_halves", "trial_counts", "premium_risk_cap", "min_rejected_capital", "closed_sample_fees", "closed_sample_win_rate", "option_profit_validated")
     return {**{k: result[k] for k in fields if k in result},
             "strategies": [{**{k: st[k] for k in strategy_fields if k in st}, "events": []} for st in result["strategies"]],
             "saved_summary_only": True, "report_days": days, "completed_at": _now().isoformat()}

@@ -4,7 +4,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import hashlib
-from collections import defaultdict
+import math
+from collections import Counter, defaultdict
 from dateutil.relativedelta import relativedelta
 from urllib.parse import quote
 
@@ -12,7 +13,7 @@ from app.engine.calendars import (NSE_TRADING_HOLIDAYS, get_expected_trading_day
                                   get_last_completed_continuous_session as get_last_completed_trading_session, get_session_hours)
 from app.fno.engine import (IST, OPEN_TIME, MARKET_CLOSE, ENTRY_CUTOFF, _normalize_candles,
                             evaluate_rule, required_time, validate_contract, size_one_lot,
-                            executable_price, option_fees, FEE_MODEL_DATE, FEE_SOURCE)
+                            executable_price, option_fees, FEE_MODEL_DATE, FEE_SOURCE, MAX_PREMIUM_RISK)
 from app.fno.provider import UNDERLYING_KEY, _expected_slots, _normalized_candles, fno_provider, DataUnavailable
 from app.fno.research import (make_bar, replay_session, research_parameters, RESEARCH_PARAMETER_SPECS,
                               validate_research_parameters)
@@ -25,7 +26,9 @@ M15 = dt.timedelta(minutes=15)
 MAX_RESEARCH_DAYS = 90
 HISTORY_CHUNK_DAYS = 30
 RESEARCH_NAMES = {"ORB_RETEST_V1": "Opening-range retest", "EMA_RECLAIM_V1": "EMA reclaim",
-                  "FAILED_ORB_V1": "Failed opening-range breakout"}
+                  "FAILED_ORB_V1": "Failed opening-range breakout",
+                  "TREND_ORB_V1": "Morning breakout with trend and extension filters",
+                  "REGIME_ORB_V1": "Opening range by regime (continuation or reversal)"}
 
 
 DRAFT_VERSION = "fno-historical-draft-v1"
@@ -111,13 +114,13 @@ def _option_trial(samples, day, slot, direction, signal_close, outcome_close):
         return {"status": "ENTRY_QUOTE_PRECEDES_SIGNAL"}
     try:
         spot = float(sample["spot"])
-        if not spot > 0 or abs(contract["strike"]-spot)/spot > .0025:
+        if not math.isfinite(spot) or not spot > 0 or abs(contract["strike"]-spot)/spot > .0025:
             return {"status": "NOT_NEAR_ATM"}
     except (KeyError, ValueError, TypeError, OverflowError):
         return {"status": "INVALID_SPOT"}
     size = size_one_lot(contract)
     if size["status"] != "SIGNAL":
-        return {"status": size["reason"]}
+        return {"status": size["reason"], "required_capital": size.get("total_risk")}
     # Never substitute a different strike or expiry if the sampled pair rotates.
     out = _quote_sample(samples, day, slot+2)
     if not out:
@@ -143,10 +146,42 @@ def _option_trial(samples, day, slot, direction, signal_close, outcome_close):
     if price is None:
         return {"status": "UNRESOLVED_EXIT_PRICE"}
     fees = round(option_fees(enter, qty, "BUY") + option_fees(price, qty, "SELL"), 2)
-    return {"status": "CLOSED_SAMPLE", "instrument_key": contract["instrument_key"], "expiry": contract["expiry"],
+    # Charge two extra ticks per side on every pair, retaining all losses.
+    penalty = 2 * contract["tick_size"]
+    buy, sell = round(enter + penalty, 8), max(0, round(price - penalty, 8))
+    stressed = None
+    if sell > 0:
+        stressed = round((sell-buy)*qty - option_fees(buy, qty, "BUY") - option_fees(sell, qty, "SELL"), 2)
+    return {"status": "CLOSED_SAMPLE", "two_tick_stress_net": stressed, "instrument_key": contract["instrument_key"], "expiry": contract["expiry"],
             "strike": contract["strike"], "lot_size": qty, "entry_at": at.isoformat(), "exit_at": exit_at.isoformat(),
             "observed_ask": contract["ask"], "observed_bid": close["bid"], "entry_price": enter, "exit_price": price,
             "fees": fees, "net_pnl": round((price-enter)*qty-fees, 2)}
+
+
+def _execution_summary(trials):
+    """Separate missing observations, unaffordable lots and conditional returns."""
+    counts = Counter(t["status"] for t in trials)
+    rejected = [t["required_capital"] for t in trials if t.get("required_capital") is not None]
+    closed = [t for t in trials if t["status"] == "CLOSED_SAMPLE"]
+    stress = [t["two_tick_stress_net"] for t in closed]
+    stressed_total = round(sum(stress), 2) if stress and None not in stress else None
+    if not trials:
+        reason = "NO_TRIGGERS"
+    elif any(k.startswith("UNRESOLVED") for k in counts):
+        reason = "UNRESOLVED_EXITS"
+    elif len(rejected) == len(trials):
+        reason = "ALL_LOTS_OVER_CAP"
+    elif not closed:
+        reason = "NO_CLOSED_SAMPLES"
+    elif stressed_total is None:
+        reason = "UNPRICED_STRESS_EXIT"
+    elif stressed_total <= 0:
+        reason = "NONPOSITIVE_STRESSED_NET"
+    else:
+        reason = "FORWARD_EVIDENCE_REQUIRED"
+    return dict(execution_diagnostic=reason, trial_counts=dict(counts),
+                premium_risk_cap=MAX_PREMIUM_RISK, min_rejected_capital=min(rejected, default=None),
+                closed_sample_two_tick_stress_net=stressed_total)
 
 
 def compare_candles(by_time, sessions, first, definitions, samples, draft=None):
@@ -206,15 +241,25 @@ def compare_candles(by_time, sessions, first, definitions, samples, draft=None):
                   "direction": direction, "underlying_close": rows[j]["close"], "points_after_30m": round(delta, 4),
                   "sampled_option": _option_trial(samples, day, j, direction, rows[j]["close"], rows[j+2]["close"])})
         history = (history+rows)[-125:]
+    # Split by eligible sessions, not trigger counts. Keep the same dates for every strategy.
+    early = set(evaluated[:len(evaluated)//2])
     for s in strategies.values():
         events = s["events"]
         closed = [e["sampled_option"] for e in events if e["sampled_option"]["status"] == "CLOSED_SAMPLE"]
         unresolved = sum(e["sampled_option"]["status"].startswith("UNRESOLVED") for e in events)
         hits = sum(e["points_after_30m"] > 0 for e in events)
-        s.update(trigger_count=len(events), directional_hits=hits,
+        halves = []
+        for first_half in (True, False):
+            moves = [e["points_after_30m"] for e in events if (e["session"] in early) == first_half]
+            halves.append({"count": len(moves), "mean_points": round(sum(moves)/len(moves), 2) if moves else None})
+        s.update(directional_halves=halves,
+                 mean_signed_points=round(sum(e["points_after_30m"] for e in events)/len(events), 2) if events else None,
+                 trigger_count=len(events), directional_hits=hits,
                  directional_hit_rate=round(100*hits/len(events), 2) if events else None,
                  closed_sample_count=len(closed), unresolved_sample_count=unresolved,
                  closed_sample_net_pnl=round(sum(e["net_pnl"] for e in closed),2) if closed else None,
+                 closed_sample_expectancy=round(sum(e["net_pnl"] for e in closed)/len(closed), 2) if closed else None,
+                 **_execution_summary([e["sampled_option"] for e in events]),
                  closed_sample_fees=round(sum(e["fees"] for e in closed),2) if closed else None,
                  closed_sample_win_rate=round(100*sum(e["net_pnl"]>0 for e in closed)/len(closed),2) if closed else None,
                  option_profit_validated=False)
@@ -222,20 +267,10 @@ def compare_candles(by_time, sessions, first, definitions, samples, draft=None):
             "strategies": list(strategies.values())}
 
 
-def historical_comparison(db, now, definitions, days=14, draft=None):
-    latest = get_last_completed_trading_session("IN", now)
-    first = latest - dt.timedelta(days=days-1)
-    warm = first - dt.timedelta(days=10)
-    base = {"status": "DATA_UNAVAILABLE", "source": "Upstox NIFTY 15m historical candles",
-            "start_date": first.isoformat(), "end_date": latest.isoformat(), "archive_samples": None,
-            "virtual_capital": VIRTUAL_CAPITAL_INR, "fee_model_date": FEE_MODEL_DATE, "fee_source": FEE_SOURCE,
-            "evaluated_sessions": [], "missing_sessions": [], "warmup_sessions": [], "strategies": [],
-            "option_profit_validated": False, "mode": "DIRECTIONAL_AND_SAMPLED_30M_OPTION_TRIAL"}
-    if not all(any(d.year == year for d in NSE_TRADING_HOLIDAYS) for year in range(warm.year,latest.year+1)):
-        return {**base, "reason": "Exchange calendar not verified for the requested years."}
-    if not 5 <= days <= MAX_RESEARCH_DAYS:
-        raise ValueError("Choose 5–90 calendar days.")
-    sessions = get_expected_trading_days("IN", warm, latest)
+def load_index_window(warm, latest):
+    """Read only NIFTY index candles, including the warm-up period."""
+    if not 0 <= (latest - warm).days < MAX_RESEARCH_DAYS + 10:
+        raise ValueError("History request outside the study window")
     # Upstox V3 allows at most a month of 15-minute history per request.
     # Bound the request to 90 evaluation + 10 warm-up calendar days (max four).
     by_time = {}
@@ -256,6 +291,24 @@ def historical_comparison(db, now, definitions, days=14, draft=None):
             failed_from = cursor.isoformat()
             break
         cursor = end+dt.timedelta(days=1)
+    return by_time, attempted, failed_from
+
+
+def historical_comparison(db, now, definitions, days=14, draft=None):
+    latest = get_last_completed_trading_session("IN", now)
+    first = latest - dt.timedelta(days=days-1)
+    warm = first - dt.timedelta(days=10)
+    base = {"status": "DATA_UNAVAILABLE", "source": "Upstox NIFTY 15m historical candles",
+            "start_date": first.isoformat(), "end_date": latest.isoformat(), "archive_samples": None,
+            "virtual_capital": VIRTUAL_CAPITAL_INR, "fee_model_date": FEE_MODEL_DATE, "fee_source": FEE_SOURCE,
+            "evaluated_sessions": [], "missing_sessions": [], "warmup_sessions": [], "strategies": [],
+            "option_profit_validated": False, "mode": "DIRECTIONAL_AND_SAMPLED_30M_OPTION_TRIAL"}
+    if not all(any(d.year == year for d in NSE_TRADING_HOLIDAYS) for year in range(warm.year,latest.year+1)):
+        return {**base, "reason": "Exchange calendar not verified for the requested years."}
+    if not 5 <= days <= MAX_RESEARCH_DAYS:
+        raise ValueError("Choose 5–90 calendar days.")
+    sessions = get_expected_trading_days("IN", warm, latest)
+    by_time, attempted, failed_from = load_index_window(warm, latest)
     base.update(history_requests=attempted, history_unavailable_from=failed_from)
     if not by_time:
         return {**base, "reason": "Verified Upstox historical candles unavailable. No results inferred."}

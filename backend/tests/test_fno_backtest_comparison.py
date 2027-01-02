@@ -17,7 +17,7 @@ def rows():
 def test_same_sessions_all_current_and_research_no_quotes():
     result=compare_candles(rows(),DAYS,DAYS[-1],default_definitions(),{})
     assert result["evaluated_sessions"]==[DAYS[-1].isoformat()]
-    assert len(result["strategies"])==5
+    assert len(result["strategies"])==7
     by_id={s["strategy_id"]:s for s in result["strategies"]}
     s=by_id["NIFTY_30M_OPEN_RANGE"]
     assert s["trigger_count"]==1
@@ -50,6 +50,7 @@ def test_option_pair_only_exact_bid_ask_and_fees():
     src={(day.isoformat(),2):sample(day,2,100),(day.isoformat(),4):sample(day,4,102,12,12.1)}
     out=_option_trial(src,day,2,"BULLISH",100,102)
     assert out["status"]=="CLOSED_SAMPLE"
+    assert out["two_tick_stress_net"] < out["net_pnl"]
     assert out["lot_size"]==65 and out["fees"]>0
     assert out["entry_price"]>10.1 and out["exit_price"]<12
     assert out["net_pnl"]==round((out["exit_price"]-out["entry_price"])*65-out["fees"],2)
@@ -62,3 +63,37 @@ def test_missing_quote_and_mismatched_candle_fail_closed():
     assert _option_trial(src,day,2,"BULLISH",100,102)["status"]=="UNDERLYING_MISMATCH"
     src[(day.isoformat(),2)]=sample(day,2,100)
     assert _option_trial(src,day,2,"BULLISH",100,102)["status"]=="UNRESOLVED_EXIT_QUOTE"
+
+
+def test_cap_rejections_and_unpriced_stress_exit_are_visible():
+    from app.fno.backtest import _execution_summary
+    day = DAYS[-1]
+    src = {(day.isoformat(), 2): sample(day, 2, 100, 199, 200)}
+    rejected = _option_trial(src, day, 2, "BULLISH", 100, 102)
+    diag = _execution_summary([rejected])
+    assert diag["execution_diagnostic"] == "ALL_LOTS_OVER_CAP"
+    assert diag["min_rejected_capital"] > diag["premium_risk_cap"]
+    assert _execution_summary([rejected, {"status": "NO_ENTRY_QUOTE"}])["execution_diagnostic"] == "NO_CLOSED_SAMPLES"
+    src[(day.isoformat(), 2)] = sample(day, 2, 100)
+    src[(day.isoformat(), 4)] = sample(day, 4, 102, .1, .15)
+    trade = _option_trial(src, day, 2, "BULLISH", 100, 102)
+    assert trade["net_pnl"] < 0 and trade["two_tick_stress_net"] is None
+    diag = _execution_summary([trade, {"status": "CLOSED_SAMPLE", "two_tick_stress_net": 20}])
+    assert diag["closed_sample_two_tick_stress_net"] is None
+    assert diag["execution_diagnostic"] == "UNPRICED_STRESS_EXIT"
+
+
+def test_read_only_window_check_is_bounded_and_aggregate(monkeypatch):
+    import pytest
+    from scripts import fno_window_check as check
+    now = dt.datetime(2026, 12, 22, 12, tzinfo=IST)
+    monkeypatch.setattr(check, "load_index_window", lambda *args: (rows(), 1, None))
+    report = check.check_window(DAYS[-1], 5, now)
+    assert report["option_pnl"] is None and report["eligible_sessions"] == 2
+    assert all("events" not in s for s in report["strategies"])
+    assert report["strategies"][1]["mean_signed_points"] == .5
+    assert report["strategies"][1]["directional_halves"][0]["mean_points"] is None
+    with pytest.raises(ValueError):
+        check.check_window(now.date(), 5, now)
+    with pytest.raises(ValueError):
+        check.check_window(DAYS[-1], 91, now)

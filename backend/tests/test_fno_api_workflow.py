@@ -171,7 +171,7 @@ def test_lab_endpoints_read_create_edit_activate_and_reject_invalid(service, mem
     data = client.get("/api/fno/lab/strategies", headers=HEADERS)
     assert data.status_code == 200 and data.headers["cache-control"].startswith("private, no-store")
     assert len(data.json()["strategies"]) == 2 and data.json()["max_strategies"] == 6
-    assert {item["strategy_id"] for item in data.json()["research_candidates"]} == {"ORB_RETEST_V1", "EMA_RECLAIM_V1", "FAILED_ORB_V1"}
+    assert {item["strategy_id"] for item in data.json()["research_candidates"]} == {"ORB_RETEST_V1", "EMA_RECLAIM_V1", "FAILED_ORB_V1", "TREND_ORB_V1", "REGIME_ORB_V1"}
     assert all(item["kind"] == "RESEARCH_ONLY" for item in data.json()["research_candidates"])
     assert mem_db.query(SettingKV).filter_by(key=STATE_KEY).count() == 0
     path = "/api/fno/lab/strategies"
@@ -269,7 +269,7 @@ def test_custom_paused_fno_strategy_is_in_backtest_comparison(service, monkeypat
     assert chosen["closed_sample_net_pnl"] is None and result["archive_samples"]==0
 
 
-def test_research_draft_all_five_rules_private_bounded_and_no_paper_writes(service, mem_db, monkeypatch):
+def test_research_draft_all_registered_rules_private_bounded_and_no_paper_writes(service, mem_db, monkeypatch):
     from app.fno import backtest
     from app.fno.provider import _expected_slots, IST
     from app.engine.calendars import get_last_completed_trading_session
@@ -293,7 +293,7 @@ def test_research_draft_all_five_rules_private_bounded_and_no_paper_writes(servi
         assert provider.call_count==before
         response=client.post(endpoint,headers=HEADERS,json=request)
         assert response.status_code==200,response.text
-        result=response.json(); assert result["status"]=="READY" and len(result["strategies"])==6
+        result=response.json(); assert result["status"]=="READY" and len(result["strategies"])==len(cases)+1
         assert provider.call_count==before+1
         variant=next(s for s in result["strategies"] if s["kind"]=="RESEARCH_DRAFT")
         canonical=next(s for s in result["strategies"] if s["strategy_id"]==baseline["strategy_id"])
@@ -350,7 +350,7 @@ def test_owner_private_aggregate_report_persists_without_raw_events_or_paper_sta
     calls=[]
     def compare(*args,**kwargs):
         calls.append(1)
-        return {"status":"READY","reason":"Directional only","start_date":"2026-12-05","end_date":"2026-12-24","source":"fixture","archive_samples":0,"virtual_capital":20000,"fee_model_date":"2026-12-26","evaluated_sessions":["2026-12-24"],"missing_sessions":[],"warmup_sessions":[],"strategies":[{"strategy_id":"fixture","name":"Fixture","kind":"CURRENT_RULE","trigger_count":1,"directional_hits":1,"directional_hit_rate":100,"closed_sample_count":0,"closed_sample_net_pnl":None,"events":[{"underlying_close":12345.6,"sampled_option":{"instrument_key":"RAW_PRIVATE_FIXTURE","entry_price":100}}]}]}
+        return {"status":"READY","reason":"Directional only","start_date":"2026-12-05","end_date":"2026-12-24","source":"fixture","archive_samples":0,"virtual_capital":20000,"fee_model_date":"2026-12-26","evaluated_sessions":["2026-12-24"],"missing_sessions":[],"warmup_sessions":[],"strategies":[{"strategy_id":"fixture","name":"Fixture","kind":"CURRENT_RULE","trigger_count":1,"directional_hits":1,"directional_hit_rate":100,"closed_sample_count":0,"closed_sample_net_pnl":None,"closed_sample_expectancy":None,"closed_sample_two_tick_stress_net":None,"execution_diagnostic":"ALL_LOTS_OVER_CAP","mean_signed_points":1.25,"directional_halves":[{"count":0,"mean_points":None},{"count":1,"mean_points":1.25}],"trial_counts":{"ONE_ATM_LOT_EXCEEDS_FULL_PREMIUM_RISK_OR_CASH_CAP":1},"premium_risk_cap":2000,"min_rejected_capital":13801.31,"events":[{"underlying_close":12345.6,"sampled_option":{"instrument_key":"RAW_PRIVATE_FIXTURE","entry_price":100}}]}]}
     monkeypatch.setattr(backtest,"historical_comparison",compare)
     client=TestClient(app);path="/api/fno/backtest/report"
     assert client.get(path).status_code==401
@@ -363,6 +363,12 @@ def test_owner_private_aggregate_report_persists_without_raw_events_or_paper_sta
     assert mem_db.query(SettingKV).filter_by(key=STATE_KEY).count()==0
     report=client.get(path,headers=HEADERS).json()
     assert report==stored and len(calls)==1 and report["strategies"][0]["closed_sample_net_pnl"] is None
+    strategy=report["strategies"][0]
+    assert strategy["closed_sample_expectancy"] is None and strategy["closed_sample_two_tick_stress_net"] is None
+    assert strategy["execution_diagnostic"] == "ALL_LOTS_OVER_CAP"
+    assert strategy["mean_signed_points"] == 1.25 and strategy["directional_halves"][1]["mean_points"] == 1.25
+    assert strategy["trial_counts"]["ONE_ATM_LOT_EXCEEDS_FULL_PREMIUM_RISK_OR_CASH_CAP"] == 1
+    assert strategy["premium_risk_cap"] == 2000 and strategy["min_rejected_capital"] == 13801.31
     monkeypatch.setattr(backtest,"historical_comparison",lambda *a,**k:{"status":"DATA_UNAVAILABLE","reason":"Fixture unavailable"})
     assert client.post(path,headers=HEADERS,json={"days":20}).json()["summary_persisted"] is False
     assert client.get(path,headers=HEADERS).json()==stored

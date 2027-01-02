@@ -7,7 +7,7 @@ import { ownerSessionIdentity } from '../api/ownerBrowserSession';
 
 type Sample = { status: string; instrument_key?: string; expiry?: string; strike?: number; lot_size?: number; entry_at?: string; exit_at?: string; entry_price?: number; exit_price?: number; fees?: number; net_pnl?: number };
 type Event = { session: string; trigger_at: string; direction: string; underlying_close: number; points_after_30m: number; sampled_option: Sample };
-type Strategy = { strategy_id: string; name: string; kind: string; revision?: number; enabled?: boolean; baseline_id?: string; baseline_revision?: number; baseline_parameters?: Record<string,number>; draft_fingerprint?: string; parameters?: Record<string,number>; trigger_count: number; directional_hits: number; directional_hit_rate: number|null; closed_sample_count: number; unresolved_sample_count: number; closed_sample_net_pnl: number|null; closed_sample_fees: number|null; closed_sample_win_rate: number|null; events: Event[] };
+type Strategy = { strategy_id: string; name: string; kind: string; revision?: number; enabled?: boolean; baseline_id?: string; baseline_revision?: number; baseline_parameters?: Record<string,number>; draft_fingerprint?: string; parameters?: Record<string,number>; trigger_count: number; directional_hits: number; directional_hit_rate: number|null; closed_sample_count: number; unresolved_sample_count: number; closed_sample_net_pnl: number|null; closed_sample_expectancy?: number|null; closed_sample_two_tick_stress_net?: number|null; mean_signed_points?: number|null; directional_halves?: {count:number; mean_points:number|null}[]; execution_diagnostic?: string; trial_counts?: Record<string,number>; premium_risk_cap?: number; min_rejected_capital?: number|null; closed_sample_fees: number|null; closed_sample_win_rate: number|null; events: Event[] };
 type Result = { saved_summary_only?: boolean; summary_persisted?: boolean; report_days?: number; completed_at?: string; status: string; reason: string; start_date: string; end_date: string; source: string; archive_samples: number|null; history_requests?:number; history_unavailable_from?:string|null; virtual_capital: number; fee_model_date: string; evaluated_sessions: string[]; missing_sessions: string[]; warmup_sessions: string[]; strategies: Strategy[] };
 const money = (n?: number|null) => n == null ? '—' : new Intl.NumberFormat('en-IN', {style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
 const percent = (n: number|null) => n == null ? '—' : n.toFixed(1)+'%';
@@ -32,11 +32,15 @@ export function FnoBacktestPanel() {
   useEffect(()=>{
     if(currentComparison())return;
     const controller=new AbortController();const auth=ownerSessionIdentity();
-    fetchJson<Result>(API_BASE+'/fno/backtest/report',{signal:controller.signal}).then(data=>{
-      if(controller.signal.aborted||initiated.current||auth!==ownerSessionIdentity()||data.status!=='READY'||!data.saved_summary_only||!Array.isArray(data.strategies)||!Array.isArray(data.evaluated_sessions))return;
-      const window=data.report_days??14;const at=data.completed_at??'';lastVerified={auth,days:window,result:data,completedAt:at};setResult(data);setDays(window);setResultDays(window);setCompletedAt(at);
-    }).catch(()=>{/* Current comparison can still be run; no stale demo data. */});
-    return()=>controller.abort();
+    // A discarded StrictMode mount must not issue a duplicate private report read.
+    const timer=setTimeout(()=>{
+      if(initiated.current||controller.signal.aborted||auth!==ownerSessionIdentity())return;
+      fetchJson<Result>(API_BASE+'/fno/backtest/report',{signal:controller.signal}).then(data=>{
+        if(controller.signal.aborted||initiated.current||auth!==ownerSessionIdentity()||data.status!=='READY'||!data.saved_summary_only||!Array.isArray(data.strategies)||!Array.isArray(data.evaluated_sessions))return;
+        const window=data.report_days??14;const at=data.completed_at??'';lastVerified={auth,days:window,result:data,completedAt:at};setResult(data);setDays(window);setResultDays(window);setCompletedAt(at);
+      }).catch(()=>{/* Current comparison can still be run; no stale demo data. */});
+    },0);
+    return()=>{clearTimeout(timer);controller.abort();};
   },[]);
   const strategy = result?.strategies.find(s=>s.strategy_id===selected);
   const matchesDraft=!!draft&&!!result?.strategies.some(s=>s.kind==='RESEARCH_DRAFT'&&s.baseline_id===draft.strategy_id&&s.baseline_revision===draft.baseline_revision&&Object.entries(draft.parameters).every(([key,value])=>s.parameters?.[key]===value));
@@ -93,9 +97,23 @@ export function FnoBacktestPanel() {
             <div className="rounded-lg bg-slate-950 p-3">Index direction hit rate<strong className="block mt-1 text-base text-white">{percent(s.directional_hit_rate)}</strong></div>
             <div className="rounded-lg bg-slate-950 p-3">Closed option samples<strong className="block mt-1 text-base text-white">{s.closed_sample_count}</strong></div>
             <div className="rounded-lg bg-slate-950 p-3">Closed sample net P&amp;L<strong className="block mt-1 text-base text-white">{money(s.closed_sample_net_pnl)}</strong></div>
+            <div className="rounded-lg bg-slate-950 p-3">Mean net per closed sample<strong className="block mt-1 text-base text-white">{money(s.closed_sample_expectancy ?? null)}</strong></div>
+            <div className="rounded-lg bg-slate-950 p-3">Net with 2 extra ticks per side<strong className="block mt-1 text-base text-white">{money(s.closed_sample_two_tick_stress_net ?? null)}</strong></div>
             <div className="rounded-lg bg-slate-950 p-3">Sampled option win rate<strong className="block mt-1 text-base text-white">{percent(s.closed_sample_win_rate)}</strong></div>
             <div className="rounded-lg bg-slate-950 p-3">Sampled charges<strong className="block mt-1 text-base text-white">{money(s.closed_sample_fees)}</strong></div>
           </div>
+          {s.directional_halves && <div className="text-xs text-slate-300">
+            <p>Mean signed index points per signal <strong>{s.mean_signed_points ?? 'N/A'}</strong></p>
+            <div className="flex flex-wrap gap-x-4 text-slate-400">
+              {s.directional_halves.map((half, i) => <span key={i}>{i ? 'Second' : 'First'} half {half.mean_points ?? 'N/A'} ({half.count} signals)</span>)}
+            </div>
+          </div>}
+          {s.execution_diagnostic && <div className="space-y-1 text-xs text-slate-300">
+            <p className="font-medium text-amber-200 capitalize">{label(s.execution_diagnostic)}</p>
+            {s.min_rejected_capital != null && <p>Lowest rejected lot including costs {money(s.min_rejected_capital)} against a {money(s.premium_risk_cap)} cap.</p>}
+            {Object.entries(s.trial_counts ?? {}).map(([reason,count]) =>
+              <div key={reason} className="flex justify-between gap-2"><span className="capitalize">{label(reason)}</span><strong>{count}</strong></div>)}
+          </div>}
           <p className="text-xs text-amber-300">{s.unresolved_sample_count} unresolved sampled exits. Option profitability not established; drawdown unavailable from this fixed-horizon sample.</p>
           {!result.saved_summary_only&&<button className="text-sm font-medium text-indigo-300 hover:text-white" aria-expanded={selected===s.strategy_id} onClick={()=>setSelected(selected===s.strategy_id?null:s.strategy_id)}>{selected===s.strategy_id?'Hide evidence':'View trigger and sampled trade evidence'}</button>}
         </article>)}

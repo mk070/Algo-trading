@@ -1,6 +1,6 @@
 ---
 name: fno-strategist
-description: Run the independent Indian NIFTY F&O research-only strategy master offline. Audit real archived market observations, test directional hypotheses, reconcile quote-backed paper ledgers, and reject insufficient evidence. Never activate strategies or execute orders.
+description: Audit Indian NIFTY F&O strategies using bounded read-only Upstox index studies or offline archives. Check full-lot affordability, compare frozen windows, reconcile quote-backed paper ledgers and reject insufficient evidence. Never activate strategies or execute orders.
 ---
 
 # F&O Strategy Master — project-local operating skill
@@ -14,16 +14,62 @@ autonomous trader, or promise of profitability.
 - The current week's active ₹20,000 virtual accounts and existing strategies
   remain frozen. No changes to active definitions, scheduler, capital, database,
   real money, broker orders, credentials, Telegram signals, or data subscription.
-- Do not insert research outputs into production state. The commands below
-  only read explicitly provided local files and print JSON to stdout.
-- Research IDs: ORB_RETEST_V1 (primary), EMA_RECLAIM_V1, FAILED_ORB_V1
-  (exploratory); CONTROL_ORB and CONTROL_EMA50 are directional comparators
+- Do not insert research outputs into production state. The offline commands
+  only read supplied files. The separate window check uses read-only index history.
+- Research IDs: ORB_RETEST_V1 (primary), EMA_RECLAIM_V1, FAILED_ORB_V1, TREND_ORB_V1
+  and REGIME_ORB_V1 (exploratory). CONTROL_ORB and CONTROL_EMA50 are directional comparators
   using the same complete-session/100-bar-previous-history eligibility.
 - A directional hit is **not** a profitable option trade. Only observed
   executable bid/ask and a matched paper entry/exit support paper P&L.
   Even these are simulated fills, not broker executions.
 - A 70–80% win rate is aspirational only; never claim reproducibility or
   profitability without cost-aware forward evidence and independent review.
+
+## Evaluate net returns before ranking strategies
+
+Read the [Jan 1 evidence review](../../docs/FNO_WINDOW_REVIEW.md). Start with
+the execution constraint. One otherwise valid lot exceeded the cap on both
+sides in the observed snapshot. Recheck from actual quotes every study.
+Never increase the cap or move away from ATM to get a trade into the sample.
+
+### Optional read-only window check
+
+When authorized to use the configured analytics feed, run from the root in
+the backend Python environment. The following dates reproduce the reviewed
+windows. A rerun on seen dates is never a new holdout.
+
+    python -B scripts/fno_window_check.py --end 2026-10-02 --days 90
+    python -B scripts/fno_window_check.py --end 2026-12-31 --days 90
+
+Each window uses up to four Upstox historical index requests. Stop on provider
+failure. Check hashes and report partial coverage, excluded dates and lost
+warmup separately. Compare mean signed points, counts and hits in chronological
+order. Mark changes in sign as unstable and tiny cohorts as inconclusive.
+Never tune on the second period and call it unseen. Keep all variant failures.
+Use only the offline workflow below when no provider access is authorized.
+
+### Decision rules
+
+- Inventory configured rules and research candidates separately. Compare every
+  revision against both controls on the same sessions. Keep failed variants.
+- For REGIME_ORB_V1 freeze the 12-change efficiency at 09:45 per playbook
+  section 4E. Report trend and range evidence separately when available.
+  No second chance after an invalid first breach or failed next-bar confirmation.
+- Validate offline EMA timing from the first completed bar. V3 fixes a
+  two-bar delay in the offline control. Avoid pooling older control results.
+- For TREND_ORB_V1 use the first outside close after the opening 30 minutes
+  through 11:30 IST. Require 0.15 to 0.80 prior ATR14 extension, prior EMA20/50
+  alignment and four-bar EMA50 slope in the breakout direction, a directional
+  candle closing in the outer quarter. Mirror down moves. Never retry.
+- In Strategy Lab report closed sample count, mean net, total net with two
+  extra adverse ticks per side, rejected signals by reason and unresolved exits.
+  These are fixed-horizon diagnostics. Never count missing quotes as zero P&L.
+  Check whether one ATM lot fits the full premium cap before tuning signals.
+- For forward evidence require the playbook section 5 gates, including 150
+  independent out-of-sample sessions with closed trades, positive lower 95%
+  weekly bootstrap bound on net expectancy, profit factor >=1.3, drawdown
+  <=20%, cost stress survival and no unresolved exposure. Otherwise report
+  insufficient evidence or failed gates. Never auto-enable a winner.
 
 ## Run from the repository root
 

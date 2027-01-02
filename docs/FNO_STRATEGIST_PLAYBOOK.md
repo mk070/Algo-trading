@@ -94,9 +94,9 @@ model. Confirm against the checked-out code/version whenever a new study starts.
   Report actual engine costs, then stress additional slippage by one/two
   ticks and 2x the modeled slippage **without reselecting winners**.
 
-## 4. Registered candidate drafts — not implemented or enabled
+## 4. Registered research candidates in replay
 
-All three use the previous section's identical simulation/risk framework.
+All five use the previous section's identical simulation/risk framework.
 Observe only the first qualifying event per session. Freeze exact parameters
 before evaluating evidence; cannot edit parameters halfway through a test.
 Thresholds below are hypotheses, not proven edge or user trading instructions.
@@ -149,6 +149,34 @@ breaches both sides, reject ambiguous pattern. Freeze ATR before breach;
 never act on intrabar lookahead. Hypothesis: failed break may revert in
 compressed/choppy conditions; risk of countertrend acceleration on strong
 trend days. Bearish mapping is long PE, not uncovered option selling.
+
+### D. Morning trend breakout (TREND_ORB_V1, exploratory, Jan 1 2027)
+
+Test whether filtering weak breaks and late chases improves net expectancy
+versus CONTROL_ORB. Consume the first close outside the 30-minute range,
+through 11:30 IST inclusive. Require extension of 0.15 to 0.80 prior ATR14,
+prior EMA20 above EMA50 and EMA50 rising over four bars, positive body and
+close in the top quarter. Mirror for downside. No retry. These thresholds
+are unvalidated. Include D in multiple testing corrections. Earlier smoke
+results exclude D.
+
+### E. Opening range by regime (REGIME_ORB_V1, exploratory, Jan 1 2027)
+
+At 09:45 IST freeze the signed change over 12 close-to-close steps divided
+by the sum of absolute changes over those steps, including the overnight
+gap. Zero travel gives no trade. Absolute efficiency at least 0.40 needs
+EMA20/50 alignment and four-bar EMA50 slope matching the sign. At most
+0.20 means range. Skip the middle and contradictory trends.
+
+Use only the first high or low outside the opening range by more than
+0.10 prior ATR14. Freeze that ATR. Reject two-sided breaches. In trend,
+require an aligned close more than 0.10 and at most 0.80 ATR beyond the edge.
+The next close must clear the breach bar extreme, remain within 1.50 ATR of
+the edge and agree with EMA20 and EMA alignment. In range, require opening
+width at most 1.50 ATR and a breach close strictly inside. The next close
+must stay inside and reverse more than 0.10 ATR from the breach close.
+Confirm by 12:30 inclusive. No retries. Include E in multiplicity correction.
+See the [two-window review](FNO_WINDOW_REVIEW.md) for evidence limits.
 
 ## 5. Scientific protocol and promotion gate
 
@@ -250,13 +278,13 @@ endorsement; don't copy restricted content or import unknown code):
   backend/app/fno/archive.py, backend/app/fno/service.py. The actual code and
   live provider evidence take priority over any community hypothesis.
 
-**Current outcome:** three candidate drafts and reproducible research protocol.
+**Original outcome:** three candidate drafts and reproducible research protocol.
 No newly measured profitability or win-rate result. Frozen weekly paper study
 continues unchanged.
 
 ## Historical fine-tuning (research only)
 
-Strategy Lab offers a **Fine-tune** draft on each configured EMA/ORB rule and all three independent research candidates. Drafts have no paper account, cannot activate, and do not consume any configured strategy capacity. They compare the baseline revision and bounded, genuinely consumed parameter values on the same verified completed NIFTY 15-minute sessions. Results include a content-hash draft identity and exact baseline/draft parameters, remain in the authenticated browser session memory across tab changes, and are never stored as broker data or real trades.
+Strategy Lab offers a **Fine-tune** draft on each configured EMA/ORB rule and all five research candidates. Drafts have no paper account, cannot activate, and do not consume any configured strategy capacity. Compare the baseline revision and bounded parameters on the same verified completed NIFTY 15-minute sessions. Each draft has a content hash and exact baseline and draft parameters.
 
 Backtests support up to 90 calendar days of direction-only evaluation. Upstox V3 history is acquired in disjoint chunks of at most 30 calendar days, with at most four requests including a ten-day warm-up. On a provider error, no additional chunks are fetched; missing or incomplete sessions and their subsequent warm-up are explicitly excluded. The read-only comparison may still show verified earlier sessions.
 
