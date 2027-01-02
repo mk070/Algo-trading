@@ -11,9 +11,9 @@ self.addEventListener('push', event => {
   if (!payload || payload.version !== 1 || !Number.isFinite(Date.parse(payload.expires_at)) ||
       Date.parse(payload.expires_at) <= Date.now()) return;
   if (payload.test === true && payload.paper_only !== true) {
-    event.waitUntil(self.registration.showNotification('NitiArc · Connection test', {
+    event.waitUntil(self.registration.showNotification('Nokku · Connection test', {
       body: 'App notification test only. No trading signal.',
-      icon: '/icons/nitiarc-192.png', tag: 'nitiarc-connection-test', data: {test: true},
+      icon: '/icons/nitiarc-192.png?v=nokku-1', tag: 'nitiarc-connection-test', data: {test: true},
       renotify: false,
     }));
     return;
@@ -21,10 +21,10 @@ self.addEventListener('push', event => {
   if (payload.paper_only !== true || !validId(payload.id)) return;
   // Stable tag replaces repeated delivery attempts for the same event.
   // No symbols, prices, balances or tokens exposed on the lock screen.
-  event.waitUntil(self.registration.showNotification('NitiArc · Paper update', {
+  event.waitUntil(self.registration.showNotification('Nokku · Paper update', {
     body: 'Open the workspace to review a recorded paper signal.',
-    icon: '/icons/nitiarc-192.png',
-    badge: '/icons/nitiarc-192.png',
+    icon: '/icons/nitiarc-192.png?v=nokku-1',
+    badge: '/icons/nitiarc-192.png?v=nokku-1',
     tag: 'nitiarc-paper-' + payload.id,
     data: {id: payload.id},
     renotify: false,

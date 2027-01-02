@@ -342,7 +342,7 @@ def _event_body(event: dict) -> str:
         "REJECTED": "\u26aa SETUP REJECTED",
     }.get(kind, kind)
     strategy = str(event.get("strategy_name") or event["strategy_id"])
-    lines = ["<b>\U0001f4ca NitiArc | F&amp;O PAPER RESEARCH ONLY</b>",
+    lines = ["<b>\U0001f4ca Nokku | F&amp;O PAPER RESEARCH ONLY</b>",
              f"<b>{html.escape(status)}</b>",
              f"<b>{html.escape(label)}</b>",
              f"<i>{html.escape(strategy)} ({html.escape(str(event['strategy_id']))})</i>"]

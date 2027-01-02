@@ -39,6 +39,9 @@ test('stable event tag, private payload and exact notice click path', async () =
   await w.push(payload); await w.push(payload);
   assert.equal(w.displayed.length,2); // OS replaces equal tags, not test harness
   assert.equal(w.displayed[0].options.tag,w.displayed[1].options.tag);
+  assert.equal(w.displayed[0].options.tag,'nitiarc-paper-42');
+  assert.equal(w.displayed[0].title,'Nokku · Paper update');
+  assert.equal(w.displayed[0].options.icon,'/icons/nitiarc-192.png?v=nokku-1');
   assert.equal(JSON.stringify(w.displayed).includes('SECRET'),false);
   await w.click(w.displayed[0].options.data);
   assert.equal(w.opened[0],'https://fixture.example/settings?notice=42');
@@ -49,7 +52,7 @@ test('stable event tag, private payload and exact notice click path', async () =
 test('explicit connection test is visibly not a paper trade', async () => {
   const w=fixture();
   await w.push({version:1,test:true,expires_at:new Date(Date.now()+5000).toISOString()});
-  assert.equal(w.displayed[0].title,'NitiArc · Connection test');
+  assert.equal(w.displayed[0].title,'Nokku · Connection test');
   assert.match(w.displayed[0].options.body,/No trading signal/);
   await w.click(w.displayed[0].options.data);
   assert.equal(w.opened[0],'https://fixture.example/settings');

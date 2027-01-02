@@ -104,7 +104,7 @@ _DIGEST_SECTIONS = (
 
 def _render_digest(claims, study_name, session, next_session, strategy_names, *, dashboard=False):
     """HTML presentation only. Persisted signal identity and body stay unchanged."""
-    lines = [f"<b>\U0001f4ca NitiArc | PAPER ONLY</b>",
+    lines = [f"<b>\U0001f4ca Nokku | PAPER ONLY</b>",
              f"NSE EOD: {session.strftime('%d %b %Y')} | No live broker order.",
              f"<i>{html.escape(study_name)}</i>"]
     has_reference = False

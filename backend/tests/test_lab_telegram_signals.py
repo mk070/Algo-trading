@@ -94,7 +94,7 @@ def test_paper_signal_and_exit_delivered_once_after_persistent_claim(bot, mem_db
         claimed = mem_db.query(Alert).filter_by(type="LAB_PAPER_SIGNAL").all()
         assert len(claimed) == 2
         assert all(json.loads(r.payload_json)["delivery_status"] == "CLAIMED" for r in claimed)
-        assert "PAPER ONLY" in message and "No live broker order" in message
+        assert "Nokku | PAPER ONLY" in message and "No live broker order" in message
         assert "WATCH ONLY (1)" in message and "PAPER EXIT RECORDED (1)" in message
         assert message.index("PAPER EXIT RECORDED") < message.index("WATCH ONLY")
         assert "No buy yet. Await next EOD check." in message

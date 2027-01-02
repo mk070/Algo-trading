@@ -177,7 +177,7 @@ def test_telegram_claim_after_commit_and_dedup_across_repeated_run(mem_db, enabl
         # The durable claim exists before this mocked outbound action.
         attempts = [json.loads(r.value_json) for r in mem_db.query(SettingKV).filter(SettingKV.key.like(service.EVENT_PREFIX+"%")).all()]
         assert any(e["telegram_status"] == "ATTEMPTED" for e in attempts)
-        assert "PAPER RESEARCH ONLY" in text and "No real order placed" in text
+        assert "Nokku | F&amp;O PAPER RESEARCH ONLY" in text and "No real order placed" in text
         assert "WATCH ONLY" in text and "Estimated premium (not filled)" in text
         assert "Simulated fill" not in text
         sent.append(text)

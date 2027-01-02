@@ -197,7 +197,7 @@ export const PushNotificationsCard: React.FC = () => {
         {registered ? 'Device connected' : status?.configured ? 'Opt-in' : 'Not configured'}
       </span>
     </div>
-    {needsInstall && <p className="text-xs text-slate-300">On iPhone/iPad: Share → Add to Home Screen, then open NitiArc and enable notifications. Requires iOS/iPadOS 16.4+.</p>}
+    {needsInstall && <p className="text-xs text-slate-300">On iPhone/iPad: Share → Add to Home Screen, then open Nokku and enable notifications. Requires iOS/iPadOS 16.4+.</p>}
     {!needsInstall && !supported && <p className="text-xs text-amber-300">Web Push is unavailable in this browser or connection.</p>}
     {permissionDenied && <p className="text-xs text-amber-300">Notifications are blocked by device/browser permission.</p>}
     {status?.configured && !status.paper_alerts && <p className="text-xs text-amber-300">Paper alerts are muted. Monitoring continues.</p>}

@@ -61,6 +61,20 @@ test('installable manifest, actual worker registration, opt-in and exact inbox n
   await expect(await page.evaluate(()=> (window as any).permissionRequests)).toBe(0);
   const manifest = await page.evaluate(async()=> (await fetch('/manifest.webmanifest')).json());
   expect(manifest.display).toBe('standalone');
+  expect(manifest).toMatchObject({id:'/',scope:'/',start_url:'/',name:'Nokku | Algo Trading Workspace',short_name:'Nokku'});
+  await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveAttribute('content','Nokku');
+  const appleIcon = await page.locator('link[rel="apple-touch-icon"]').getAttribute('href');
+  expect(appleIcon).toBe('/icons/nitiarc-180.png?v=nokku-1');
+  for(const [src,size] of [[appleIcon!,180],...manifest.icons.map((x:any)=>[x.src,Number(x.sizes.split('x')[0])])] as [string,number][]){
+    expect(src).toContain('?v=nokku-1');
+    const response=await page.request.get(src);
+    expect(response.ok()).toBeTruthy();
+    expect(response.headers()['content-type']).toContain('image/png');
+    const png=await response.body();
+    expect(png.subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(png.readUInt32BE(16)).toBe(size);
+    expect(png.readUInt32BE(20)).toBe(size);
+  }
   expect(manifest.icons.map((x:any)=>x.sizes)).toContain('512x512');
   const worker = await page.evaluate(async()=> (await navigator.serviceWorker.ready).active?.scriptURL);
   expect(worker).toContain('/nitiarc-push-sw.js');

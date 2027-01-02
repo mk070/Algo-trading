@@ -42,7 +42,7 @@ body {
   background: #444a48;
 }
 
-/* NitiArc authentication: restrained brand glow, no external image or asset. */
+/* Nokku authentication: restrained brand glow, no external image or asset. */
 .nitiarc-auth-shell {
   background-image: radial-gradient(ellipse at 50% 35%, rgb(16 185 129 / 0.09), transparent 55%);
 }

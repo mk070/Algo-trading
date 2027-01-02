@@ -1,4 +1,4 @@
-# NitiArc app notifications (review candidate; disabled by default)
+# Nokku app notifications (review candidate; disabled by default)
 
 This feature does not place orders, evaluate strategies, change capital, or
 turn on real-money signals. The existing paper-alert mute controls Telegram
@@ -9,7 +9,7 @@ signal is not a simulated fill, and neither is a broker order.
 
 ## Architecture
 
-- Installable first-party PWA, original NitiArc icons, no offline API cache
+- Installable first-party PWA, Nokku focus-mark icons, no offline API cache
   and no background token persistence. Worker registration never requests
   notification permission.
 - Settings → App notifications → Enable this device requests permission only
