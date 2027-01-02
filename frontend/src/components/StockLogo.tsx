@@ -28,7 +28,7 @@ interface StockLogoProps {
 
 type DisplayIdentity = { ticker: string; exchange: string; asset: string | undefined };
 
-/** Do not resolve missing/contradictory exchange metadata by guessing. */
+/** Never guess a venue; US bare symbols use the provider's documented market lookup. */
 export function stockLogoIdentity(symbol: string, market: 'IN' | 'US', exchange?: string | null): DisplayIdentity {
   const raw = symbol.trim().toUpperCase();
   const prefix = raw.match(/^(NSE|BSE|NASDAQ|NYSE|AMEX):/);
@@ -36,10 +36,14 @@ export function stockLogoIdentity(symbol: string, market: 'IN' | 'US', exchange?
   const suffix = bare.match(/\.(NS|BO)$/);
   const ticker = suffix ? bare.slice(0, -suffix[0].length) : bare;
   const declared = exchange?.trim().toUpperCase() ?? '';
+  // US is a market namespace, not an exchange assertion (e.g. chart header).
+  const declaredVenue = market === 'US' && declared === 'US' ? '' : declared;
   const suffixExchange = suffix ? (suffix[1] === 'NS' ? 'NSE' : 'BSE') : '';
-  const claims = [prefix?.[1] ?? '', suffixExchange, declared].filter(Boolean);
+  const claims = [prefix?.[1] ?? '', suffixExchange, declaredVenue].filter(Boolean);
   const conflict = new Set(claims).size > 1;
-  const resolved = !conflict ? claims[0] ?? '' : '';
+  // Logo.dev documents a bare ticker as US-market scoped. Keep conflicts and
+  // explicitly non-US venues ineligible; do not invent a NASDAQ/NYSE label.
+  const resolved = !conflict ? claims[0] ?? (market === 'US' ? 'US' : '') : '';
   const trustedNse = market === 'IN' && resolved === 'NSE' && /^[A-Z0-9&_-]+$/.test(ticker);
   const asset = trustedNse && Object.prototype.hasOwnProperty.call(NSE_LOGOS, ticker) ? NSE_LOGOS[ticker] : undefined;
   return { ticker, exchange: resolved, asset };
@@ -51,13 +55,41 @@ export const logoDevEnabled = /^pk_[A-Za-z0-9_-]+$/.test(LOGO_DEV_KEY);
 
 /** Exchange-qualified identity only; no account, position, or price data. */
 export function logoDevImageUrl(identity: DisplayIdentity, market: 'IN' | 'US'): string | undefined {
-  if (!logoDevEnabled || !/^[A-Z0-9&_-]{1,32}$/.test(identity.ticker)) return undefined;
-  if (/^(NIFTY[0-9]*|NIFTYBANK|NIFTYIT|NIFTYAUTO|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX|BANKEX)$/.test(identity.ticker)) return undefined;
+  if (!logoDevEnabled) return undefined;
+  // US symbols can have a class suffix (e.g. BRK.B). Other foreign suffixes,
+  // index aliases, options, and arbitrary strings stay on symbol badges.
+  const validTicker = market === 'US'
+    ? /^[A-Z][A-Z0-9]{0,9}(?:[.-][AB])?$/.test(identity.ticker)
+    : /^[A-Z0-9&_-]{1,32}$/.test(identity.ticker);
+  if (!validTicker || /^(NIFTY[0-9]*|NIFTYBANK|NIFTYIT|NIFTYAUTO|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX|BANKEX)$/.test(identity.ticker)) return undefined;
+  if (market === 'US' && /^(SPX|SPX500|SP500|GSPC|DJI|DJIA|DOW|NDX|NASDAQ|IXIC|RUT|VIX|NYSE|AMEX)$/.test(identity.ticker)) return undefined;
   const suffix = market === 'IN' ? ({ NSE: '.NS', BSE: '.BO' } as Record<string, string>)[identity.exchange] : undefined;
   if (market === 'IN' && !suffix) return undefined;
-  if (market === 'US' && !['NASDAQ', 'NYSE', 'AMEX'].includes(identity.exchange)) return undefined;
+  if (market === 'US' && !['US', 'NASDAQ', 'NYSE', 'AMEX'].includes(identity.exchange)) return undefined;
   const query = new URLSearchParams({ token: LOGO_DEV_KEY, size: '64', format: 'png', fallback: '404' });
   return 'https://img.logo.dev/ticker/' + encodeURIComponent(identity.ticker + (suffix ?? '')) + '?' + query.toString();
+}
+
+// A conservative per-page soft limit on new CDN URLs; the provider enforces
+// the real account/IP caps. Repeated URLs can use the native browser cache.
+// Failed URLs cool down on this page, with no automatic retries or prefetch.
+const admittedUrls = new Map<string, number>();
+const failedUrls = new Map<string, number>();
+export function admitLogoDevRequest(src: string, now = Date.now()): boolean {
+  for (const [url, at] of admittedUrls) if (now - at >= 60_000) admittedUrls.delete(url);
+  for (const [url, at] of failedUrls) if (now - at >= 300_000) failedUrls.delete(url);
+  if (failedUrls.has(src)) return false;
+  if (admittedUrls.has(src)) return true;
+  if (admittedUrls.size >= 60) return false;
+  admittedUrls.set(src, now);
+  return true;
+}
+function markLogoDevFailure(src: string) {
+  if (failedUrls.size >= 300) {
+    const oldest = failedUrls.keys().next().value;
+    if (oldest !== undefined) failedUrls.delete(oldest);
+  }
+  failedUrls.set(src, Date.now());
 }
 
 const TONES = [
@@ -94,7 +126,12 @@ export const StockLogo: React.FC<StockLogoProps> = ({ symbol, market, exchange, 
     observer.observe(rootRef.current);
     return () => observer.disconnect();
   }, [remoteSrc, visible]);
-  const src = localSrc ?? (visible ? remoteSrc : undefined);
+  const [admittedSrc, setAdmittedSrc] = useState<string>();
+  useEffect(() => {
+    if (!localSrc && remoteSrc && visible && admitLogoDevRequest(remoteSrc)) setAdmittedSrc(remoteSrc);
+    else setAdmittedSrc(undefined);
+  }, [localSrc, remoteSrc, visible]);
+  const src = localSrc ?? (visible && admittedSrc === remoteSrc ? remoteSrc : undefined);
   const external = Boolean(src && src === remoteSrc);
   const [imageState, setImageState] = useState<{ src: string; state: 'loaded' | 'failed' } | null>(null);
   const loaded = Boolean(src && imageState?.src === src && imageState.state === 'loaded');
@@ -127,7 +164,7 @@ export const StockLogo: React.FC<StockLogoProps> = ({ symbol, market, exchange, 
       draggable={false}
       className={`absolute inset-0 h-full w-full object-contain p-0.5 ${loaded ? 'opacity-100' : 'opacity-0'}`}
       onLoad={() => setImageState({ src, state: 'loaded' })}
-      onError={() => setImageState({ src, state: 'failed' })}
+      onError={() => { if (external) markLogoDevFailure(src); setImageState({ src, state: 'failed' }); }}
     />}
   </span>;
 };

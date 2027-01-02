@@ -154,3 +154,73 @@ test('paper setup, holding and recorded chart use the same logo; search keeps ca
   expect(paths.every(x=>x==='/ticker/TITAN.NS')).toBe(true);
   expect(await chart.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
 });
+
+
+test('US stocks use the US ticker namespace across watchlist, search and chart, with safe misses', async ({page}) => {
+  test.skip(!process.env.VITE_LOGO_DEV_PUBLISHABLE_KEY, 'Run with offline fixture CDN key');
+  await page.setViewportSize({width:390,height:844});
+  await page.addInitScript(()=>localStorage.setItem('algo_trading_market','US'));
+  await setup(page);
+  const rows=[
+    {symbol:'AAPL',exchange:null},{symbol:'MSFT',exchange:'US'},
+    {symbol:'NASDAQ:NVDA',exchange:'US'},{symbol:'NYSE:JPM',exchange:'NYSE'},
+    {symbol:'BRK.B',exchange:'US'},{symbol:'ZZZZ',exchange:'US'},
+    {symbol:'NSE:TCS',exchange:'US'},{symbol:'NASDAQ:AMZN',exchange:'NYSE'},
+    {symbol:'SHOP.TO',exchange:'US'},{symbol:'SPX500',exchange:'US'},
+  ];
+  const paths:string[]=[];
+  await page.route('https://img.logo.dev/**',route=>{
+    const url=new URL(route.request().url());
+    const path=decodeURIComponent(url.pathname);
+    paths.push(path);
+    expect(url.searchParams.get('fallback')).toBe('404');
+    expect(url.searchParams.get('token')).toBe(process.env.VITE_LOGO_DEV_PUBLISHABLE_KEY);
+    if(path==='/ticker/ZZZZ')return route.fulfill({status:429,body:''});
+    return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#157d6a"/></svg>'});
+  });
+  await page.route(url=>url.pathname==='/api/watchlists',route=>route.fulfill({json:[{id:1,name:'US logo fixture',market:'US',is_default:true,items_count:rows.length}]}));
+  await page.route(url=>url.pathname==='/api/watchlists/1/items',route=>route.fulfill({json:{watchlist:{id:1,market:'US'},items:rows.map((row,i)=>({id:i+1,...row,source:'fixture',last_price:null,day_change_pct:null,day_volume:null,freshness:'UNAVAILABLE',is_realtime:false,setup:'NONE',state:'WATCHING',filter_category:'NO_SETUP'}))}}));
+  await page.route(url=>url.pathname==='/api/search',route=>route.fulfill({json:[{symbol:'AAPL',name:'Apple',market:'US',exchange:null,sector:'Technology'}]}));
+  const bars=[{time:'2026-12-30',open:99,high:105,low:98,close:101,volume:100},{time:'2026-12-31',open:101,high:106,low:100,close:104,volume:110}];
+  await page.route('**/api/bars/AAPL*',route=>route.fulfill({json:{symbol:'AAPL',market:'US',timeframe:'1D',bars,history:{status:'READY',source:'alpaca',price_basis:'provider_reported_ohlc',has_more:false},feed_status:'DELAYED',provider:'alpaca'}}));
+  await page.goto('/watchlist');
+  const table=page.getByRole('table');
+  for(const ticker of ['AAPL','MSFT','NVDA','JPM','BRK.B']){
+    const logo=table.locator('[data-stock-logo-symbol="'+ticker+'"]');
+    await logo.scrollIntoViewIfNeeded();
+    await expect(logo).toHaveAttribute('data-stock-logo-provider','logo.dev');
+  }
+  const missing=table.locator('[data-stock-logo-symbol="ZZZZ"]');
+  await missing.scrollIntoViewIfNeeded();
+  await expect.poll(()=>paths.includes('/ticker/ZZZZ')).toBe(true);
+  await expect(missing).toHaveAttribute('data-stock-logo','fallback');
+  for(const ticker of ['TCS','AMZN','SHOP.TO','SPX500']){
+    const logo=table.locator('[data-stock-logo-symbol="'+ticker+'"]');
+    await logo.scrollIntoViewIfNeeded();
+    await expect(logo).toHaveAttribute('data-stock-logo','fallback');
+    await expect(logo.locator('img')).toHaveCount(0);
+  }
+  expect(new Set(paths)).toEqual(new Set(['/ticker/AAPL','/ticker/MSFT','/ticker/NVDA','/ticker/JPM','/ticker/BRK.B','/ticker/ZZZZ']));
+  await page.locator('header').getByRole('button',{name:'Search stocks',exact:true}).click();
+  const search=page.getByRole('dialog',{name:'Instrument search'});
+  await search.getByRole('searchbox').fill('AAPL');
+  const result=search.getByRole('button',{name:'Open AAPL chart'});
+  await expect(result.locator('[data-stock-logo]')).toHaveAttribute('data-stock-logo-provider','logo.dev');
+  await result.click();
+  const chart=page.getByRole('dialog',{name:'MARKET CHART: AAPL'});
+  await expect(chart.locator('.chart-symbol [data-stock-logo-symbol="AAPL"]')).toHaveAttribute('data-stock-logo-provider','logo.dev');
+  expect(await chart.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+});
+
+test('client soft budget admits at most 60 newly seen CDN URLs per rolling minute', async ({page})=>{
+  await setup(page);
+  await page.goto('/strategy-lab');
+  const result=await page.evaluate(async()=>{
+    const modulePath='/src/components/StockLogo.tsx';
+    const {admitLogoDevRequest}=await import(modulePath);
+    const now=Date.now()+600_000;
+    const admitted=Array.from({length:65},(_,i)=>admitLogoDevRequest('https://img.logo.dev/ticker/fixture-'+i,now));
+    return {count:admitted.filter(Boolean).length,repeat:admitLogoDevRequest('https://img.logo.dev/ticker/fixture-0',now),nextMinute:admitLogoDevRequest('https://img.logo.dev/ticker/fixture-64',now+60_000)};
+  });
+  expect(result).toEqual({count:60,repeat:true,nextMinute:true});
+});
